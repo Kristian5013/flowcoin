@@ -2,16 +2,24 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// util.cpp — base58 / base58check / address. Role in Bitcoin 0.1.0: util.h.
-// The ck (checksum) is SHAKE256(payload)[0:4] — our keccak, like everywhere.
+// base58.h — base58 / base58check / address. Role in Bitcoin 0.1.0: base58.h
+// (header-only inline, like Satoshi's EncodeBase58 / DecodeBase58 /
+// EncodeBase58Check / DecodeBase58Check). The checksum is SHAKE256(payload)
+// [0:4] — our keccak, like everywhere. Address = Base58Check(pk) (~44..50
+// chars); leading zero bytes encode as '1'.
 
-#include "util.h"
+#ifndef FLOWCOIN_BASE58_H
+#define FLOWCOIN_BASE58_H
 
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <string>
+#include <vector>
 
-#include "keccak.h"
+#include "keccak.h" // shake256 for the checksum
 
-std::string base58_encode(const uint8_t* data, size_t len)
+inline std::string base58_encode(const uint8_t* data, size_t len)
 {
     static const char A[] =
         "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -40,7 +48,7 @@ std::string base58_encode(const uint8_t* data, size_t len)
     return out;
 }
 
-bool base58_decode(const std::string& s, std::vector<uint8_t>& out)
+inline bool base58_decode(const std::string& s, std::vector<uint8_t>& out)
 {
     static const char A[] =
         "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -73,7 +81,7 @@ bool base58_decode(const std::string& s, std::vector<uint8_t>& out)
     return true;
 }
 
-std::string base58check_encode(const uint8_t* payload, size_t len)
+inline std::string base58check_encode(const uint8_t* payload, size_t len)
 {
     uint8_t ck[4];
     shake256(ck, 4, payload, len);
@@ -84,7 +92,7 @@ std::string base58check_encode(const uint8_t* payload, size_t len)
     return base58_encode(buf.data(), buf.size());
 }
 
-bool base58check_decode(const std::string& s, std::vector<uint8_t>& payload)
+inline bool base58check_decode(const std::string& s, std::vector<uint8_t>& payload)
 {
     std::vector<uint8_t> dec;
     if (!base58_decode(s, dec)) return false;
@@ -97,7 +105,10 @@ bool base58check_decode(const std::string& s, std::vector<uint8_t>& payload)
     return true;
 }
 
-std::string address_from_pk(const uint8_t pk[32])
+// Address = Base58Check(pk) — the P2PK-SLH-DSA-128s address.
+inline std::string address_from_pk(const uint8_t pk[32])
 {
     return base58check_encode(pk, 32);
 }
+
+#endif // FLOWCOIN_BASE58_H

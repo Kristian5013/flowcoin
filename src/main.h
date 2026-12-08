@@ -12,7 +12,7 @@
 
 #include "key.h"       // SLHD sizes (genesis / validate use SLH-DSA)
 #include "serialize.h" // Writer / Reader, varint
-#include "util.h"      // Uint256
+#include "uint256.h"   // Uint256
 
 /* ---- money ---- */
 

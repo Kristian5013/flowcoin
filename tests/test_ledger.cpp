@@ -12,6 +12,7 @@
 #include <cstring>
 #include <vector>
 
+#include "base58.h"
 #include "keccak.h"
 
 static int failures = 0;
