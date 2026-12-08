@@ -253,6 +253,9 @@ int main(int argc, char** argv)
         std::printf("utxo   %zu\n", g_utxo.size());
         std::printf("wallet %zu keys, balance %lld\n", g_wallet.Size(),
                     (long long)g_wallet.Balance(g_utxo));
+        if (!g_wallet.keys.empty())
+            std::printf("address %s\n",
+                        address_p2pkh(g_wallet.keys.begin()->first).c_str());
         return 0;
     }
 

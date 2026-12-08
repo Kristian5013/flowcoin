@@ -137,6 +137,11 @@ int main()
         Json r = rpc_result(RpcHandle(R"({"method":"stop","id":6})"));
         check(r.type == Json::Bool && r.b, "stop -> true");
     }
+    // getnewaddress — the wallet's P2PKH receive address
+    {
+        Json r = rpc_result(RpcHandle(R"({"method":"getnewaddress","id":8})"));
+        check(r.type == Json::Str && !r.str.empty(), "getnewaddress returns an address");
+    }
 
     // socket round-trip: StartRpc + a client request / response
     {

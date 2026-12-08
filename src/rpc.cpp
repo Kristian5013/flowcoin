@@ -395,6 +395,13 @@ std::string RpcHandle(const std::string& request)
     } else if (method == "stop") {
         result = Json::of_bool(true);
         g_rpc_run = false;   // the server loop exits after this request
+    } else if (method == "getnewaddress") {
+        // the wallet's P2PKH receive address (its first key)
+        if (g_wallet.keys.empty()) {
+            ok = false; err = "wallet has no keys";
+        } else {
+            result = Json::of_str(address_p2pkh(g_wallet.keys.begin()->first));
+        }
     } else {
         ok = false; err = "method not found";
     }
