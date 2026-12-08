@@ -5,6 +5,7 @@
 // test_net — P2P message layer: header / inv / message framing roundtrips.
 
 #include "net.h"
+#include "main.h"
 
 #include <chrono>
 #include <cstdio>
@@ -149,6 +150,139 @@ int main()
         StopNode();
         check(Nodes().Size() == 0, "StopNode clears registry");
         close_socket(client);
+    }
+
+    // P2P part 3b: ProcessMessage dispatch + ConnectNode.
+    {
+        // ping -> pong
+        {
+            int fa, fb;
+            check(socket_pair(fa, fb), "3b socket_pair");
+            CNode n{fa, 0, 0, false};
+            Message ping;
+            ping.command = "ping";
+            ping.payload = {1, 2, 3};
+            check(ProcessMessage(n, ping), "ProcessMessage ping");
+            CNode peer{fb, 0, 0, false};
+            Message pong;
+            check(node_recv(peer, pong) && pong.command == "pong" &&
+                      pong.payload == ping.payload,
+                  "ping -> pong");
+            close_socket(fa);
+            close_socket(fb);
+        }
+        // version -> verack
+        {
+            int fa, fb;
+            socket_pair(fa, fb);
+            CNode n{fa, 0, 0, false};
+            Message ver;
+            ver.command = "version";
+            Writer wv;
+            wv.u32le(1);
+            wv.u64le(123);
+            ver.payload = wv.buf;
+            check(ProcessMessage(n, ver), "ProcessMessage version");
+            CNode peer{fb, 0, 0, false};
+            Message ack;
+            check(node_recv(peer, ack) && ack.command == "verack",
+                  "version -> verack");
+            close_socket(fa);
+            close_socket(fb);
+        }
+        // tx -> mempool (validate + add + relay)
+        {
+            g_utxo.map.clear();
+            g_chain = Chain{};
+            g_mempool.clear();
+            Nodes().Clear();
+            uint8_t gsk[SLHD_SK_SIZE], gpk[SLHD_PK_SIZE];
+            genesis_keygen(gsk, gpk);
+            Tx gcb = genesis_coinbase(gpk);
+            const Uint256 gcb_id = txid(gcb);
+            g_utxo.put(OutPoint{gcb_id, 0}, gcb.vout[0]);
+            Tx tx;
+            tx.version = 1;
+            tx.locktime = 0;
+            TxIn in;
+            in.prev.txid = gcb_id;
+            in.prev.vout = 0;
+            in.sig.assign(SLHD_SIG_SIZE, 0);
+            std::memcpy(in.pk, gpk, 32);
+            tx.vin.push_back(in);
+            TxOut out;
+            out.amount = INITIAL_REWARD;
+            out.type = OUT_TYPE_P2PK;
+            std::memcpy(out.pk, gpk, 32);
+            tx.vout.push_back(out);
+            const Uint256 sh = sighash(tx, 0, 0);
+            slhd_sign(tx.vin[0].sig.data(), gsk, sh.b, 32, nullptr);
+            CNode n{};
+            Message m;
+            m.command = "tx";
+            m.payload = tx_serialize(tx, true);
+            check(ProcessMessage(n, m), "ProcessMessage tx");
+            check(g_mempool.contains(txid(tx)), "tx -> mempool");
+        }
+        // block -> chain (validate + connect + relay)
+        {
+            g_utxo.map.clear();
+            g_chain = Chain{};
+            g_mempool.clear();
+            Nodes().Clear();
+            uint8_t gsk[SLHD_SK_SIZE], gpk[SLHD_PK_SIZE];
+            genesis_keygen(gsk, gpk);
+            Tx gcb = genesis_coinbase(gpk);
+            g_utxo.put(OutPoint{txid(gcb), 0}, gcb.vout[0]);
+            Tx tx;
+            tx.version = 1;
+            tx.locktime = 0;
+            TxIn in;
+            in.prev.txid = txid(gcb);
+            in.prev.vout = 0;
+            in.sig.assign(SLHD_SIG_SIZE, 0);
+            std::memcpy(in.pk, gpk, 32);
+            tx.vin.push_back(in);
+            TxOut out;
+            out.amount = INITIAL_REWARD;
+            out.type = OUT_TYPE_P2PK;
+            std::memcpy(out.pk, gpk, 32);
+            tx.vout.push_back(out);
+            const Uint256 sh = sighash(tx, 0, 0);
+            slhd_sign(tx.vin[0].sig.data(), gsk, sh.b, 32, nullptr);
+            Block blk;
+            blk.header.version = 1;
+            blk.header.prev = Uint256();
+            blk.header.time = GENESIS_TIME + 600;
+            blk.header.bits = 0x1F00FFFFu;
+            blk.header.merkle = merkle_root({txid(gcb), txid(tx)});
+            const Uint256 target = target_from_bits(blk.header.bits);
+            bool solved = false;
+            for (uint64_t nn = 0; nn < (1ull << 20); nn++) {
+                blk.header.nonce = uint32_t(nn);
+                if (block_hash(blk.header) <= target) { solved = true; break; }
+            }
+            check(solved, "3b block solved");
+            blk.txs.push_back(gcb);
+            blk.txs.push_back(tx);
+            CNode n{};
+            Message m;
+            m.command = "block";
+            m.payload = block_serialize(blk);
+            check(ProcessMessage(n, m), "ProcessMessage block");
+            check(g_chain.height == 1, "block -> chain height 1");
+            check(g_chain.tip == block_hash(blk.header), "block -> chain tip");
+        }
+        // ConnectNode: outbound dial + handshake + registry
+        {
+            Nodes().Clear();
+            check(StartNode(38334), "StartNode (3b)");
+            CAddress a{0x7f000001u, 38334};
+            check(ConnectNode(a), "ConnectNode handshake");
+            check(Nodes().Size() >= 1, "ConnectNode -> registry");
+            StopNode();
+            check(Nodes().Size() == 0, "StopNode clears (3b)");
+        }
     }
 
     if (failures == 0) std::printf("test_net: ok\n");

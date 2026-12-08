@@ -247,6 +247,12 @@ struct Mempool {
     bool parse(const std::vector<uint8_t>& bytes);
 };
 
+/* ---- node state: the running node's singletons (defined in main.cpp) ---- */
+
+extern UtxoSet g_utxo;
+extern Chain g_chain;
+extern Mempool g_mempool;
+
 /* ---- ledger ---- */
 
 // Block subsidy at a height: INITIAL_REWARD, halved every HALVING_INTERVAL.

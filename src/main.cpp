@@ -378,6 +378,12 @@ bool validate_block(const Block& block, utxo_get_fn get, void* ctx)
 
 /* ---- node: utxo adapter + chain ---- */
 
+/* ---- node state: the running node's singletons ---- */
+
+UtxoSet g_utxo;
+Chain g_chain;
+Mempool g_mempool;
+
 bool utxo_as_get(const OutPoint& op, TxOut& out, void* ctx)
 {
     auto* set = static_cast<UtxoSet*>(ctx);

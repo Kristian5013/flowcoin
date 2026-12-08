@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -140,10 +141,11 @@ struct AddrMan {
 
 // Node registry: connected peers + inventory relay. Mutex-guarded.
 struct NodeRegistry {
-    std::vector<CNode> nodes;
+    std::deque<CNode> nodes; // deque: stable CNode refs across Add
     mutable std::mutex cs;
     void Add(CNode&& n);              // move a peer in
     bool Remove(int sock);            // remove by socket fd
+    CNode* FindBySock(int sock);      // peer by socket fd (stable ref)
     size_t Size() const;
     void Clear();                     // close + clear
     void RelayInventory(const CInv&); // send an inv to every peer
@@ -157,5 +159,17 @@ AddrMan& Addresses();
 // accepted peers join the registry. StopNode stops + joins + clears.
 bool StartNode(uint16_t port);
 void StopNode();
+
+/* ---- P2P part 3b: dispatch + outbound connect ---- */
+
+// ProcessMessage: dispatch a received message. version→verack, verack→mark,
+// ping→pong, pong→ignore, tx→validate+mempool+relay, block→validate+chain+
+// relay. inv/getdata (inventory fetch) land in 3c. Returns false on a bad
+// payload; the message is consumed either way.
+bool ProcessMessage(CNode& n, const Message& m);
+
+// ConnectNode: dial a peer (outbound), run the version/verack handshake,
+// add it to the registry.
+bool ConnectNode(const CAddress& a);
 
 #endif // FLOWCOIN_NET_H

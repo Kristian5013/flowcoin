@@ -14,8 +14,10 @@
 // prf/rkprf = SHAKE256 — all from keccak.h.
 
 #include "net.h"
+#include "main.h"
 
 #include <arpa/inet.h>
+#include <chrono>
 #include <cstring>
 #include <netinet/in.h>
 #include <poll.h>
@@ -878,6 +880,7 @@ static NodeRegistry g_nodes;
 static AddrMan g_addrman;
 static int g_listen_fd = -1;
 static std::thread g_accept_thread;
+static std::thread g_message_thread;
 static std::atomic<bool> g_running{false};
 
 NodeRegistry& Nodes() { return g_nodes; }
@@ -897,8 +900,37 @@ bool StartNode(uint16_t port)
                     CNode n;
                     n.sock = sock;
                     n.inbound = true;
+                    node_send_version(n, 1, 0); // announce ourselves
                     g_nodes.Add(std::move(n));
                 }
+            }
+        }
+    });
+    g_message_thread = std::thread([]() {
+        while (g_running.load()) {
+            std::vector<int> socks;
+            {
+                std::lock_guard<std::mutex> lk(g_nodes.cs);
+                socks.reserve(g_nodes.nodes.size());
+                for (const CNode& n : g_nodes.nodes) socks.push_back(n.sock);
+            }
+            if (socks.empty()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                continue;
+            }
+            std::vector<pollfd> pf(socks.size());
+            for (size_t i = 0; i < socks.size(); i++) {
+                pf[i].fd = socks[i];
+                pf[i].events = POLLIN;
+                pf[i].revents = 0;
+            }
+            if (poll(pf.data(), pf.size(), 100) <= 0) continue;
+            for (size_t i = 0; i < pf.size(); i++) {
+                if (!(pf[i].revents & POLLIN)) continue;
+                CNode* n = g_nodes.FindBySock(socks[i]);
+                if (!n) continue;
+                Message m;
+                if (node_recv(*n, m)) ProcessMessage(*n, m);
             }
         }
     });
@@ -909,7 +941,90 @@ void StopNode()
 {
     g_running = false;
     if (g_accept_thread.joinable()) g_accept_thread.join();
+    if (g_message_thread.joinable()) g_message_thread.join();
     close_socket(g_listen_fd);
     g_listen_fd = -1;
     g_nodes.Clear();
+}
+
+/* ---- P2P part 3b: dispatch + outbound connect ---- */
+
+CNode* NodeRegistry::FindBySock(int sock)
+{
+    std::lock_guard<std::mutex> lk(cs);
+    for (auto& n : nodes)
+        if (n.sock == sock) return &n;
+    return nullptr;
+}
+
+bool ProcessMessage(CNode& n, const Message& m)
+{
+    if (m.command == "version") {
+        return node_send_verack(n);
+    }
+    if (m.command == "verack") {
+        n.recv_verack = true;
+        return true;
+    }
+    if (m.command == "ping") {
+        Message pong;
+        pong.command = "pong";
+        pong.payload = m.payload;
+        return node_send(n, pong);
+    }
+    if (m.command == "pong") {
+        return true;
+    }
+    if (m.command == "tx") {
+        Tx tx;
+        Reader r(m.payload);
+        tx_deserialize(tx, r, true);
+        std::vector<OutPoint> spent;
+        if (!validate_tx(tx, utxo_as_get, &g_utxo, spent)) return false;
+        if (!g_mempool.add(tx, g_utxo)) return false;
+        Nodes().RelayInventory(CInv{INV_TX, txid(tx)});
+        return true;
+    }
+    if (m.command == "block") {
+        Block b;
+        Reader r(m.payload);
+        block_deserialize(b, r);
+        if (!validate_block(b, utxo_as_get, &g_utxo)) return false;
+        if (!g_chain.connect(b, g_chain.tip, g_utxo)) return false;
+        Nodes().RelayInventory(CInv{INV_BLOCK, block_hash(b.header)});
+        return true;
+    }
+    // inv / getdata (inventory fetch) land in 3c; ignore for now.
+    return true;
+}
+
+bool ConnectNode(const CAddress& a)
+{
+    int sock;
+    if (!connect_socket(a.ip, a.port, sock)) return false;
+    CNode n;
+    n.sock = sock;
+    n.ip = a.ip;
+    n.port = a.port;
+    n.inbound = false;
+    if (!node_send_version(n, 1, 0)) {
+        close_socket(sock);
+        return false;
+    }
+    uint32_t proto;
+    uint64_t peer_nonce;
+    if (!node_recv_version(n, proto, peer_nonce)) {
+        close_socket(sock);
+        return false;
+    }
+    if (!node_send_verack(n)) {
+        close_socket(sock);
+        return false;
+    }
+    if (!node_recv_verack(n)) {
+        close_socket(sock);
+        return false;
+    }
+    Nodes().Add(std::move(n));
+    return true;
 }
