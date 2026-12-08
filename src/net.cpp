@@ -605,3 +605,71 @@ void mlkem_decaps(uint8_t ss[MLKEM768_SS_SIZE],
     rkprf(ss, sk + MLKEM768_SK_SIZE - MLK_SYM, ct, MLKEM768_CT_SIZE);
     cmov(ss, kr, MLKEM768_SS_SIZE, uint8_t(1 - fail));
 }
+
+/* ---- P2P message layer (Bitcoin 0.1.0 net.h: CMessageHeader / CInv) ---- */
+
+std::vector<uint8_t> header_serialize(const MessageHeader& h)
+{
+    Writer w;
+    w.bytes(h.magic, 4);
+    w.bytes(reinterpret_cast<const uint8_t*>(h.command), MESSAGE_COMMAND_SIZE);
+    w.u32le(h.length);
+    return w.buf;
+}
+
+bool header_parse(MessageHeader& h, Reader& r)
+{
+    const std::span<const uint8_t> magic = r.bytes(4);
+    std::memcpy(h.magic, magic.data(), 4);
+    const std::span<const uint8_t> cmd = r.bytes(MESSAGE_COMMAND_SIZE);
+    std::memcpy(h.command, cmd.data(), MESSAGE_COMMAND_SIZE);
+    h.length = r.u32le();
+    return true;
+}
+
+std::vector<uint8_t> inv_serialize(const CInv& inv)
+{
+    Writer w;
+    w.u32le(uint32_t(inv.type));
+    w.bytes(inv.hash.b, 32);
+    return w.buf;
+}
+
+bool inv_parse(CInv& inv, Reader& r)
+{
+    inv.type = int32_t(r.u32le());
+    const std::span<const uint8_t> h = r.bytes(32);
+    std::memcpy(inv.hash.b, h.data(), 32);
+    return true;
+}
+
+std::vector<uint8_t> message_serialize(const Message& m)
+{
+    MessageHeader h;
+    std::memcpy(h.magic, MESSAGE_START, 4);
+    std::memset(h.command, 0, MESSAGE_COMMAND_SIZE);
+    const size_t n = m.command.size() < MESSAGE_COMMAND_SIZE
+                           ? m.command.size()
+                           : MESSAGE_COMMAND_SIZE;
+    std::memcpy(h.command, m.command.data(), n);
+    h.length = uint32_t(m.payload.size());
+    std::vector<uint8_t> out = header_serialize(h);
+    out.insert(out.end(), m.payload.begin(), m.payload.end());
+    return out;
+}
+
+bool message_parse(Message& m, Reader& r)
+{
+    MessageHeader h;
+    if (!header_parse(h, r)) return false;
+    if (std::memcmp(h.magic, MESSAGE_START, 4) != 0) return false;
+    size_t n = 0;
+    while (n < MESSAGE_COMMAND_SIZE && h.command[n]) n++;
+    m.command.assign(h.command, n);
+    m.payload.resize(h.length);
+    if (h.length) {
+        const std::span<const uint8_t> p = r.bytes(h.length);
+        std::memcpy(m.payload.data(), p.data(), h.length);
+    }
+    return true;
+}

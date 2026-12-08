@@ -44,6 +44,10 @@ add_executable(test_node tests/test_node.cpp)
 target_link_libraries(test_node PRIVATE flowcoin)
 add_test(NAME node COMMAND test_node)
 
+add_executable(test_net tests/test_net.cpp)
+target_link_libraries(test_net PRIVATE flowcoin)
+add_test(NAME net COMMAND test_net)
+
 # CLI harness (tools/ — 0.1.0 has no CLI; user surface is ui.cpp). Not ctest.
 add_executable(flc tools/flc.cpp)
 target_link_libraries(flc PRIVATE flowcoin)
