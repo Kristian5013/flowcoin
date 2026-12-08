@@ -7,6 +7,7 @@
 
 #include "db.h"
 #include "main.h"
+#include "net.h"   // CAddress / AddrMan (CAddrDB roundtrip)
 
 #include <cstdio>
 #include <cstring>
@@ -234,6 +235,31 @@ int main()
                   "CTxDB tx-index roundtrip");
             check(txdb.EraseBlockIndex(bh) && !txdb.ReadBlockIndex(bh, got),
                   "CTxDB eraseBlockIndex");
+            std::filesystem::remove_all(cpath);
+        }
+    }
+#endif
+
+    // CAddrDB: addrman roundtrip over LevelDB.
+#ifdef FLOWCOIN_HAVE_LEVELDB
+    {
+        const std::string cpath = "/tmp/flc_caddrdb_test";
+        std::filesystem::remove_all(cpath);
+        CAddrDB adb;
+        check(adb.Open(cpath), "CAddrDB open");
+        if (adb.IsOpen()) {
+            const CAddress a1{0x0100007F, 8333};   // 127.0.0.1:8333
+            const CAddress a2{0x0200007F, 8334};
+            check(adb.WriteAddress(a1) && adb.WriteAddress(a2), "CAddrDB writeAddress");
+            AddrMan am;
+            check(adb.LoadAddresses(am), "CAddrDB loadAddresses");
+            check(am.Size() == 2, "CAddrDB addrman size");
+            bool found1 = false, found2 = false;
+            for (const CAddress& a : am.All()) {
+                if (a.ip == a1.ip && a.port == a1.port) found1 = true;
+                if (a.ip == a2.ip && a.port == a2.port) found2 = true;
+            }
+            check(found1 && found2, "CAddrDB addresses restored");
             std::filesystem::remove_all(cpath);
         }
     }

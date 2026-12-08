@@ -63,7 +63,7 @@ public:
     private:
         leveldb::Iterator* pit = nullptr;
     };
-    Iterator Begin();   // a fresh iterator at the first key
+    Iterator Begin() const;   // a fresh iterator at the first key
 
 private:
     leveldb::DB* pdb = nullptr;
@@ -171,6 +171,30 @@ public:
     bool AddTxIndex(const Uint256& txid, const CDiskTxPos& pos);
     bool ReadTxIndex(const Uint256& txid, CTxIndex& txindex) const;
     bool ContainsTx(const Uint256& txid) const;
+
+private:
+    CDB db;
+};
+
+/* ---- CAddrDB: the addrman over a CDB ----
+ * Satoshi's CAddrDB (BerkeleyDB → CDB). Persists the known-address table:
+ * WriteAddress stores one CAddress; LoadAddresses reads them all back into an
+ * AddrMan. Key: "a"||ip(4)||port(2); value: the same 6 bytes. */
+struct CAddress;
+struct AddrMan;
+
+class CAddrDB {
+public:
+    CAddrDB() = default;
+    ~CAddrDB() = default;
+    CAddrDB(const CAddrDB&) = delete;
+    CAddrDB& operator=(const CAddrDB&) = delete;
+
+    bool Open(const std::string& path) { return db.Open(path); }
+    bool IsOpen() const { return db.IsOpen(); }
+
+    bool WriteAddress(const CAddress& addr);
+    bool LoadAddresses(AddrMan& am) const;
 
 private:
     CDB db;

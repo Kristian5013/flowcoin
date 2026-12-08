@@ -8,6 +8,7 @@
 #include <typeinfo>
 
 #include "main.h"
+#include "net.h"    // CAddress / AddrMan (CAddrDB)
 
 #ifdef FLOWCOIN_HAVE_LEVELDB
 #include "leveldb/db.h"
@@ -144,7 +145,7 @@ bool CDB::Exists(const std::string& key) const
     return pdb->Get(ro, key, &value).ok();
 }
 
-CDB::Iterator CDB::Begin()
+CDB::Iterator CDB::Begin() const
 {
     leveldb::ReadOptions ro;
     leveldb::Iterator* it = pdb->NewIterator(ro);
@@ -209,5 +210,43 @@ bool CTxDB::ReadTxIndex(const Uint256& txid, CTxIndex& txindex) const
 bool CTxDB::ContainsTx(const Uint256& txid) const
 {
     return db.Exists(dbkey('t', txid));
+}
+
+/* ---- CAddrDB (the addrman over a CDB) ---- */
+namespace {
+// CAddress key/value: ip(4) || port(2), host byte order.
+std::string addr_key(const CAddress& a)
+{
+    std::string k(1, 'a');
+    k.append(reinterpret_cast<const char*>(&a.ip), 4);
+    k.append(reinterpret_cast<const char*>(&a.port), 2);
+    return k;
+}
+std::string addr_val(const CAddress& a)
+{
+    std::string v;
+    v.append(reinterpret_cast<const char*>(&a.ip), 4);
+    v.append(reinterpret_cast<const char*>(&a.port), 2);
+    return v;
+}
+} // namespace
+bool CAddrDB::WriteAddress(const CAddress& addr)
+{
+    return db.Put(addr_key(addr), addr_val(addr));
+}
+bool CAddrDB::LoadAddresses(AddrMan& am) const
+{
+    auto it = db.Begin();
+    for (; it.Valid(); it.Next()) {
+        const std::string k = it.Key();
+        if (k.size() < 1 || k[0] != 'a') continue;      // only address keys
+        const std::string v = it.Value();
+        if (v.size() < 6) continue;
+        CAddress a;
+        std::memcpy(&a.ip, v.data(), 4);
+        std::memcpy(&a.port, v.data() + 4, 2);
+        am.AddAddress(a);
+    }
+    return true;
 }
 #endif // FLOWCOIN_HAVE_LEVELDB
