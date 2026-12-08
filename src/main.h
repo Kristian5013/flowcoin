@@ -210,6 +210,9 @@ struct UtxoSet {
     bool del(const OutPoint& op) { return map.erase(op) != 0; }
     size_t size() const { return map.size(); }
     bool empty() const { return map.empty(); }
+    // persistence: varuint count || (txid || vout || amount || type || pk) per entry.
+    std::vector<uint8_t> serialize() const;
+    bool parse(const std::vector<uint8_t>& bytes);
 };
 
 // Adapter: UtxoSet* as a utxo_get_fn — the storage-agnostic bridge validate
@@ -228,6 +231,9 @@ struct Chain {
     bool connect(const Block& block, const Uint256& expected_prev, UtxoSet& utxo);
     uint32_t mtp() const;
     void push_time(uint32_t t);
+    // persistence: height || tip || varuint count || u32 times.
+    std::vector<uint8_t> serialize() const;
+    bool parse(const std::vector<uint8_t>& bytes);
 };
 
 // Mempool: validate-on-add + double-spend ledger + pool storage

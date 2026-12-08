@@ -27,6 +27,7 @@ add_library(flowcoin STATIC
     src/keccak.cpp
     src/key.cpp
     src/net.cpp
+    src/db.cpp
 )
 target_include_directories(flowcoin PUBLIC src)
 
@@ -47,6 +48,10 @@ add_test(NAME node COMMAND test_node)
 add_executable(test_net tests/test_net.cpp)
 target_link_libraries(test_net PRIVATE flowcoin)
 add_test(NAME net COMMAND test_net)
+
+add_executable(test_db tests/test_db.cpp)
+target_link_libraries(test_db PRIVATE flowcoin)
+add_test(NAME db COMMAND test_db)
 
 # CLI harness (tools/ — the user surface, not the node). Not ctest.
 add_executable(flc tools/flc.cpp)

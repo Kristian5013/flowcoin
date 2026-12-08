@@ -386,6 +386,64 @@ Mempool g_mempool;
 std::map<Uint256, Block> g_blocks;
 std::set<Uint256> g_known;
 
+std::vector<uint8_t> UtxoSet::serialize() const
+{
+    Writer w;
+    w.varuint(map.size());
+    for (const auto& kv : map) {
+        const OutPoint& op = kv.first;
+        const TxOut& out = kv.second;
+        w.bytes(op.txid.b, 32);
+        w.u32le(op.vout);
+        w.u64le(out.amount);
+        w.u8(out.type);
+        w.bytes(out.pk, 32);
+    }
+    return w.buf;
+}
+
+bool UtxoSet::parse(const std::vector<uint8_t>& bytes)
+{
+    Reader r(bytes);
+    map.clear();
+    const uint64_t n = r.varuint();
+    for (uint64_t i = 0; i < n; i++) {
+        OutPoint op;
+        const auto txid = r.bytes(32);
+        std::memcpy(op.txid.b, txid.data(), 32);
+        op.vout = r.u32le();
+        TxOut out;
+        out.amount = r.u64le();
+        out.type = r.u8();
+        const auto pk = r.bytes(32);
+        std::memcpy(out.pk, pk.data(), 32);
+        map[op] = out;
+    }
+    return true;
+}
+
+std::vector<uint8_t> Chain::serialize() const
+{
+    Writer w;
+    w.u64le(height);
+    w.bytes(tip.b, 32);
+    w.varuint(times.size());
+    for (const uint32_t t : times) w.u32le(t);
+    return w.buf;
+}
+
+bool Chain::parse(const std::vector<uint8_t>& bytes)
+{
+    Reader r(bytes);
+    height = r.u64le();
+    const auto t = r.bytes(32);
+    std::memcpy(tip.b, t.data(), 32);
+    times.clear();
+    const uint64_t n = r.varuint();
+    for (uint64_t i = 0; i < n; i++) times.push_back(r.u32le());
+    return true;
+}
+
 bool utxo_as_get(const OutPoint& op, TxOut& out, void* ctx)
 {
     auto* set = static_cast<UtxoSet*>(ctx);

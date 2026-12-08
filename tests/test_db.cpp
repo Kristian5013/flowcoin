@@ -1,0 +1,157 @@
+// Copyright (c) 2026 Kristian Pilatovich
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+// test_db — persistence: UtxoSet/Chain serialize roundtrips + SaveNodeState /
+// LoadNodeState (the node-state globals survive a save → clear → load cycle).
+
+#include "db.h"
+#include "main.h"
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+static int failures = 0;
+
+static void check(bool ok, const char* what)
+{
+    if (!ok) {
+        std::printf("FAIL: %s\n", what);
+        failures++;
+    }
+}
+
+int main()
+{
+    // UtxoSet serialize/parse roundtrip
+    {
+        UtxoSet u;
+        OutPoint op;
+        for (int i = 0; i < 32; i++) op.txid.b[i] = uint8_t(i + 1);
+        op.vout = 2;
+        TxOut out;
+        out.amount = 123456;
+        out.type = OUT_TYPE_P2PK;
+        for (int i = 0; i < 32; i++) out.pk[i] = uint8_t(0x30 + i);
+        u.put(op, out);
+        OutPoint op2;
+        for (int i = 0; i < 32; i++) op2.txid.b[i] = uint8_t(0x50 + i);
+        op2.vout = 0;
+        TxOut out2;
+        out2.amount = 7;
+        out2.type = OUT_TYPE_P2PK;
+        std::memcpy(out2.pk, out.pk, 32);
+        u.put(op2, out2);
+        const std::vector<uint8_t> bytes = u.serialize();
+        UtxoSet v;
+        check(v.parse(bytes), "UtxoSet parse");
+        TxOut got;
+        check(v.size() == 2 && v.get(op, got) && got.amount == 123456 &&
+                  std::memcmp(got.pk, out.pk, 32) == 0 &&
+                  v.get(op2, got) && got.amount == 7,
+              "UtxoSet roundtrip");
+    }
+    // Chain serialize/parse roundtrip
+    {
+        Chain c;
+        c.height = 42;
+        for (int i = 0; i < 32; i++) c.tip.b[i] = uint8_t(0xA0 + i);
+        c.push_time(100);
+        c.push_time(200);
+        c.push_time(300);
+        const std::vector<uint8_t> bytes = c.serialize();
+        Chain d;
+        check(d.parse(bytes), "Chain parse");
+        check(d.height == 42 && d.tip.equal(c.tip) && d.times == c.times,
+              "Chain roundtrip");
+    }
+    // SaveNodeState / LoadNodeState (globals survive save → clear → load)
+    {
+        const std::string path = "/tmp/flc_db_test.dat";
+        g_utxo.map.clear();
+        g_chain = Chain{};
+        g_mempool.clear();
+        g_blocks.clear();
+        g_known.clear();
+        uint8_t gsk[SLHD_SK_SIZE], gpk[SLHD_PK_SIZE];
+        genesis_keygen(gsk, gpk);
+        Tx gcb = genesis_coinbase(gpk);
+        const Uint256 gcb_id = txid(gcb);
+        g_utxo.put(OutPoint{gcb_id, 0}, gcb.vout[0]);
+        Tx tx;
+        tx.version = 1;
+        tx.locktime = 0;
+        TxIn in;
+        in.prev.txid = gcb_id;
+        in.prev.vout = 0;
+        in.sig.assign(SLHD_SIG_SIZE, 0);
+        std::memcpy(in.pk, gpk, 32);
+        tx.vin.push_back(in);
+        TxOut out;
+        out.amount = INITIAL_REWARD;
+        out.type = OUT_TYPE_P2PK;
+        std::memcpy(out.pk, gpk, 32);
+        tx.vout.push_back(out);
+        const Uint256 sh = sighash(tx, 0, 0);
+        slhd_sign(tx.vin[0].sig.data(), gsk, sh.b, 32, nullptr);
+        g_mempool.add(tx, g_utxo);
+        Block blk;
+        blk.header.version = 1;
+        blk.header.prev = Uint256();
+        blk.header.time = GENESIS_TIME + 600;
+        blk.header.bits = 0x1F00FFFFu;
+        blk.header.merkle = merkle_root({gcb_id, txid(tx)});
+        const Uint256 target = target_from_bits(blk.header.bits);
+        for (uint64_t nn = 0; nn < (1ull << 20); nn++) {
+            blk.header.nonce = uint32_t(nn);
+            if (block_hash(blk.header) <= target) break;
+        }
+        blk.txs.push_back(gcb);
+        blk.txs.push_back(tx);
+        g_blocks[block_hash(blk.header)] = blk;
+        g_chain.height = 1;
+        g_chain.tip = block_hash(blk.header);
+        g_chain.push_time(GENESIS_TIME + 600);
+        g_known.insert(gcb_id);
+        g_known.insert(txid(tx));
+        g_known.insert(block_hash(blk.header));
+
+        const size_t utxo_n = g_utxo.size();
+        const uint64_t height = g_chain.height;
+        const Uint256 tip = g_chain.tip;
+        const size_t mp_n = g_mempool.size();
+        const size_t blk_n = g_blocks.size();
+        const size_t kn_n = g_known.size();
+
+        check(SaveNodeState(path), "SaveNodeState");
+        g_utxo.map.clear();
+        g_chain = Chain{};
+        g_mempool.clear();
+        g_blocks.clear();
+        g_known.clear();
+        check(g_utxo.empty() && g_chain.height == 0 && g_mempool.empty() &&
+                  g_blocks.empty() && g_known.empty(),
+              "globals wiped");
+        check(LoadNodeState(path), "LoadNodeState");
+        check(g_utxo.size() == utxo_n, "utxo count restored");
+        check(g_chain.height == height && g_chain.tip.equal(tip),
+              "chain restored");
+        check(g_mempool.size() == mp_n && g_mempool.contains(txid(tx)),
+              "mempool restored");
+        check(g_blocks.size() == blk_n &&
+                  g_blocks.count(block_hash(blk.header)) == 1,
+              "blocks restored");
+        check(g_known.size() == kn_n && g_known.count(gcb_id) == 1,
+              "known restored");
+        TxOut got;
+        check(g_utxo.get(OutPoint{gcb_id, 0}, got) &&
+                  got.amount == gcb.vout[0].amount,
+              "utxo entry restored");
+        std::remove(path.c_str());
+    }
+
+    if (failures == 0) std::printf("test_db: ok\n");
+    return failures != 0;
+}
