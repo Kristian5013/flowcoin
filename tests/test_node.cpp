@@ -1,0 +1,123 @@
+// Copyright (c) 2026 Kristian Pilatovich
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+// test_node — UTXO set (put/get/del/size, utxo_as_get bridge) + chain
+// (connect link/validate/apply, height, tip, MTP). The utxo set / chain live
+// in main (role main.cpp = ledger + consensus + node; 0.1.0 has no node file).
+
+#include "main.h"
+
+#include <cstdio>
+#include <cstring>
+
+static int failures = 0;
+
+static void check(bool ok, const char* what)
+{
+    if (!ok) {
+        std::printf("FAIL: %s\n", what);
+        failures++;
+    }
+}
+
+int main()
+{
+    /* ---- utxo set ---- */
+    UtxoSet utxo;
+    OutPoint op1, op2, missing;
+    for (int i = 0; i < 32; i++) op1.txid.b[i] = uint8_t(i + 1);
+    op1.vout = 0;
+    for (int i = 0; i < 32; i++) op2.txid.b[i] = uint8_t(0x40 + i);
+    op2.vout = 3;
+    missing.vout = 99;
+    TxOut o1, o2;
+    o1.amount = 50 * COIN;
+    o1.type = OUT_TYPE_P2PK;
+    for (int i = 0; i < 32; i++) o1.pk[i] = uint8_t(i);
+    o2.amount = COIN;
+    o2.type = OUT_TYPE_P2PK;
+    for (int i = 0; i < 32; i++) o2.pk[i] = uint8_t(0x10 + i);
+
+    check(utxo.empty(), "utxo empty");
+    utxo.put(op1, o1);
+    utxo.put(op2, o2);
+    check(utxo.size() == 2, "utxo size 2");
+    TxOut got;
+    check(utxo.get(op1, got) && got.amount == 50 * COIN &&
+              std::memcmp(got.pk, o1.pk, 32) == 0,
+          "utxo get op1");
+    check(utxo.get(op2, got) && got.amount == COIN, "utxo get op2");
+    check(!utxo.get(missing, got), "utxo get missing");
+    check(utxo.del(op1) && utxo.size() == 1, "utxo del op1");
+    check(!utxo.get(op1, got), "utxo op1 gone");
+    check(!utxo.del(op1), "utxo del again false");
+    check(utxo_as_get(op2, got, &utxo) && got.amount == COIN, "utxo_as_get bridge");
+    TxOut o1b = o1;
+    o1b.amount = 7;
+    utxo.put(op2, o1b);
+    check(utxo.get(op2, got) && got.amount == 7 && utxo.size() == 1,
+          "utxo put overwrite");
+
+    /* ---- chain ---- */
+    // Genesis coinbase into the utxo, then a block spending it.
+    uint8_t gsk[SLHD_SK_SIZE], gpk[SLHD_PK_SIZE];
+    genesis_keygen(gsk, gpk);
+    Tx gcb = genesis_coinbase(gpk);
+    const Uint256 gcb_id = txid(gcb);
+    utxo.put(OutPoint{gcb_id, 0}, gcb.vout[0]);
+
+    Tx tx;
+    tx.version = 1;
+    tx.locktime = 0;
+    TxIn in;
+    in.prev.txid = gcb_id;
+    in.prev.vout = 0;
+    in.sig.assign(SLHD_SIG_SIZE, 0);
+    std::memcpy(in.pk, gpk, 32);
+    tx.vin.push_back(in);
+    TxOut out;
+    out.amount = INITIAL_REWARD;
+    out.type = OUT_TYPE_P2PK;
+    std::memcpy(out.pk, gpk, 32);
+    tx.vout.push_back(out);
+    const Uint256 sh = sighash(tx, 0, 0);
+    slhd_sign(tx.vin[0].sig.data(), gsk, sh.b, 32, nullptr);
+
+    Chain chain;
+    Block blk;
+    blk.header.version = 1;
+    blk.header.prev = Uint256(); // genesis prev = zero
+    blk.header.time = GENESIS_TIME + 600;
+    blk.header.bits = 0x1F00FFFFu;
+    blk.header.merkle = merkle_root({gcb_id, txid(tx)});
+    const Uint256 target = target_from_bits(blk.header.bits);
+    bool solved = false;
+    for (uint64_t n = 0; n < (1ull << 20); n++) {
+        blk.header.nonce = uint32_t(n);
+        if (block_hash(blk.header) <= target) { solved = true; break; }
+    }
+    check(solved, "chain test block solved");
+    blk.txs.push_back(gcb);
+    blk.txs.push_back(tx);
+
+    Uint256 wrong_prev;
+    wrong_prev.b[0] = 0xFF;
+    check(!chain.connect(blk, wrong_prev, utxo), "chain: wrong prev rejected");
+
+    check(chain.connect(blk, Uint256(), utxo), "chain: connect ok");
+    check(chain.height == 1, "chain: height 1");
+    check(chain.tip == block_hash(blk.header), "chain: tip = block_hash");
+    check(!utxo.get(OutPoint{gcb_id, 0}, got), "chain: spent outpoint gone");
+    check(utxo.get(OutPoint{txid(tx), 0}, got) && got.amount == INITIAL_REWARD,
+          "chain: tx output added");
+
+    // MTP: median of the time ring.
+    chain.push_time(100);
+    chain.push_time(200);
+    chain.push_time(300);
+    check(chain.mtp() != 0, "chain: mtp nonzero");
+
+    if (failures == 0) std::printf("test_node: ok\n");
+    return failures != 0;
+}

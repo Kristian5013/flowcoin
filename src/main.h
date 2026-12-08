@@ -6,6 +6,7 @@
 #define FLOWCOIN_MAIN_H
 
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 #include "key.h"       // SLHD sizes (genesis / validate use SLH-DSA)
@@ -48,6 +49,10 @@ struct OutPoint {
     Uint256 txid;
     uint32_t vout;
     bool is_null() const { return txid.is_zero(); }
+    bool operator==(const OutPoint& o) const
+    {
+        return txid.equal(o.txid) && vout == o.vout;
+    }
 };
 
 // Transaction output: u64 amount || u8 type || pk (32 B, full — P2PK; no hash).
@@ -166,6 +171,62 @@ bool validate_tx(const Tx& tx, utxo_get_fn get, void* ctx,
 // coinbase (null outpoint, empty sig); each regular tx via validate_tx with a
 // shared double-spend ledger. Coinbase subsidy NOT checked (v1).
 bool validate_block(const Block& block, utxo_get_fn get, void* ctx);
+
+/* ---- node: utxo set + chain (C-era src/node/ — role main.cpp: ledger +
+ *      consensus + node; 0.1.0 has no node file, CTxIndex/ConnectInputs/
+ *      mapTestPool all live in main) ---- */
+
+// OutPoint hash: FNV-1a over the txid bytes ‖ vout.
+struct OutPointHash {
+    size_t operator()(const OutPoint& op) const
+    {
+        uint64_t h = 1469598103934665603ULL;
+        for (int i = 0; i < 32; i++) {
+            h ^= op.txid.b[i];
+            h *= 1099511628211ULL;
+        }
+        h ^= op.vout;
+        h *= 1099511628211ULL;
+        return size_t(h);
+    }
+};
+
+// UTXO set: outpoint → output. get / put (overwrite) / del / size. (C-era:
+// 16K buckets, open chaining — here std::unordered_map, the same structure
+// library-provided.)
+struct UtxoSet {
+    std::unordered_map<OutPoint, TxOut, OutPointHash> map;
+
+    bool get(const OutPoint& op, TxOut& out) const
+    {
+        auto it = map.find(op);
+        if (it == map.end()) return false;
+        out = it->second;
+        return true;
+    }
+    void put(const OutPoint& op, const TxOut& out) { map[op] = out; }
+    bool del(const OutPoint& op) { return map.erase(op) != 0; }
+    size_t size() const { return map.size(); }
+    bool empty() const { return map.empty(); }
+};
+
+// Adapter: UtxoSet* as a utxo_get_fn — the storage-agnostic bridge validate
+// expects.
+bool utxo_as_get(const OutPoint& op, TxOut& out, void* ctx);
+
+// Chain state: connect (link + validate + apply), height, tip, MTP. v1:
+// in-memory, no reorg (no disconnect/undo).
+struct Chain {
+    uint64_t height = 0;
+    Uint256 tip; // tip block hash (zero = no blocks connected)
+
+    static constexpr size_t TIME_RING = 11; // MTP window
+    std::vector<uint32_t> times;
+
+    bool connect(const Block& block, const Uint256& expected_prev, UtxoSet& utxo);
+    uint32_t mtp() const;
+    void push_time(uint32_t t);
+};
 
 /* ---- ledger ---- */
 

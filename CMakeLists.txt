@@ -38,6 +38,10 @@ add_executable(test_ledger tests/test_ledger.cpp)
 target_link_libraries(test_ledger PRIVATE flowcoin)
 add_test(NAME ledger COMMAND test_ledger)
 
+add_executable(test_node tests/test_node.cpp)
+target_link_libraries(test_node PRIVATE flowcoin)
+add_test(NAME node COMMAND test_node)
+
 add_executable(test_slhd tests/test_slhd.cpp)
 target_link_libraries(test_slhd PRIVATE flowcoin)
 add_test(NAME slhd COMMAND test_slhd)

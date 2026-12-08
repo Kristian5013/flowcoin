@@ -12,6 +12,7 @@
 
 #include "main.h"
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -373,4 +374,47 @@ bool validate_block(const Block& block, utxo_get_fn get, void* ctx)
     for (size_t i = 1; i < block.txs.size(); i++)
         if (!validate_tx(block.txs[i], get, ctx, spent)) return false;
     return true;
+}
+
+/* ---- node: utxo adapter + chain ---- */
+
+bool utxo_as_get(const OutPoint& op, TxOut& out, void* ctx)
+{
+    auto* set = static_cast<UtxoSet*>(ctx);
+    return set->get(op, out);
+}
+
+bool Chain::connect(const Block& block, const Uint256& expected_prev, UtxoSet& utxo)
+{
+    if (!block.header.prev.equal(expected_prev)) return false; // link
+    if (!validate_block(block, utxo_as_get, &utxo)) return false;
+
+    // apply: spends del, outputs put (coinbase = outputs only, no spends).
+    for (size_t i = 0; i < block.txs.size(); i++) {
+        const Tx& tx = block.txs[i];
+        const Uint256 id = txid(tx);
+        if (i > 0)
+            for (const TxIn& in : tx.vin) utxo.del(in.prev);
+        for (size_t k = 0; k < tx.vout.size(); k++)
+            utxo.put(OutPoint{id, uint32_t(k)}, tx.vout[k]);
+    }
+
+    tip = block_hash(block.header);
+    height++;
+    push_time(block.header.time);
+    return true;
+}
+
+uint32_t Chain::mtp() const
+{
+    if (times.empty()) return 0;
+    std::vector<uint32_t> s = times;
+    std::sort(s.begin(), s.end());
+    return s[s.size() / 2];
+}
+
+void Chain::push_time(uint32_t t)
+{
+    times.push_back(t);
+    if (times.size() > TIME_RING) times.erase(times.begin());
 }
