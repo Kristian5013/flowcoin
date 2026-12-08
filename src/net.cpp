@@ -9,6 +9,7 @@
 
 #include "net.h"
 #include "main.h"
+#include "db.h"    // node persistence hook (NodeDataDir / *NodeStateDB)
 
 #include <arpa/inet.h>
 #include <chrono>
@@ -294,6 +295,7 @@ AddrMan& Addresses() { return g_addrman; }
 bool StartNode(uint16_t port)
 {
     if (g_running.load()) return false;
+    if (!NodeDataDir().empty()) LoadNodeStateDB(NodeDataDir()); // restore prior state
     if (!listen_socket(port, g_listen_fd)) return false;
     g_running = true;
     g_accept_thread = std::thread([]() {
@@ -350,6 +352,7 @@ void StopNode()
     close_socket(g_listen_fd);
     g_listen_fd = -1;
     g_nodes.Clear();
+    if (!NodeDataDir().empty()) SaveNodeStateDB(NodeDataDir()); // persist for the next run
 }
 
 /* ---- P2P part 3b: dispatch + outbound connect ---- */

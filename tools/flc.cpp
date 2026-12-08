@@ -11,37 +11,21 @@
 //   addr   <pkfile>                      pk → Base58Check address.
 //   sign   <skfile> <msgfile> [sigfile]  SLH-DSA sign (deterministic).
 //   verify <pkfile> <msgfile> <sigfile>  SLH-DSA verify; prints ok / FAIL.
-//   mine   <nblocks> [bits]              genesis + n coinbase blocks (PoW
-//                                         nonce search); prints each; writes
-//                                         chain.dat.
-//   info                                 read chain.dat; print height / tip.
+//   mine   <nblocks> [bits] [dir]        genesis + n coinbase blocks (PoW
+//                                         nonce search); prints each; persists
+//                                         the node state to dir (flc.db).
+//   info   [dir]                         load the node state from dir; print
+//                                         height / tip / utxo.
 
 #include "base58.h"
+#include "db.h"
 #include "slh-dsa-shake-128s/slhdsa.h"
 #include "main.h"
 
 #include <cstdio>
 #include <cstdlib>
-#include <fstream>
-#include <iterator>
 #include <string>
 #include <vector>
-
-static bool read_file(const std::string& path, std::vector<uint8_t>& out)
-{
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return false;
-    out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-    return true;
-}
-
-static bool write_file(const std::string& path, const std::vector<uint8_t>& data)
-{
-    std::ofstream f(path, std::ios::binary);
-    if (!f) return false;
-    f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
-    return true;
-}
 
 static std::string hexof(const Uint256& u)
 {
@@ -62,8 +46,8 @@ static void usage()
         "flc addr   <pkfile>\n"
         "flc sign   <skfile> <msgfile> [sigfile]\n"
         "flc verify <pkfile> <msgfile> <sigfile>\n"
-        "flc mine   <nblocks> [bits]\n"
-        "flc info\n");
+        "flc mine   <nblocks> [bits] [dir]\n"
+        "flc info   [dir]\n");
 }
 
 // A coinbase tx at a height: null outpoint, empty sig, subsidy(height) to pk,
@@ -162,11 +146,15 @@ int main(int argc, char** argv)
         const long n = std::atol(argv[2]);
         const uint32_t bits =
             argc > 3 ? uint32_t(std::strtoul(argv[3], nullptr, 0)) : 0x1F00FFFFu;
+        const std::string dir = argc > 4 ? argv[4] : "flc.db";
         const uint64_t nonce_limit = 1ull << 24;
 
-        Chain chain;
-        UtxoSet utxo;
-        std::vector<Block> blocks;
+        // fresh node state
+        g_chain = Chain{};
+        g_utxo.map.clear();
+        g_mempool.clear();
+        g_blocks.clear();
+        g_known.clear();
 
         // genesis
         uint8_t gsk[SLHDSA_SK_SIZE], gpk[SLHDSA_PK_SIZE];
@@ -180,13 +168,13 @@ int main(int argc, char** argv)
         Block gblk;
         gblk.header = gh;
         gblk.txs.push_back(gcb);
-        if (!chain.connect(gblk, Uint256(), utxo)) {
+        if (!g_chain.connect(gblk, Uint256(), g_utxo)) {
             std::printf("mine: genesis connect failed\n");
             return 1;
         }
-        blocks.push_back(gblk);
+        g_blocks[block_hash(gblk.header)] = gblk;
         std::printf("height %llu  tip %s\n",
-                    (unsigned long long)chain.height, hexof(chain.tip).c_str());
+                    (unsigned long long)g_chain.height, hexof(g_chain.tip).c_str());
 
         // n-1 more coinbase blocks
         const Uint256 target = target_from_bits(bits);
@@ -194,7 +182,7 @@ int main(int argc, char** argv)
             Tx cb = coinbase_tx(gpk, (uint64_t)h);
             BlockHeader bh;
             bh.version = 1;
-            bh.prev = chain.tip;
+            bh.prev = g_chain.tip;
             bh.merkle = merkle_root({txid(cb)});
             bh.time = gh.time + 600u * uint32_t(h);
             bh.bits = bits;
@@ -210,49 +198,35 @@ int main(int argc, char** argv)
             Block blk;
             blk.header = bh;
             blk.txs.push_back(cb);
-            if (!chain.connect(blk, chain.tip, utxo)) {
+            if (!g_chain.connect(blk, g_chain.tip, g_utxo)) {
                 std::printf("mine: connect failed at %ld\n", h);
                 return 1;
             }
-            blocks.push_back(blk);
+            g_blocks[block_hash(bh)] = blk;
             std::printf("height %llu  tip %s\n",
-                        (unsigned long long)chain.height, hexof(chain.tip).c_str());
+                        (unsigned long long)g_chain.height, hexof(g_chain.tip).c_str());
         }
 
-        // chain.dat: varuint count ‖ block_serialize per block.
-        Writer w;
-        w.varuint(blocks.size());
-        for (const Block& b : blocks) {
-            const std::vector<uint8_t> s = block_serialize(b);
-            w.bytes(s.data(), s.size());
+        // persist the node state: utxo -> ChainState, chain/blocks/known -> blob.
+        if (!SaveNodeStateDB(dir)) {
+            std::printf("mine: save failed\n");
+            return 1;
         }
-        write_file("chain.dat", w.buf);
-        std::printf("wrote chain.dat (%lu blocks)\n", (unsigned long)blocks.size());
+        std::printf("saved node state to %s (height %llu, utxo %zu)\n",
+                    dir.c_str(), (unsigned long long)g_chain.height,
+                    g_utxo.size());
         return 0;
     }
 
     if (cmd == "info") {
-        std::vector<uint8_t> bytes;
-        if (!read_file("chain.dat", bytes)) {
-            std::printf("no chain.dat (run: flc mine <n>)\n");
+        const std::string dir = argc > 2 ? argv[2] : "flc.db";
+        if (!LoadNodeStateDB(dir)) {
+            std::printf("no node state in %s (run: flc mine <n>)\n", dir.c_str());
             return 1;
         }
-        Reader r(bytes);
-        const uint64_t n = r.varuint();
-        Block last{};
-        for (uint64_t i = 0; i < n; i++) {
-            Block b;
-            block_deserialize(b, r);
-            last = b;
-        }
-        if (n == 0) {
-            std::printf("empty chain\n");
-            return 0;
-        }
-        std::printf("height %llu\n", (unsigned long long)n);
-        std::printf("tip    %s\n", hexof(block_hash(last.header)).c_str());
-        std::printf("utxo   %zu (chain.dat only; live utxo needs the db)\n",
-                    last.txs.empty() ? 0 : last.txs[0].vout.size());
+        std::printf("height %llu\n", (unsigned long long)g_chain.height);
+        std::printf("tip    %s\n", hexof(g_chain.tip).c_str());
+        std::printf("utxo   %zu\n", g_utxo.size());
         return 0;
     }
 

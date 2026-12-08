@@ -2,8 +2,9 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// test_db — persistence: UtxoSet/Chain serialize roundtrips + SaveNodeState /
-// LoadNodeState (the node-state globals survive a save → clear → load cycle).
+// test_db — persistence: UtxoSet/Chain serialize roundtrips, the node-state
+// blob, and NodeStore (the node globals survive a save → wipe → load cycle
+// through LevelDB: utxo via ChainState, addrman via CAddrDB).
 
 #include "db.h"
 #include "main.h"
@@ -124,7 +125,6 @@ int main()
         g_known.insert(txid(tx));
         g_known.insert(block_hash(blk.header));
 
-        const size_t utxo_n = g_utxo.size();
         const uint64_t height = g_chain.height;
         const Uint256 tip = g_chain.tip;
         const size_t mp_n = g_mempool.size();
@@ -141,7 +141,6 @@ int main()
                   g_blocks.empty() && g_known.empty(),
               "globals wiped");
         check(LoadNodeState(path), "LoadNodeState");
-        check(g_utxo.size() == utxo_n, "utxo count restored");
         check(g_chain.height == height && g_chain.tip.equal(tip),
               "chain restored");
         check(g_mempool.size() == mp_n && g_mempool.contains(txid(tx)),
@@ -151,10 +150,8 @@ int main()
               "blocks restored");
         check(g_known.size() == kn_n && g_known.count(gcb_id) == 1,
               "known restored");
-        TxOut got;
-        check(g_utxo.get(OutPoint{gcb_id, 0}, got) &&
-                  got.amount == gcb.vout[0].amount,
-              "utxo entry restored");
+        // the blob carries no utxo any more — ChainState (LevelDB) does.
+        check(g_utxo.empty(), "blob carries no utxo (ChainState does)");
         std::remove(path.c_str());
     }
 
@@ -290,6 +287,68 @@ int main()
             check(cs.Erase(op) && !cs.Exists(op) && cs.Size() == 0, "ChainState erase");
             std::filesystem::remove_all(cpath);
         }
+    }
+#endif
+
+    // NodeStore: the node's LevelDB persistence — utxo via ChainState,
+    // addrman via CAddrDB, chain/mempool/blocks/known via the blob. The node
+    // globals survive a save → wipe → load cycle.
+#ifdef FLOWCOIN_HAVE_LEVELDB
+    {
+        const std::string dir = "/tmp/flc_nodestore_test";
+        std::filesystem::remove_all(dir);
+        // populate the node globals
+        g_utxo.map.clear();
+        g_chain = Chain{};
+        g_mempool.clear();
+        g_blocks.clear();
+        g_known.clear();
+        Addresses().Clear();
+        uint8_t gsk[SLHDSA_SK_SIZE], gpk[SLHDSA_PK_SIZE];
+        genesis_keygen(gsk, gpk);
+        Tx gcb = genesis_coinbase(gpk);
+        const Uint256 gcb_id = txid(gcb);
+        g_utxo.put(OutPoint{gcb_id, 0}, gcb.vout[0]);
+        g_chain.height = 3;
+        for (int i = 0; i < 32; i++) g_chain.tip.b[i] = uint8_t(0xA0 + i);
+        g_known.insert(gcb_id);
+        const CAddress a{0x0300007F, 8333};
+        Addresses().AddAddress(a);
+        const size_t utxo_n = g_utxo.size();
+        const uint64_t height = g_chain.height;
+        const Uint256 tip = g_chain.tip;
+
+        {
+            NodeStore ns;
+            check(ns.Open(dir), "NodeStore open");
+            check(ns.Save(), "NodeStore save");
+        }
+        // wipe everything
+        g_utxo.map.clear();
+        g_chain = Chain{};
+        g_mempool.clear();
+        g_blocks.clear();
+        g_known.clear();
+        Addresses().Clear();
+        check(g_utxo.empty() && g_chain.height == 0 && Addresses().Size() == 0,
+              "globals wiped");
+        {
+            NodeStore ns;
+            check(ns.Open(dir), "NodeStore reopen");
+            check(ns.Load(), "NodeStore load");
+        }
+        check(g_utxo.size() == utxo_n, "utxo restored via ChainState");
+        TxOut got;
+        check(g_utxo.get(OutPoint{gcb_id, 0}, got) &&
+                  got.amount == gcb.vout[0].amount,
+              "utxo entry restored");
+        check(g_chain.height == height && g_chain.tip.equal(tip),
+              "chain restored via blob");
+        check(g_known.count(gcb_id) == 1, "known restored");
+        check(Addresses().Size() == 1 && Addresses().All()[0].ip == a.ip &&
+                  Addresses().All()[0].port == a.port,
+              "addrman restored via CAddrDB");
+        std::filesystem::remove_all(dir);
     }
 #endif
 

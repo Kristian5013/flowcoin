@@ -5,6 +5,7 @@
 #include "db.h"
 
 #include <cstdio>
+#include <filesystem>
 #include <typeinfo>
 
 #include "main.h"
@@ -57,7 +58,6 @@ bool SaveNodeState(const std::string& path)
         w.bytes(b.data(), b.size());
     };
     append(g_chain.serialize());
-    append(g_utxo.serialize());
     append(g_mempool.serialize());
     w.varuint(g_blocks.size());
     for (const auto& kv : g_blocks) append(block_serialize(kv.second));
@@ -77,7 +77,6 @@ bool LoadNodeState(const std::string& path)
         return std::vector<uint8_t>(s.begin(), s.end());
     };
     g_chain.parse(read_blob());
-    g_utxo.parse(read_blob());
     g_mempool.parse(read_blob());
     const uint64_t nb = r.varuint();
     g_blocks.clear();
@@ -97,6 +96,33 @@ bool LoadNodeState(const std::string& path)
         g_known.insert(u);
     }
     return true;
+}
+
+/* ---- node data dir + one-shot LevelDB persistence ---- */
+std::string g_node_data_dir;
+void SetNodeDataDir(const std::string& dir) { g_node_data_dir = dir; }
+const std::string& NodeDataDir() { return g_node_data_dir; }
+
+bool SaveNodeStateDB(const std::string& dir)
+{
+#ifdef FLOWCOIN_HAVE_LEVELDB
+    NodeStore ns;
+    if (!ns.Open(dir)) return false;
+    return ns.Save();
+#else
+    return SaveNodeState(dir + "/node-state.bin");
+#endif
+}
+
+bool LoadNodeStateDB(const std::string& dir)
+{
+#ifdef FLOWCOIN_HAVE_LEVELDB
+    NodeStore ns;
+    if (!ns.Open(dir)) return false;
+    return ns.Load();
+#else
+    return LoadNodeState(dir + "/node-state.bin");
+#endif
 }
 
 #ifdef FLOWCOIN_HAVE_LEVELDB
@@ -249,6 +275,17 @@ bool CAddrDB::LoadAddresses(AddrMan& am) const
     }
     return true;
 }
+bool CAddrDB::Clear()
+{
+    std::vector<std::string> keys;
+    auto it = db.Begin();
+    for (; it.Valid(); it.Next()) {
+        const std::string k = it.Key();
+        if (!k.empty() && k[0] == 'a') keys.push_back(k);
+    }
+    for (const std::string& k : keys) db.Erase(k);
+    return true;
+}
 
 /* ---- ChainState (the utxo set on LevelDB, bitcoin-style) ---- */
 namespace {
@@ -298,5 +335,74 @@ size_t ChainState::Size() const
         if (!k.empty() && k[0] == 'u') n++;
     }
     return n;
+}
+bool ChainState::Clear()
+{
+    std::vector<std::string> keys;
+    auto it = db.Begin();
+    for (; it.Valid(); it.Next()) {
+        const std::string k = it.Key();
+        if (!k.empty() && k[0] == 'u') keys.push_back(k);
+    }
+    for (const std::string& k : keys) db.Erase(k);
+    return true;
+}
+bool ChainState::Each(const std::function<bool(const OutPoint&, const TxOut&)>& fn) const
+{
+    auto it = db.Begin();
+    for (; it.Valid(); it.Next()) {
+        const std::string k = it.Key();
+        if (k.size() < 34 || k[0] != 'u') continue;     // only utxo keys
+        OutPoint op;
+        std::memcpy(op.txid.b, k.data() + 1, 32);
+        Reader kr(reinterpret_cast<const uint8_t*>(k.data()) + 33,
+                  reinterpret_cast<const uint8_t*>(k.data()) + k.size());
+        op.vout = uint32_t(kr.varuint());
+        const std::string v = it.Value();
+        const std::vector<uint8_t> bytes(v.begin(), v.end());
+        Reader r(bytes.data(), bytes.data() + bytes.size());
+        TxOut out;
+        out.amount = r.u64le();
+        out.type = r.u8();
+        const std::span<const uint8_t> s = r.bytes(32);
+        std::memcpy(out.pk, s.data(), 32);
+        if (!fn(op, out)) return false;
+    }
+    return true;
+}
+
+/* ---- NodeStore (the node's persistence over LevelDB) ---- */
+bool NodeStore::Open(const std::string& dir)
+{
+    std::filesystem::create_directories(dir);   // ensure the node dir exists
+    blob_path = dir + "/node-state.bin";
+    return chainstate.Open(dir + "/chainstate") && addrman.Open(dir + "/addrman");
+}
+bool NodeStore::Save()
+{
+    // utxo -> ChainState (clear, then write every live entry).
+    chainstate.Clear();
+    for (const auto& kv : g_utxo.map)
+        if (!chainstate.Put(kv.first, kv.second)) return false;
+    // addrman -> CAddrDB (clear, then write every known address).
+    addrman.Clear();
+    for (const CAddress& a : Addresses().All())
+        if (!addrman.WriteAddress(a)) return false;
+    // chain / mempool / blocks / known -> the node-state blob.
+    return SaveNodeState(blob_path);
+}
+bool NodeStore::Load()
+{
+    // utxo <- ChainState.
+    g_utxo.map.clear();
+    chainstate.Each([](const OutPoint& op, const TxOut& out) {
+        g_utxo.put(op, out);
+        return true;
+    });
+    // addrman <- CAddrDB.
+    Addresses().Clear();
+    addrman.LoadAddresses(Addresses());
+    // chain / mempool / blocks / known <- the node-state blob.
+    return LoadNodeState(blob_path);
 }
 #endif // FLOWCOIN_HAVE_LEVELDB

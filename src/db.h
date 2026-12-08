@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -20,10 +21,22 @@
 bool write_file(const std::string& path, const std::vector<uint8_t>& bytes);
 bool read_file(const std::string& path, std::vector<uint8_t>& out);
 
-// Save/load the node-state globals (g_chain / g_utxo / g_mempool / g_blocks /
-// g_known) as one blob: each section length-prefixed, in order.
+// Save/load the node-state globals (g_chain / g_mempool / g_blocks / g_known)
+// as one blob: each section length-prefixed, in order. The utxo set is NOT
+// here — it lives in ChainState (LevelDB), bitcoin-style.
 bool SaveNodeState(const std::string& path);
 bool LoadNodeState(const std::string& path);
+
+// The node's data directory. When set, StopNode saves the node state here and
+// StartNode loads it — the node survives a restart. Empty = no persistence.
+void SetNodeDataDir(const std::string& dir);
+const std::string& NodeDataDir();
+
+// One-shot node persistence through the stores under dir: utxo -> ChainState,
+// addrman -> CAddrDB, chain/mempool/blocks/known -> the blob. With LevelDB
+// absent these fall back to the blob snapshot alone.
+bool SaveNodeStateDB(const std::string& dir);
+bool LoadNodeStateDB(const std::string& dir);
 
 /* ---- CDB: a LevelDB-backed key-value store ----
  * The Satoshi CDB equivalent (his wrapped BerkeleyDB; ours wraps LevelDB).
@@ -195,6 +208,7 @@ public:
 
     bool WriteAddress(const CAddress& addr);
     bool LoadAddresses(AddrMan& am) const;
+    bool Clear();   // erase every stored address
 
 private:
     CDB db;
@@ -220,9 +234,33 @@ public:
     bool Erase(const OutPoint& op);
     bool Exists(const OutPoint& op) const;
     size_t Size() const;   // count of live utxo entries
+    bool Clear();          // erase every live entry
+    // Call fn(op, out) for every live entry, forward order; fn returns false
+    // to stop early. Used to load the utxo set back from disk.
+    bool Each(const std::function<bool(const OutPoint&, const TxOut&)>& fn) const;
 
 private:
     CDB db;
+};
+
+/* ---- NodeStore: the node's persistence over LevelDB (bitcoin-style) ----
+ * Bundles the db buildout into the node's save/load. One directory holds the
+ * whole node state: utxo -> ChainState (chainstate/), addrman -> CAddrDB
+ * (addrman/), and chain/mempool/blocks/known -> a node-state blob. Save/Load
+ * move the node globals (g_utxo / g_chain / g_mempool / g_blocks / g_known /
+ * Addresses()) across. */
+class NodeStore {
+public:
+    bool Open(const std::string& dir);   // open/create the stores under dir
+    bool IsOpen() const { return chainstate.IsOpen(); }
+
+    bool Save();   // flush the node globals through the stores
+    bool Load();   // restore the node globals from the stores
+
+private:
+    ChainState chainstate;
+    CAddrDB addrman;
+    std::string blob_path;
 };
 
 #endif // FLOWCOIN_DB_H
