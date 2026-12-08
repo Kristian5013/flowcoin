@@ -18,7 +18,12 @@ add_compile_options(-Wall -Wextra)
 # Sanitizer build: cmake -B build-asan -DFLOWCOIN_ASAN=ON
 option(FLOWCOIN_ASAN "AddressSanitizer + UndefinedSanitizer" OFF)
 if(FLOWCOIN_ASAN)
-    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
+    # -fno-sanitize=vptr: LevelDB's abstract leveldb::DB typeinfo is not emitted
+    # by the vendored lib (db_impl.cc.o carries the vtable + destructor only,
+    # 0 _ZTI), so ubsan's vptr check on a DB* would leave an undefined typeinfo
+    # reference at link time. The vptr check is minor — drop it.
+    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g
+                        -fno-sanitize=vptr)
     add_link_options(-fsanitize=address,undefined)
 endif()
 
@@ -34,6 +39,20 @@ target_include_directories(flowcoin PUBLIC src)
 # Per-file -O3 for the workload-critical files (keccak = PoW/hash path;
 # key = signature path; net = transport crypto).
 set_source_files_properties(src/keccak.cpp src/key.cpp src/net.cpp PROPERTIES COMPILE_OPTIONS "-O3")
+
+# --- LevelDB (vendored in src/ like Bitcoin Core — the db backend; gitignored) ---
+#     clone: git clone --depth 1 https://github.com/google/leveldb src/leveldb
+if(EXISTS ${CMAKE_SOURCE_DIR}/src/leveldb/CMakeLists.txt)
+    set(LEVELDB_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(LEVELDB_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+    set(LEVELDB_INSTALL OFF CACHE BOOL "" FORCE)
+    add_subdirectory(src/leveldb)
+    target_link_libraries(flowcoin PUBLIC leveldb)
+    target_compile_definitions(flowcoin PUBLIC FLOWCOIN_HAVE_LEVELDB)
+else()
+    message(STATUS "src/leveldb absent — db falls back to the snapshot; "
+        "clone: git clone --depth 1 https://github.com/google/leveldb src/leveldb")
+endif()
 
 enable_testing()
 
@@ -51,6 +70,9 @@ add_test(NAME net COMMAND test_net)
 
 add_executable(test_db tests/test_db.cpp)
 target_link_libraries(test_db PRIVATE flowcoin)
+if(TARGET leveldb)
+    target_link_libraries(test_db PRIVATE leveldb)
+endif()
 add_test(NAME db COMMAND test_db)
 
 # CLI harness (tools/ — the user surface, not the node). Not ctest.

@@ -13,6 +13,10 @@
 #include <string>
 #include <vector>
 
+#ifdef FLOWCOIN_HAVE_LEVELDB
+#include "leveldb/db.h"
+#endif
+
 static int failures = 0;
 
 static void check(bool ok, const char* what)
@@ -151,6 +155,25 @@ int main()
               "utxo entry restored");
         std::remove(path.c_str());
     }
+
+    // LevelDB smoke: the vendored backend opens / writes / reads.
+#ifdef FLOWCOIN_HAVE_LEVELDB
+    {
+        leveldb::Options opts;
+        opts.create_if_missing = true;
+        const std::string lpath = "/tmp/flc_leveldb_smoke";
+        leveldb::DB* db = nullptr;
+        leveldb::Status s = leveldb::DB::Open(opts, lpath, &db);
+        check(s.ok(), "leveldb open");
+        if (s.ok()) {
+            check(db->Put(leveldb::WriteOptions(), "k", "v").ok(), "leveldb put");
+            std::string v;
+            s = db->Get(leveldb::ReadOptions(), "k", &v);
+            check(s.ok() && v == "v", "leveldb get");
+            delete db;
+        }
+    }
+#endif
 
     if (failures == 0) std::printf("test_db: ok\n");
     return failures != 0;

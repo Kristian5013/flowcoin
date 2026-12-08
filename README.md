@@ -9,7 +9,8 @@ A post-quantum cryptocurrency.
 - Blocks: 10-minute target, 128 MB fixed, retarget every 2,016 blocks.
 - Addresses: Base58Check(public key), no hashing.
 
-Implementation: C++23, zero dependencies, all cryptographic code hand-rolled.
+Implementation: C++23. Cryptographic code hand-rolled (zero deps in crypto /
+consensus); LevelDB (vendored in src/) for storage.
 Style: flat source tree, files by role.
 
 ## Build
@@ -20,6 +21,10 @@ Style: flat source tree, files by role.
 KAT/bench against the XKCP reference need `refs/xkcp` (gitignored):
 
     git clone --depth 1 https://github.com/XKCP/XKCP refs/xkcp
+
+The db backend is LevelDB, vendored in `src/leveldb` (gitignored):
+
+    git clone --depth 1 https://github.com/google/leveldb src/leveldb
 
 Sanitizer build:
 

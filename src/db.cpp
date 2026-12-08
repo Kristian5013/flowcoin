@@ -5,8 +5,20 @@
 #include "db.h"
 
 #include <cstdio>
+#include <typeinfo>
 
 #include "main.h"
+
+#ifdef FLOWCOIN_HAVE_LEVELDB
+#include "leveldb/db.h"
+namespace {
+// Anchor leveldb::DB's typeinfo: ubsan's vptr check + asan's delete on a
+// DB* reference it, but LevelDB's db_impl.cc.o emits the vtable + destructor
+// without the abstract DB's typeinfo, so anchor a strong reference here and
+// the static link pulls it in.
+const std::type_info& flc_leveldb_db_typeinfo = typeid(leveldb::DB);
+} // namespace
+#endif
 
 bool write_file(const std::string& path, const std::vector<uint8_t>& bytes)
 {
