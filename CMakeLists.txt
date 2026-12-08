@@ -38,13 +38,24 @@ add_library(flowcoin STATIC
     src/slh-dsa-shake-128s/slhdsa_xmss.cpp
     src/slh-dsa-shake-128s/slhdsa_ht.cpp
     src/slh-dsa-shake-128s/slhdsa_fors.cpp
+    src/ml-kem-768/mlkem.cpp
+    src/ml-kem-768/mlkem_reduce.cpp
+    src/ml-kem-768/mlkem_ntt.cpp
+    src/ml-kem-768/mlkem_poly.cpp
+    src/ml-kem-768/mlkem_polyvec.cpp
+    src/ml-kem-768/mlkem_cbd.cpp
+    src/ml-kem-768/mlkem_symmetric_shake.cpp
+    src/ml-kem-768/mlkem_indcpa.cpp
+    src/ml-kem-768/mlkem_verify.cpp
 )
 target_include_directories(flowcoin PUBLIC src)
 
 # Per-file -O3 for the workload-critical files (keccak = PoW/hash path;
-# slhdsa_hash/slhdsa_wots = signature path; net = transport crypto).
+# slhdsa_hash/slhdsa_wots = signature path; mlkem_ntt/mlkem_poly = lattice
+# crypto; net = node/P2P path).
 set_source_files_properties(src/keccak.cpp src/net.cpp
     src/slh-dsa-shake-128s/slhdsa_hash.cpp src/slh-dsa-shake-128s/slhdsa_wots.cpp
+    src/ml-kem-768/mlkem_ntt.cpp src/ml-kem-768/mlkem_poly.cpp
     PROPERTIES COMPILE_OPTIONS "-O3")
 
 # --- LevelDB (vendored in src/ like Bitcoin Core — the db backend; gitignored) ---

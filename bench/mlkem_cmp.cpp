@@ -5,7 +5,7 @@
 // bench_mlkem — ML-KEM-768 keygen/encaps/decaps throughput: ours vs the
 // PQClean clean reference, on the same coins. Manual run (not ctest).
 
-#include "net.h"
+#include "ml-kem-768/mlkem.h"
 
 extern "C" {
 #include "kem.h"

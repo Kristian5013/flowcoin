@@ -6,7 +6,7 @@
 // modified), roundtrip, tamper, and (when refs/pqclean is present) byte
 // cross-checks against the PQClean reference.
 
-#include "net.h"
+#include "ml-kem-768/mlkem.h"
 #include "kat_mlkem.h"
 
 #include <cstdio>
