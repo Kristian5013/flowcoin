@@ -17,6 +17,10 @@ Style follows Bitcoin 0.1.0: flat source tree, files by role.
     cmake -B build && cmake --build build
     ctest --test-dir build --output-on-failure
 
+KAT/bench against the XKCP reference need `refs/xkcp` (gitignored):
+
+    git clone --depth 1 https://github.com/XKCP/XKCP refs/xkcp
+
 Sanitizer build:
 
     cmake -B build-asan -DFLOWCOIN_ASAN=ON && cmake --build build-asan
