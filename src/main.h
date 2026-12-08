@@ -229,6 +229,25 @@ struct Chain {
     void push_time(uint32_t t);
 };
 
+// Mempool: validate-on-add + double-spend ledger + pool storage
+// (serialize → parse). v1: in-memory.
+struct Mempool {
+    std::vector<Tx> pool;
+
+    // add: reject a duplicate txid; validate_tx against the utxo + the pool's
+    // double-spend ledger; push on success.
+    bool add(const Tx& tx, UtxoSet& utxo);
+    bool contains(const Uint256& id) const;
+    bool remove(const Uint256& id);
+    void clear();
+    size_t size() const { return pool.size(); }
+    bool empty() const { return pool.empty(); }
+
+    // pool storage: varuint count ‖ tx_serialize(full) per tx.
+    std::vector<uint8_t> serialize() const;
+    bool parse(const std::vector<uint8_t>& bytes);
+};
+
 /* ---- ledger ---- */
 
 // Block subsidy at a height: INITIAL_REWARD, halved every HALVING_INTERVAL.

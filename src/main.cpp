@@ -418,3 +418,54 @@ void Chain::push_time(uint32_t t)
     times.push_back(t);
     if (times.size() > TIME_RING) times.erase(times.begin());
 }
+
+/* ---- mempool ---- */
+
+bool Mempool::add(const Tx& tx, UtxoSet& utxo)
+{
+    if (contains(txid(tx))) return false; // duplicate txid
+    // double-spend ledger = outpoints spent by pool txs
+    std::vector<OutPoint> spent;
+    for (const Tx& p : pool)
+        for (const TxIn& in : p.vin) spent.push_back(in.prev);
+    if (!validate_tx(tx, utxo_as_get, &utxo, spent)) return false;
+    pool.push_back(tx);
+    return true;
+}
+
+bool Mempool::contains(const Uint256& id) const
+{
+    for (const Tx& p : pool)
+        if (txid(p).equal(id)) return true;
+    return false;
+}
+
+bool Mempool::remove(const Uint256& id)
+{
+    for (auto it = pool.begin(); it != pool.end(); ++it)
+        if (txid(*it).equal(id)) { pool.erase(it); return true; }
+    return false;
+}
+
+void Mempool::clear() { pool.clear(); }
+
+std::vector<uint8_t> Mempool::serialize() const
+{
+    Writer w;
+    w.varuint(pool.size());
+    for (const Tx& tx : pool) {
+        const std::vector<uint8_t> s = tx_serialize(tx, true);
+        w.bytes(s.data(), s.size());
+    }
+    return w.buf;
+}
+
+bool Mempool::parse(const std::vector<uint8_t>& bytes)
+{
+    Reader r(bytes);
+    const uint64_t n = r.varuint();
+    pool.clear();
+    pool.resize(n);
+    for (uint64_t i = 0; i < n; i++) tx_deserialize(pool[i], r, true);
+    return true;
+}

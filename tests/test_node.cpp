@@ -118,6 +118,60 @@ int main()
     chain.push_time(300);
     check(chain.mtp() != 0, "chain: mtp nonzero");
 
+    /* ---- mempool ---- */
+    {
+        UtxoSet mutxo;
+        OutPoint mop;
+        for (int i = 0; i < 32; i++) mop.txid.b[i] = uint8_t(0xA0 + i);
+        mop.vout = 0;
+        TxOut mout;
+        mout.amount = INITIAL_REWARD;
+        mout.type = OUT_TYPE_P2PK;
+        std::memcpy(mout.pk, gpk, 32);
+        mutxo.put(mop, mout);
+
+        Tx mtx;
+        mtx.version = 1;
+        mtx.locktime = 0;
+        TxIn min;
+        min.prev = mop;
+        min.sig.assign(SLHD_SIG_SIZE, 0);
+        std::memcpy(min.pk, gpk, 32);
+        mtx.vin.push_back(min);
+        TxOut mo;
+        mo.amount = INITIAL_REWARD;
+        mo.type = OUT_TYPE_P2PK;
+        std::memcpy(mo.pk, gpk, 32);
+        mtx.vout.push_back(mo);
+        const Uint256 msh = sighash(mtx, 0, 0);
+        slhd_sign(mtx.vin[0].sig.data(), gsk, msh.b, 32, nullptr);
+
+        Mempool mp;
+        check(mp.empty(), "mempool empty");
+        check(mp.add(mtx, mutxo), "mempool add valid tx");
+        check(mp.size() == 1 && mp.contains(txid(mtx)), "mempool size + contains");
+
+        // double-spend: a different tx spending the same outpoint → reject
+        Tx mtx2 = mtx;
+        mtx2.vout[0].amount = INITIAL_REWARD - 1;
+        const Uint256 sh2 = sighash(mtx2, 0, 0);
+        slhd_sign(mtx2.vin[0].sig.data(), gsk, sh2.b, 32, nullptr);
+        check(!mp.add(mtx2, mutxo), "mempool double-spend rejected");
+
+        // pool storage: serialize → parse
+        const std::vector<uint8_t> bytes = mp.serialize();
+        Mempool mp2;
+        check(mp2.parse(bytes), "mempool parse");
+        check(mp2.size() == 1 && mp2.contains(txid(mtx)), "mempool serialize roundtrip");
+
+        // remove + clear
+        check(mp.remove(txid(mtx)), "mempool remove");
+        check(mp.empty(), "mempool empty after remove");
+        mp.add(mtx, mutxo);
+        mp.clear();
+        check(mp.empty(), "mempool clear");
+    }
+
     if (failures == 0) std::printf("test_node: ok\n");
     return failures != 0;
 }
