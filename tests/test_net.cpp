@@ -6,6 +6,7 @@
 
 #include "net.h"
 #include "main.h"
+#include "script.h"   // ScriptP2PK / PushScript (tx dispatch tests)
 
 #include <chrono>
 #include <cstdio>
@@ -208,16 +209,19 @@ int main()
             TxIn in;
             in.prev.txid = gcb_id;
             in.prev.vout = 0;
-            in.sig.assign(SLHDSA_SIG_SIZE, 0);
-            std::memcpy(in.pk, gpk, 32);
             tx.vin.push_back(in);
             TxOut out;
             out.amount = INITIAL_REWARD;
-            out.type = OUT_TYPE_P2PK;
-            std::memcpy(out.pk, gpk, 32);
+            Uint256 gpk_u;
+            std::memcpy(gpk_u.b, gpk, 32);
+            out.scriptPubKey = ScriptP2PK(gpk_u);
             tx.vout.push_back(out);
             const Uint256 sh = sighash(tx, 0, 0);
-            slhdsa_sign(tx.vin[0].sig.data(), gsk, sh.b, 32, nullptr);
+            std::vector<uint8_t> sig(SLHDSA_SIG_SIZE);
+            slhdsa_sign(sig.data(), gsk, sh.b, 32, nullptr);
+            CScript scriptSig;
+            PushScript(scriptSig, sig.data(), sig.size());
+            tx.vin[0].scriptSig = scriptSig;
             CNode n{};
             Message m;
             m.command = "tx";
@@ -241,16 +245,19 @@ int main()
             TxIn in;
             in.prev.txid = txid(gcb);
             in.prev.vout = 0;
-            in.sig.assign(SLHDSA_SIG_SIZE, 0);
-            std::memcpy(in.pk, gpk, 32);
             tx.vin.push_back(in);
             TxOut out;
             out.amount = INITIAL_REWARD;
-            out.type = OUT_TYPE_P2PK;
-            std::memcpy(out.pk, gpk, 32);
+            Uint256 gpk_u;
+            std::memcpy(gpk_u.b, gpk, 32);
+            out.scriptPubKey = ScriptP2PK(gpk_u);
             tx.vout.push_back(out);
             const Uint256 sh = sighash(tx, 0, 0);
-            slhdsa_sign(tx.vin[0].sig.data(), gsk, sh.b, 32, nullptr);
+            std::vector<uint8_t> sig(SLHDSA_SIG_SIZE);
+            slhdsa_sign(sig.data(), gsk, sh.b, 32, nullptr);
+            CScript scriptSig;
+            PushScript(scriptSig, sig.data(), sig.size());
+            tx.vin[0].scriptSig = scriptSig;
             Block blk;
             blk.header.version = 1;
             blk.header.prev = Uint256();
@@ -352,16 +359,19 @@ int main()
             TxIn in;
             in.prev.txid = txid(gcb);
             in.prev.vout = 0;
-            in.sig.assign(SLHDSA_SIG_SIZE, 0);
-            std::memcpy(in.pk, gpk, 32);
             tx.vin.push_back(in);
             TxOut out;
             out.amount = INITIAL_REWARD;
-            out.type = OUT_TYPE_P2PK;
-            std::memcpy(out.pk, gpk, 32);
+            Uint256 gpk_u;
+            std::memcpy(gpk_u.b, gpk, 32);
+            out.scriptPubKey = ScriptP2PK(gpk_u);
             tx.vout.push_back(out);
             const Uint256 sh = sighash(tx, 0, 0);
-            slhdsa_sign(tx.vin[0].sig.data(), gsk, sh.b, 32, nullptr);
+            std::vector<uint8_t> sig(SLHDSA_SIG_SIZE);
+            slhdsa_sign(sig.data(), gsk, sh.b, 32, nullptr);
+            CScript scriptSig;
+            PushScript(scriptSig, sig.data(), sig.size());
+            tx.vin[0].scriptSig = scriptSig;
             check(g_mempool.add(tx, g_utxo), "3c mempool add");
             int fa, fb;
             socket_pair(fa, fb);

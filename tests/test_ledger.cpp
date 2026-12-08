@@ -14,6 +14,7 @@
 
 #include "base58.h"
 #include "keccak.h"
+#include "script.h"
 
 static int failures = 0;
 
@@ -80,18 +81,18 @@ int main()
         TxIn in;
         for (int i = 0; i < 32; i++) in.prev.txid.b[i] = uint8_t(i + 1);
         in.prev.vout = 7;
-        in.sig.assign(7856, 0xAB); // SLH-DSA-SHAKE-128s signature size
-        for (int i = 0; i < 32; i++) in.pk[i] = uint8_t(0xC0 + i);
+        in.scriptSig.assign(7856, 0xAB); // a witness blob (round-trips in full)
         tx.vin.push_back(in);
+        Uint256 pk1, pk2;
+        for (int i = 0; i < 32; i++) pk1.b[i] = uint8_t(i);
+        for (int i = 0; i < 32; i++) pk2.b[i] = uint8_t(0x10 + i);
         TxOut o1;
         o1.amount = 50 * COIN;
-        o1.type = OUT_TYPE_P2PK;
-        for (int i = 0; i < 32; i++) o1.pk[i] = uint8_t(i);
+        o1.scriptPubKey = ScriptP2PK(pk1);
         tx.vout.push_back(o1);
         TxOut o2;
         o2.amount = COIN / 2;
-        o2.type = OUT_TYPE_P2PK;
-        for (int i = 0; i < 32; i++) o2.pk[i] = uint8_t(0x10 + i);
+        o2.scriptPubKey = ScriptP2PK(pk2);
         tx.vout.push_back(o2);
     }
 
@@ -108,11 +109,9 @@ int main()
         check(rt.vin[0].prev.vout == tx.vin[0].prev.vout &&
                   std::memcmp(rt.vin[0].prev.txid.b, tx.vin[0].prev.txid.b, 32) == 0,
               "tx full rt: outpoint");
-        check(rt.vin[0].sig == tx.vin[0].sig, "tx full rt: witness sig");
-        check(std::memcmp(rt.vin[0].pk, tx.vin[0].pk, 32) == 0, "tx full rt: witness pk");
+        check(rt.vin[0].scriptSig == tx.vin[0].scriptSig, "tx full rt: witness");
         check(rt.vout[0].amount == tx.vout[0].amount &&
-                  rt.vout[0].type == tx.vout[0].type &&
-                  std::memcmp(rt.vout[0].pk, tx.vout[0].pk, 32) == 0,
+                  rt.vout[0].scriptPubKey == tx.vout[0].scriptPubKey,
               "tx full rt: out0");
         check(rt.vout[1].amount == tx.vout[1].amount, "tx full rt: out1");
 
@@ -120,7 +119,7 @@ int main()
         Tx rt2;
         Reader r2(idp);
         tx_deserialize(rt2, r2, false);
-        check(rt2.vin.size() == 1 && rt2.vin[0].sig.empty(), "tx id-part: no witness");
+        check(rt2.vin.size() == 1 && rt2.vin[0].scriptSig.empty(), "tx id-part: no witness");
         check(rt2.vout.size() == 2 && rt2.vout[0].amount == tx.vout[0].amount,
               "tx id-part: vout intact");
     }
@@ -275,10 +274,12 @@ int main()
         genesis_keygen(gsk, gpk);
         gcb = genesis_coinbase(gpk);
         check(gcb.vin.size() == 1 && gcb.vin[0].prev.is_null() &&
-                  gcb.vin[0].sig.empty(),
-              "genesis coinbase: null outpoint + siglen 0");
+                  gcb.vin[0].scriptSig.empty(),
+              "genesis coinbase: null outpoint + empty witness");
+        Uint256 gpk_u;
+        std::memcpy(gpk_u.b, gpk, 32);
         check(gcb.vout.size() == 1 && gcb.vout[0].amount == INITIAL_REWARD &&
-                  gcb.vout[0].type == OUT_TYPE_P2PK,
+                  gcb.vout[0].scriptPubKey == ScriptP2PK(gpk_u),
               "genesis coinbase: subsidy(0) P2PK output");
         check(genesis_header(gh, gcb, GENESIS_TIME, 0x1F00FFFFu, 1u << 20),
               "genesis header solved");
@@ -299,16 +300,19 @@ int main()
         TxIn in;
         in.prev.txid = txid(gcb);
         in.prev.vout = 0;
-        in.sig.assign(SLHDSA_SIG_SIZE, 0);
-        std::memcpy(in.pk, gpk, 32);
         tx.vin.push_back(in);
         TxOut out;
         out.amount = INITIAL_REWARD;
-        out.type = OUT_TYPE_P2PK;
-        std::memcpy(out.pk, gpk, 32);
+        Uint256 gpk_u;
+        std::memcpy(gpk_u.b, gpk, 32);
+        out.scriptPubKey = ScriptP2PK(gpk_u);
         tx.vout.push_back(out);
         const Uint256 sh = sighash(tx, 0, 0);
-        slhdsa_sign(tx.vin[0].sig.data(), gsk, sh.b, 32, nullptr);
+        std::vector<uint8_t> sig(SLHDSA_SIG_SIZE);
+        slhdsa_sign(sig.data(), gsk, sh.b, 32, nullptr);
+        CScript scriptSig;
+        PushScript(scriptSig, sig.data(), sig.size());
+        tx.vin[0].scriptSig = scriptSig;
 
         Block blk;
         blk.header.version = 1;
@@ -339,10 +343,10 @@ int main()
         utxo.push_back({OutPoint{txid(gcb), 0}, gcb.vout[0]});
         check(validate_block(blk, cb, &utxo), "validate_block ok");
 
-        // tamper: witness pk != spent pk (txid unchanged — witness excluded)
-        blk.txs[1].vin[0].pk[0] ^= 0xFF;
-        check(!validate_block(blk, cb, &utxo), "validate: wrong witness pk rejected");
-        blk.txs[1].vin[0].pk[0] ^= 0xFF;
+        // tamper: corrupt the signature (txid unchanged — witness excluded)
+        blk.txs[1].vin[0].scriptSig.back() ^= 0xFF;
+        check(!validate_block(blk, cb, &utxo), "validate: bad sig rejected");
+        blk.txs[1].vin[0].scriptSig.back() ^= 0xFF;
     }
 
     if (failures == 0)

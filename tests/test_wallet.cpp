@@ -10,6 +10,7 @@
 #include "db.h"    // CWalletDB
 #include "main.h"
 #include "slh-dsa-shake-128s/slhdsa.h"
+#include "script.h"
 
 #include <cstdio>
 #include <cstring>
@@ -52,8 +53,7 @@ static TxOut mkout(uint64_t amount, const Uint256& pk)
 {
     TxOut o;
     o.amount = amount;
-    o.type = OUT_TYPE_P2PK;
-    std::memcpy(o.pk, pk.b, 32);
+    o.scriptPubKey = ScriptP2PK(pk);
     return o;
 }
 
@@ -98,8 +98,8 @@ int main()
         check(tx.vin.size() == 2 && tx.vout.size() == 2, "Send shape");
         check(tx.vout[0].amount == 120 && tx.vout[1].amount == 30,
               "Send amounts (recipient + change)");
-        check(std::memcmp(tx.vout[0].pk, k2.pk.b, 32) == 0, "out0 = recipient");
-        check(std::memcmp(tx.vout[1].pk, k1.pk.b, 32) == 0, "out1 = change to owner");
+        check(tx.vout[0].scriptPubKey == ScriptP2PK(k2.pk), "out0 = recipient");
+        check(tx.vout[1].scriptPubKey == ScriptP2PK(k1.pk), "out1 = change to owner");
 
         std::vector<OutPoint> spent;
         check(validate_tx(tx, utxo_as_get, &utxo, spent), "Send tx validates");

@@ -34,6 +34,9 @@ struct CWallet {
     size_t Size() const { return keys.size(); }
     void Clear();
 
+    // the wallet key whose P2PK script matches `pub` (null when none does)
+    Uint256 owner_of(const std::vector<uint8_t>& pub) const;
+
     // balance + coin selection over a utxo set
     int64_t Balance(const UtxoSet& utxo) const;   // sum of the wallet's utxo
     // greedily pick owned inputs (largest first) covering amount; false when the

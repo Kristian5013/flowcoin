@@ -8,22 +8,13 @@
 #include "wallet.h"
 
 #include "slh-dsa-shake-128s/slhdsa.h"
+#include "script.h"   // ScriptP2PK / PushScript / CScript (Send)
 
 #include <algorithm>
 #include <cstring>
 
 // The node's wallet singleton.
 CWallet g_wallet;
-
-namespace {
-// A 32-byte pk as a Uint256 (the wallet's map key).
-Uint256 u256_from_pk(const uint8_t pk[32])
-{
-    Uint256 u;
-    std::memcpy(u.b, pk, 32);
-    return u;
-}
-} // namespace
 
 /* ---- key management ---- */
 
@@ -50,13 +41,20 @@ bool CWallet::HasAddress(const Uint256& pk) const { return keys.count(pk) != 0; 
 
 void CWallet::Clear() { keys.clear(); }
 
-/* ---- balance + coin selection ---- */
+/* ---- ownership + balance + coin selection ---- */
+
+Uint256 CWallet::owner_of(const std::vector<uint8_t>& pub) const
+{
+    for (const auto& kv : keys)
+        if (ScriptP2PK(kv.first) == pub) return kv.first;
+    return Uint256();   // no wallet key owns this script
+}
 
 int64_t CWallet::Balance(const UtxoSet& utxo) const
 {
     int64_t total = 0;
     for (const auto& kv : utxo.map)
-        if (HasAddress(u256_from_pk(kv.second.pk)))
+        if (!owner_of(kv.second.scriptPubKey).is_zero())
             total += int64_t(kv.second.amount);
     return total;
 }
@@ -67,7 +65,7 @@ bool CWallet::SelectCoins(const UtxoSet& utxo, int64_t amount,
     // owned coins, largest first (deterministic greedy)
     std::vector<std::pair<uint64_t, OutPoint>> coins;
     for (const auto& kv : utxo.map) {
-        if (!HasAddress(u256_from_pk(kv.second.pk))) continue;
+        if (owner_of(kv.second.scriptPubKey).is_zero()) continue;
         coins.push_back({kv.second.amount, kv.first});
     }
     std::sort(coins.begin(), coins.end(),
@@ -95,38 +93,41 @@ bool CWallet::Send(const UtxoSet& utxo, const Uint256& to_pk, int64_t amount, Tx
     tx.vout.clear();
 
     uint64_t sum = 0;
+    std::vector<Uint256> owners;             // per input, the owner's pk
     for (const OutPoint& op : sel) {
         TxOut o;
         if (!utxo.get(op, o)) return false;
+        const Uint256 owner = owner_of(o.scriptPubKey);
+        if (owner.is_zero()) return false;   // not a P2PK coin we own
         TxIn in;
         in.prev = op;
-        std::memcpy(in.pk, o.pk, 32);        // witness pk = the spent output's pk
-        in.sig.assign(size_t(SLHDSA_SIG_SIZE), 0);
-        tx.vin.push_back(in);
+        tx.vin.push_back(in);                // scriptSig filled after signing
+        owners.push_back(owner);
         sum += o.amount;
     }
 
-    TxOut r;                                   // the recipient
+    TxOut r;                                 // the recipient
     r.amount = uint64_t(amount);
-    r.type = OUT_TYPE_P2PK;
-    std::memcpy(r.pk, to_pk.b, 32);
+    r.scriptPubKey = ScriptP2PK(to_pk);
     tx.vout.push_back(r);
 
-    if (int64_t(sum) > amount) {               // change back to the wallet
+    if (int64_t(sum) > amount) {             // change back to the wallet
         TxOut c;
         c.amount = uint64_t(sum) - uint64_t(amount);
-        c.type = OUT_TYPE_P2PK;
-        std::memcpy(c.pk, tx.vin[0].pk, 32);   // to the first input's owner
+        c.scriptPubKey = ScriptP2PK(owners[0]);
         tx.vout.push_back(c);
     }
 
-    // sign each input with its owner's sk over sighash (the witness is excluded)
+    // sign each input with its owner's sk; the scriptSig = <sig>
     for (size_t k = 0; k < tx.vin.size(); k++) {
         const Uint256 sh = sighash(tx, uint32_t(k), 0);
-        const Uint256 owner = u256_from_pk(tx.vin[k].pk);
-        auto it = keys.find(owner);
-        if (it == keys.end()) return false;    // owner key missing
-        slhdsa_sign(tx.vin[k].sig.data(), it->second.sk.data(), sh.b, 32, nullptr);
+        auto it = keys.find(owners[k]);
+        if (it == keys.end()) return false;  // owner key missing
+        std::vector<uint8_t> sig(SLHDSA_SIG_SIZE);
+        slhdsa_sign(sig.data(), it->second.sk.data(), sh.b, 32, nullptr);
+        CScript scriptSig;
+        PushScript(scriptSig, sig.data(), sig.size());
+        tx.vin[k].scriptSig = scriptSig;
     }
     return true;
 }

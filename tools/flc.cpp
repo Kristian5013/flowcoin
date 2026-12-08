@@ -24,6 +24,7 @@
 #include "slh-dsa-shake-128s/slhdsa.h"
 #include "main.h"
 #include "wallet.h"
+#include "script.h"   // ScriptP2PK (coinbase_tx)
 
 #include <cstdio>
 #include <cstdlib>
@@ -63,13 +64,13 @@ static Tx coinbase_tx(const uint8_t pk[SLHDSA_PK_SIZE], uint64_t height)
     tx.locktime = uint32_t(height);
     TxIn in;
     in.prev = OutPoint{}; // null outpoint
-    in.sig.clear();
-    std::memcpy(in.pk, pk, 32);
+    in.scriptSig.clear();
     tx.vin.push_back(in);
     TxOut out;
     out.amount = subsidy(height);
-    out.type = OUT_TYPE_P2PK;
-    std::memcpy(out.pk, pk, 32);
+    Uint256 pk_u;
+    std::memcpy(pk_u.b, pk, 32);
+    out.scriptPubKey = ScriptP2PK(pk_u);
     tx.vout.push_back(out);
     return tx;
 }

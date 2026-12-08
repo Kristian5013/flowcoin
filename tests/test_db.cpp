@@ -10,6 +10,7 @@
 #include "main.h"
 #include "net.h"    // CAddress / AddrMan (CAddrDB roundtrip)
 #include "wallet.h" // CWallet / g_wallet (NodeStore persists the wallet)
+#include "script.h" // ScriptP2PK (TxOut.scriptPubKey)
 
 #include <cstdio>
 #include <cstring>
@@ -39,25 +40,25 @@ int main()
         OutPoint op;
         for (int i = 0; i < 32; i++) op.txid.b[i] = uint8_t(i + 1);
         op.vout = 2;
+        Uint256 pk;
+        for (int i = 0; i < 32; i++) pk.b[i] = uint8_t(0x30 + i);
         TxOut out;
         out.amount = 123456;
-        out.type = OUT_TYPE_P2PK;
-        for (int i = 0; i < 32; i++) out.pk[i] = uint8_t(0x30 + i);
+        out.scriptPubKey = ScriptP2PK(pk);
         u.put(op, out);
         OutPoint op2;
         for (int i = 0; i < 32; i++) op2.txid.b[i] = uint8_t(0x50 + i);
         op2.vout = 0;
         TxOut out2;
         out2.amount = 7;
-        out2.type = OUT_TYPE_P2PK;
-        std::memcpy(out2.pk, out.pk, 32);
+        out2.scriptPubKey = out.scriptPubKey;
         u.put(op2, out2);
         const std::vector<uint8_t> bytes = u.serialize();
         UtxoSet v;
         check(v.parse(bytes), "UtxoSet parse");
         TxOut got;
         check(v.size() == 2 && v.get(op, got) && got.amount == 123456 &&
-                  std::memcmp(got.pk, out.pk, 32) == 0 &&
+                  got.scriptPubKey == out.scriptPubKey &&
                   v.get(op2, got) && got.amount == 7,
               "UtxoSet roundtrip");
     }
@@ -94,16 +95,19 @@ int main()
         TxIn in;
         in.prev.txid = gcb_id;
         in.prev.vout = 0;
-        in.sig.assign(SLHDSA_SIG_SIZE, 0);
-        std::memcpy(in.pk, gpk, 32);
         tx.vin.push_back(in);
         TxOut out;
         out.amount = INITIAL_REWARD;
-        out.type = OUT_TYPE_P2PK;
-        std::memcpy(out.pk, gpk, 32);
+        Uint256 gpk_u;
+        std::memcpy(gpk_u.b, gpk, 32);
+        out.scriptPubKey = ScriptP2PK(gpk_u);
         tx.vout.push_back(out);
         const Uint256 sh = sighash(tx, 0, 0);
-        slhdsa_sign(tx.vin[0].sig.data(), gsk, sh.b, 32, nullptr);
+        std::vector<uint8_t> sig(SLHDSA_SIG_SIZE);
+        slhdsa_sign(sig.data(), gsk, sh.b, 32, nullptr);
+        CScript scriptSig;
+        PushScript(scriptSig, sig.data(), sig.size());
+        tx.vin[0].scriptSig = scriptSig;
         g_mempool.add(tx, g_utxo);
         Block blk;
         blk.header.version = 1;
@@ -274,16 +278,16 @@ int main()
             OutPoint op;
             for (int i = 0; i < 32; i++) op.txid.b[i] = uint8_t(0xE0 + i);
             op.vout = 1;
+            Uint256 pk;
+            for (int i = 0; i < 32; i++) pk.b[i] = uint8_t(0x30 + i);
             TxOut out;
             out.amount = 5000000000;
-            out.type = OUT_TYPE_P2PK;
-            for (int i = 0; i < 32; i++) out.pk[i] = uint8_t(0x30 + i);
+            out.scriptPubKey = ScriptP2PK(pk);
             check(cs.Put(op, out), "ChainState put");
             check(cs.Exists(op) && cs.Size() == 1, "ChainState exists/size");
             TxOut got;
             check(cs.Get(op, got) && got.amount == 5000000000 &&
-                      got.type == OUT_TYPE_P2PK &&
-                      std::memcmp(got.pk, out.pk, 32) == 0,
+                      got.scriptPubKey == out.scriptPubKey,
                   "ChainState roundtrip");
             check(cs.Erase(op) && !cs.Exists(op) && cs.Size() == 0, "ChainState erase");
             std::filesystem::remove_all(cpath);

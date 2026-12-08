@@ -43,14 +43,10 @@ static Tx mk_tx()
     tx.locktime = 0;
     TxIn in;
     in.prev = OutPoint{};
-    in.sig.clear();
-    std::memset(in.pk, 0, 32);
-    tx.vin.push_back(in);
+    tx.vin.push_back(in);    // empty scriptSig — this tx is only a sighash source
     TxOut out;
     out.amount = 1000;
-    out.type = OUT_TYPE_P2PK;
-    std::memset(out.pk, 0, 32);
-    tx.vout.push_back(out);
+    tx.vout.push_back(out);  // empty scriptPubKey — never evaluated here
     return tx;
 }
 

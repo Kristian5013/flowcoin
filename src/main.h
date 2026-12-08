@@ -42,9 +42,6 @@ static constexpr int64_t MAX_BLOCK_SIZE = 128 * 1024 * 1024;
 // Sizes live with their modules: key.h (SLH-DSA) and net.h (ML-KEM
 // transport). main.h keeps the ledger-facing protocol constants only.
 
-// Output type: P2PK-SLH-DSA-128s (the only type).
-static constexpr uint8_t OUT_TYPE_P2PK = 0x00;
-
 /* ---- ledger: transaction / block (nouns) ---- */
 
 // Output point: 32-byte txid + u32 vout. Null outpoint (coinbase) = zero txid.
@@ -58,20 +55,19 @@ struct OutPoint {
     }
 };
 
-// Transaction output: u64 amount || u8 type || pk (32 B, full — P2PK; no hash).
+// Transaction output: u64 amount || varuint scriptPubKey len || scriptPubKey.
+// The script IS the output type (P2PK / P2PKH / P2SH); no separate type byte.
 struct TxOut {
     uint64_t amount;
-    uint8_t type; // OUT_TYPE_P2PK (the only type)
-    uint8_t pk[32];
+    std::vector<uint8_t> scriptPubKey;
 };
 
-// Transaction input: outpoint || u16 siglen || sig || witness pk (32 B).
-// The witness (sig; pk always 32 B) is EXCLUDED from the txid-part and the
-// sighash; it rides in the full serialization (wtxid). siglen = sig.size().
+// Transaction input: outpoint || varuint scriptSig len || scriptSig.
+// The scriptSig (the unlocking script) is EXCLUDED from the txid-part and the
+// sighash; it rides in the full serialization (wtxid).
 struct TxIn {
     OutPoint prev;
-    std::vector<uint8_t> sig; // u16 siglen on the wire = sig.size()
-    uint8_t pk[32];           // witness pk; must equal the spent output's pk
+    std::vector<uint8_t> scriptSig;
 };
 
 // Transaction: u32 version || varuint nin || txins || varuint nout ||

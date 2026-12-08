@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "keccak.h"
+#include "script.h"   // EvalScript / ScriptP2PK (validate_tx / genesis)
 
 int64_t subsidy(uint64_t height)
 {
@@ -43,36 +44,33 @@ static OutPoint deser_outpoint(Reader& r)
 static void ser_txout(Writer& w, const TxOut& o)
 {
     w.u64le(o.amount);
-    w.u8(o.type);
-    w.bytes(o.pk, 32);
+    w.varuint(o.scriptPubKey.size());
+    w.bytes(o.scriptPubKey.data(), o.scriptPubKey.size());
 }
 
 static TxOut deser_txout(Reader& r)
 {
     TxOut o;
     o.amount = r.u64le();
-    o.type = r.u8();
-    const std::span<const uint8_t> s = r.bytes(32);
-    std::memcpy(o.pk, s.data(), 32);
+    const uint64_t n = r.varuint();
+    const std::span<const uint8_t> s = r.bytes(n);
+    o.scriptPubKey.assign(s.begin(), s.end());
     return o;
 }
 
-// Witness (rides only in the full serialization): u16 siglen || sig || pk(32).
+// Witness (rides only in the full serialization): varuint scriptSig len ||
+// scriptSig. The scriptSig is excluded from the txid-part and the sighash.
 static void ser_witness(Writer& w, const TxIn& in)
 {
-    w.u16le(uint16_t(in.sig.size()));
-    w.bytes(in.sig.data(), in.sig.size());
-    w.bytes(in.pk, 32);
+    w.varuint(in.scriptSig.size());
+    w.bytes(in.scriptSig.data(), in.scriptSig.size());
 }
 
 static void deser_witness(TxIn& in, Reader& r)
 {
-    const uint16_t n = r.u16le();
-    in.sig.resize(n);
+    const uint64_t n = r.varuint();
     const std::span<const uint8_t> s = r.bytes(n);
-    std::memcpy(in.sig.data(), s.data(), n);
-    const std::span<const uint8_t> p = r.bytes(32);
-    std::memcpy(in.pk, p.data(), 32);
+    in.scriptSig.assign(s.begin(), s.end());
 }
 
 std::vector<uint8_t> tx_serialize(const Tx& tx, bool full)
@@ -100,8 +98,7 @@ void tx_deserialize(Tx& tx, Reader& r, bool full)
         if (full) {
             deser_witness(tx.vin[i], r);
         } else {
-            tx.vin[i].sig.clear();
-            std::memset(tx.vin[i].pk, 0, 32);
+            tx.vin[i].scriptSig.clear();
         }
     }
     const uint64_t nout = r.varuint();
@@ -300,13 +297,13 @@ Tx genesis_coinbase(const uint8_t pk[SLHDSA_PK_SIZE])
     tx.locktime = 0;
     TxIn in;
     in.prev = OutPoint{}; // zero txid, vout 0 → null outpoint
-    in.sig.clear();       // siglen 0
-    std::memcpy(in.pk, pk, 32);
+    in.scriptSig.clear(); // coinbase carries no witness
     tx.vin.push_back(in);
     TxOut out;
     out.amount = subsidy(0); // 50 FLC
-    out.type = OUT_TYPE_P2PK;
-    std::memcpy(out.pk, pk, 32);
+    Uint256 pk_u;
+    std::memcpy(pk_u.b, pk, 32);
+    out.scriptPubKey = ScriptP2PK(pk_u);
     tx.vout.push_back(out);
     return tx;
 }
@@ -347,10 +344,9 @@ bool validate_tx(const Tx& tx, utxo_get_fn get, void* ctx,
                 return false; // double-spend within the block
         TxOut out;
         if (!get(in.prev, out, ctx)) return false; // unspent / missing
-        if (std::memcmp(in.pk, out.pk, 32) != 0) return false; // witness pk
-        if (in.sig.size() != SLHDSA_SIG_SIZE) return false;
-        const Uint256 sh = sighash(tx, uint32_t(k), 0);
-        if (!slhdsa_verify(out.pk, sh.b, 32, in.sig.data())) return false;
+        std::vector<std::vector<uint8_t>> stack;
+        if (!EvalScript(in.scriptSig, out.scriptPubKey, tx, uint32_t(k), stack))
+            return false; // the script did not validate
         in_total += out.amount;
         spent.push_back(in.prev);
     }
@@ -368,7 +364,7 @@ bool validate_block(const Block& block, utxo_get_fn get, void* ctx)
     if (!pow_ok(block_hash(block.header), block.header.bits)) return false;
     if (block.txs.empty()) return false;
     const Tx& cb = block.txs[0];
-    if (cb.vin.empty() || !cb.vin[0].prev.is_null() || !cb.vin[0].sig.empty())
+    if (cb.vin.empty() || !cb.vin[0].prev.is_null() || !cb.vin[0].scriptSig.empty())
         return false; // tx[0] must be coinbase
     std::vector<OutPoint> spent;
     for (size_t i = 1; i < block.txs.size(); i++)
@@ -396,8 +392,8 @@ std::vector<uint8_t> UtxoSet::serialize() const
         w.bytes(op.txid.b, 32);
         w.u32le(op.vout);
         w.u64le(out.amount);
-        w.u8(out.type);
-        w.bytes(out.pk, 32);
+        w.varuint(out.scriptPubKey.size());
+        w.bytes(out.scriptPubKey.data(), out.scriptPubKey.size());
     }
     return w.buf;
 }
@@ -414,9 +410,9 @@ bool UtxoSet::parse(const std::vector<uint8_t>& bytes)
         op.vout = r.u32le();
         TxOut out;
         out.amount = r.u64le();
-        out.type = r.u8();
-        const auto pk = r.bytes(32);
-        std::memcpy(out.pk, pk.data(), 32);
+        const uint64_t sl = r.varuint();
+        const auto sp = r.bytes(sl);
+        out.scriptPubKey.assign(sp.begin(), sp.end());
         map[op] = out;
     }
     return true;

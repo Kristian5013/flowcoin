@@ -342,8 +342,8 @@ bool ChainState::Put(const OutPoint& op, const TxOut& out)
 {
     Writer w;
     w.u64le(out.amount);
-    w.u8(out.type);
-    w.bytes(out.pk, 32);
+    w.varuint(out.scriptPubKey.size());
+    w.bytes(out.scriptPubKey.data(), out.scriptPubKey.size());
     return db.Put(utxo_key(op), std::string(w.buf.begin(), w.buf.end()));
 }
 bool ChainState::Get(const OutPoint& op, TxOut& out) const
@@ -353,9 +353,9 @@ bool ChainState::Get(const OutPoint& op, TxOut& out) const
     const std::vector<uint8_t> bytes(v.begin(), v.end());   // Reader points into this
     Reader r(bytes.data(), bytes.data() + bytes.size());
     out.amount = r.u64le();
-    out.type = r.u8();
-    const std::span<const uint8_t> s = r.bytes(32);
-    std::memcpy(out.pk, s.data(), 32);
+    const uint64_t n = r.varuint();
+    const std::span<const uint8_t> s = r.bytes(n);
+    out.scriptPubKey.assign(s.begin(), s.end());
     return true;
 }
 bool ChainState::Erase(const OutPoint& op)
@@ -403,9 +403,9 @@ bool ChainState::Each(const std::function<bool(const OutPoint&, const TxOut&)>& 
         Reader r(bytes.data(), bytes.data() + bytes.size());
         TxOut out;
         out.amount = r.u64le();
-        out.type = r.u8();
-        const std::span<const uint8_t> s = r.bytes(32);
-        std::memcpy(out.pk, s.data(), 32);
+        const uint64_t n = r.varuint();
+        const std::span<const uint8_t> s = r.bytes(n);
+        out.scriptPubKey.assign(s.begin(), s.end());
         if (!fn(op, out)) return false;
     }
     return true;

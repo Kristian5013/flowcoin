@@ -7,6 +7,7 @@
 // in main (ledger + consensus + node live together; no separate node file).
 
 #include "main.h"
+#include "script.h"
 
 #include <cstdio>
 #include <cstring>
@@ -31,13 +32,14 @@ int main()
     for (int i = 0; i < 32; i++) op2.txid.b[i] = uint8_t(0x40 + i);
     op2.vout = 3;
     missing.vout = 99;
+    Uint256 pk1, pk2;
+    for (int i = 0; i < 32; i++) pk1.b[i] = uint8_t(i);
+    for (int i = 0; i < 32; i++) pk2.b[i] = uint8_t(0x10 + i);
     TxOut o1, o2;
     o1.amount = 50 * COIN;
-    o1.type = OUT_TYPE_P2PK;
-    for (int i = 0; i < 32; i++) o1.pk[i] = uint8_t(i);
+    o1.scriptPubKey = ScriptP2PK(pk1);
     o2.amount = COIN;
-    o2.type = OUT_TYPE_P2PK;
-    for (int i = 0; i < 32; i++) o2.pk[i] = uint8_t(0x10 + i);
+    o2.scriptPubKey = ScriptP2PK(pk2);
 
     check(utxo.empty(), "utxo empty");
     utxo.put(op1, o1);
@@ -45,7 +47,7 @@ int main()
     check(utxo.size() == 2, "utxo size 2");
     TxOut got;
     check(utxo.get(op1, got) && got.amount == 50 * COIN &&
-              std::memcmp(got.pk, o1.pk, 32) == 0,
+              got.scriptPubKey == o1.scriptPubKey,
           "utxo get op1");
     check(utxo.get(op2, got) && got.amount == COIN, "utxo get op2");
     check(!utxo.get(missing, got), "utxo get missing");
@@ -73,16 +75,19 @@ int main()
     TxIn in;
     in.prev.txid = gcb_id;
     in.prev.vout = 0;
-    in.sig.assign(SLHDSA_SIG_SIZE, 0);
-    std::memcpy(in.pk, gpk, 32);
     tx.vin.push_back(in);
     TxOut out;
     out.amount = INITIAL_REWARD;
-    out.type = OUT_TYPE_P2PK;
-    std::memcpy(out.pk, gpk, 32);
+    Uint256 gpk_u;
+    std::memcpy(gpk_u.b, gpk, 32);
+    out.scriptPubKey = ScriptP2PK(gpk_u);
     tx.vout.push_back(out);
     const Uint256 sh = sighash(tx, 0, 0);
-    slhdsa_sign(tx.vin[0].sig.data(), gsk, sh.b, 32, nullptr);
+    std::vector<uint8_t> sig(SLHDSA_SIG_SIZE);
+    slhdsa_sign(sig.data(), gsk, sh.b, 32, nullptr);
+    CScript scriptSig;
+    PushScript(scriptSig, sig.data(), sig.size());
+    tx.vin[0].scriptSig = scriptSig;
 
     Chain chain;
     Block blk;
@@ -126,8 +131,7 @@ int main()
         mop.vout = 0;
         TxOut mout;
         mout.amount = INITIAL_REWARD;
-        mout.type = OUT_TYPE_P2PK;
-        std::memcpy(mout.pk, gpk, 32);
+        mout.scriptPubKey = ScriptP2PK(gpk_u);
         mutxo.put(mop, mout);
 
         Tx mtx;
@@ -135,16 +139,17 @@ int main()
         mtx.locktime = 0;
         TxIn min;
         min.prev = mop;
-        min.sig.assign(SLHDSA_SIG_SIZE, 0);
-        std::memcpy(min.pk, gpk, 32);
         mtx.vin.push_back(min);
         TxOut mo;
         mo.amount = INITIAL_REWARD;
-        mo.type = OUT_TYPE_P2PK;
-        std::memcpy(mo.pk, gpk, 32);
+        mo.scriptPubKey = ScriptP2PK(gpk_u);
         mtx.vout.push_back(mo);
         const Uint256 msh = sighash(mtx, 0, 0);
-        slhdsa_sign(mtx.vin[0].sig.data(), gsk, msh.b, 32, nullptr);
+        std::vector<uint8_t> msig(SLHDSA_SIG_SIZE);
+        slhdsa_sign(msig.data(), gsk, msh.b, 32, nullptr);
+        CScript mscriptSig;
+        PushScript(mscriptSig, msig.data(), msig.size());
+        mtx.vin[0].scriptSig = mscriptSig;
 
         Mempool mp;
         check(mp.empty(), "mempool empty");
@@ -155,7 +160,11 @@ int main()
         Tx mtx2 = mtx;
         mtx2.vout[0].amount = INITIAL_REWARD - 1;
         const Uint256 sh2 = sighash(mtx2, 0, 0);
-        slhdsa_sign(mtx2.vin[0].sig.data(), gsk, sh2.b, 32, nullptr);
+        std::vector<uint8_t> msig2(SLHDSA_SIG_SIZE);
+        slhdsa_sign(msig2.data(), gsk, sh2.b, 32, nullptr);
+        CScript mscriptSig2;
+        PushScript(mscriptSig2, msig2.data(), msig2.size());
+        mtx2.vin[0].scriptSig = mscriptSig2;
         check(!mp.add(mtx2, mutxo), "mempool double-spend rejected");
 
         // pool storage: serialize → parse
