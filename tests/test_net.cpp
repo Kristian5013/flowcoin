@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <poll.h>
 #include <string>
 #include <thread>
 #include <vector>
@@ -282,6 +283,138 @@ int main()
             check(Nodes().Size() >= 1, "ConnectNode -> registry");
             StopNode();
             check(Nodes().Size() == 0, "StopNode clears (3b)");
+        }
+    }
+
+    // P2P part 3c: inv -> getdata (+ dedup) + getdata -> serve tx/block.
+    {
+        // inv_list roundtrip
+        {
+            CInv a{INV_TX, {}};
+            for (int i = 0; i < 32; i++) a.hash.b[i] = uint8_t(i + 1);
+            CInv b{INV_BLOCK, {}};
+            for (int i = 0; i < 32; i++) b.hash.b[i] = uint8_t(0x20 + i);
+            const std::vector<uint8_t> bytes = inv_list_serialize({a, b});
+            std::vector<CInv> back;
+            Reader r(bytes);
+            check(inv_list_parse(back, r) && back.size() == 2 &&
+                      back[0].hash.equal(a.hash) && back[1].hash.equal(b.hash) &&
+                      back[0].type == INV_TX && back[1].type == INV_BLOCK,
+                  "inv_list roundtrip");
+        }
+        // inv -> getdata for an unknown CInv; dedup on repeat.
+        {
+            g_known.clear();
+            g_blocks.clear();
+            g_mempool.clear();
+            Nodes().Clear();
+            int fa, fb;
+            socket_pair(fa, fb);
+            CNode n{fa, 0, 0, false};
+            CInv inv{INV_TX, {}};
+            for (int i = 0; i < 32; i++) inv.hash.b[i] = uint8_t(i + 7);
+            Message m;
+            m.command = "inv";
+            m.payload = inv_list_serialize({inv});
+            check(ProcessMessage(n, m), "ProcessMessage inv");
+            CNode peer{fb, 0, 0, false};
+            Message gd;
+            check(node_recv(peer, gd) && gd.command == "getdata", "inv -> getdata");
+            std::vector<CInv> got;
+            Reader rg(gd.payload);
+            check(inv_list_parse(got, rg) && got.size() == 1 &&
+                      got[0].hash.equal(inv.hash),
+                  "getdata requests the unknown inv");
+            // Repeat the same inv -> already known -> no re-request.
+            Message m2;
+            m2.command = "inv";
+            m2.payload = inv_list_serialize({inv});
+            check(ProcessMessage(n, m2), "ProcessMessage inv (dup)");
+            pollfd pf{fb, POLLIN, 0};
+            check(poll(&pf, 1, 0) == 0, "dup inv -> no re-request");
+            close_socket(fa);
+            close_socket(fb);
+        }
+        // getdata -> serve tx (from the mempool).
+        {
+            g_known.clear();
+            g_blocks.clear();
+            g_mempool.clear();
+            g_utxo.map.clear();
+            Nodes().Clear();
+            uint8_t gsk[SLHD_SK_SIZE], gpk[SLHD_PK_SIZE];
+            genesis_keygen(gsk, gpk);
+            Tx gcb = genesis_coinbase(gpk);
+            g_utxo.put(OutPoint{txid(gcb), 0}, gcb.vout[0]);
+            Tx tx;
+            tx.version = 1;
+            tx.locktime = 0;
+            TxIn in;
+            in.prev.txid = txid(gcb);
+            in.prev.vout = 0;
+            in.sig.assign(SLHD_SIG_SIZE, 0);
+            std::memcpy(in.pk, gpk, 32);
+            tx.vin.push_back(in);
+            TxOut out;
+            out.amount = INITIAL_REWARD;
+            out.type = OUT_TYPE_P2PK;
+            std::memcpy(out.pk, gpk, 32);
+            tx.vout.push_back(out);
+            const Uint256 sh = sighash(tx, 0, 0);
+            slhd_sign(tx.vin[0].sig.data(), gsk, sh.b, 32, nullptr);
+            check(g_mempool.add(tx, g_utxo), "3c mempool add");
+            int fa, fb;
+            socket_pair(fa, fb);
+            CNode n{fa, 0, 0, false};
+            Message m;
+            m.command = "getdata";
+            m.payload = inv_list_serialize({CInv{INV_TX, txid(tx)}});
+            check(ProcessMessage(n, m), "ProcessMessage getdata tx");
+            CNode peer{fb, 0, 0, false};
+            Message got;
+            check(node_recv(peer, got) && got.command == "tx", "getdata -> serve tx");
+            Tx served;
+            Reader rg(got.payload);
+            tx_deserialize(served, rg, true);
+            check(txid(served).equal(txid(tx)), "served tx matches");
+            close_socket(fa);
+            close_socket(fb);
+        }
+        // getdata -> serve block (from the block store).
+        {
+            g_known.clear();
+            g_blocks.clear();
+            Nodes().Clear();
+            uint8_t gsk[SLHD_SK_SIZE], gpk[SLHD_PK_SIZE];
+            genesis_keygen(gsk, gpk);
+            Tx gcb = genesis_coinbase(gpk);
+            Block blk;
+            blk.header.version = 1;
+            blk.header.prev = Uint256();
+            blk.header.time = GENESIS_TIME;
+            blk.header.bits = 0x1F00FFFFu;
+            blk.header.merkle = merkle_root({txid(gcb)});
+            blk.header.nonce = 0;
+            blk.txs.push_back(gcb);
+            g_blocks[block_hash(blk.header)] = blk;
+            int fa, fb;
+            socket_pair(fa, fb);
+            CNode n{fa, 0, 0, false};
+            Message m;
+            m.command = "getdata";
+            m.payload = inv_list_serialize({CInv{INV_BLOCK, block_hash(blk.header)}});
+            check(ProcessMessage(n, m), "ProcessMessage getdata block");
+            CNode peer{fb, 0, 0, false};
+            Message got;
+            check(node_recv(peer, got) && got.command == "block",
+                  "getdata -> serve block");
+            Block sb;
+            Reader rg(got.payload);
+            block_deserialize(sb, rg);
+            check(block_hash(sb.header).equal(block_hash(blk.header)),
+                  "served block matches");
+            close_socket(fa);
+            close_socket(fb);
         }
     }
 

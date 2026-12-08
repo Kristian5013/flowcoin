@@ -172,4 +172,10 @@ bool ProcessMessage(CNode& n, const Message& m);
 // add it to the registry.
 bool ConnectNode(const CAddress& a);
 
+/* ---- P2P part 3c: inventory (inv/getdata fetch) ---- */
+
+// Inventory list framing: varuint count ‖ CInv[] (each 36 B).
+std::vector<uint8_t> inv_list_serialize(const std::vector<CInv>& invs);
+bool inv_list_parse(std::vector<CInv>& invs, Reader& r);
+
 #endif // FLOWCOIN_NET_H

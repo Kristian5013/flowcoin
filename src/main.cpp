@@ -383,6 +383,8 @@ bool validate_block(const Block& block, utxo_get_fn get, void* ctx)
 UtxoSet g_utxo;
 Chain g_chain;
 Mempool g_mempool;
+std::map<Uint256, Block> g_blocks;
+std::set<Uint256> g_known;
 
 bool utxo_as_get(const OutPoint& op, TxOut& out, void* ctx)
 {

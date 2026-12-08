@@ -7,6 +7,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -252,6 +254,8 @@ struct Mempool {
 extern UtxoSet g_utxo;
 extern Chain g_chain;
 extern Mempool g_mempool;
+extern std::map<Uint256, Block> g_blocks; // received blocks (getdata serves them)
+extern std::set<Uint256> g_known;         // inventory seen/held (inv dedup)
 
 /* ---- ledger ---- */
 

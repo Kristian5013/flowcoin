@@ -957,6 +957,29 @@ CNode* NodeRegistry::FindBySock(int sock)
     return nullptr;
 }
 
+std::vector<uint8_t> inv_list_serialize(const std::vector<CInv>& invs)
+{
+    Writer w;
+    w.varuint(invs.size());
+    for (const CInv& inv : invs) {
+        const std::vector<uint8_t> s = inv_serialize(inv);
+        w.bytes(s.data(), s.size());
+    }
+    return w.buf;
+}
+
+bool inv_list_parse(std::vector<CInv>& invs, Reader& r)
+{
+    const uint64_t n = r.varuint();
+    invs.clear();
+    for (uint64_t i = 0; i < n; i++) {
+        CInv inv;
+        if (!inv_parse(inv, r)) return false;
+        invs.push_back(inv);
+    }
+    return true;
+}
+
 bool ProcessMessage(CNode& n, const Message& m)
 {
     if (m.command == "version") {
@@ -982,7 +1005,9 @@ bool ProcessMessage(CNode& n, const Message& m)
         std::vector<OutPoint> spent;
         if (!validate_tx(tx, utxo_as_get, &g_utxo, spent)) return false;
         if (!g_mempool.add(tx, g_utxo)) return false;
-        Nodes().RelayInventory(CInv{INV_TX, txid(tx)});
+        const Uint256 id = txid(tx);
+        g_known.insert(id);
+        Nodes().RelayInventory(CInv{INV_TX, id});
         return true;
     }
     if (m.command == "block") {
@@ -991,10 +1016,57 @@ bool ProcessMessage(CNode& n, const Message& m)
         block_deserialize(b, r);
         if (!validate_block(b, utxo_as_get, &g_utxo)) return false;
         if (!g_chain.connect(b, g_chain.tip, g_utxo)) return false;
-        Nodes().RelayInventory(CInv{INV_BLOCK, block_hash(b.header)});
+        const Uint256 bh = block_hash(b.header);
+        g_blocks[bh] = b;
+        g_known.insert(bh);
+        Nodes().RelayInventory(CInv{INV_BLOCK, bh});
         return true;
     }
-    // inv / getdata (inventory fetch) land in 3c; ignore for now.
+    if (m.command == "inv") {
+        // peer announces inventory: request what we don't already hold
+        std::vector<CInv> invs;
+        Reader r(m.payload);
+        inv_list_parse(invs, r);
+        std::vector<CInv> want;
+        for (const CInv& inv : invs) {
+            if (g_known.count(inv.hash)) continue;
+            g_known.insert(inv.hash);
+            want.push_back(inv);
+        }
+        if (want.empty()) return true;
+        Message gd;
+        gd.command = "getdata";
+        gd.payload = inv_list_serialize(want);
+        return node_send(n, gd);
+    }
+    if (m.command == "getdata") {
+        // peer requests inventory: serve what we have
+        std::vector<CInv> invs;
+        Reader r(m.payload);
+        inv_list_parse(invs, r);
+        for (const CInv& inv : invs) {
+            if (inv.type == INV_TX) {
+                for (const Tx& tx : g_mempool.pool) {
+                    if (txid(tx).equal(inv.hash)) {
+                        Message t;
+                        t.command = "tx";
+                        t.payload = tx_serialize(tx, true);
+                        node_send(n, t);
+                        break;
+                    }
+                }
+            } else if (inv.type == INV_BLOCK) {
+                const auto it = g_blocks.find(inv.hash);
+                if (it != g_blocks.end()) {
+                    Message b;
+                    b.command = "block";
+                    b.payload = block_serialize(it->second);
+                    node_send(n, b);
+                }
+            }
+        }
+        return true;
+    }
     return true;
 }
 
