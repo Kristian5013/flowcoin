@@ -23,12 +23,13 @@ add_library(flowcoin STATIC
     src/main.cpp
     src/keccak.cpp
     src/key.cpp
+    src/net.cpp
 )
 target_include_directories(flowcoin PUBLIC src)
 
 # Per-file -O3 for the workload-critical files (keccak = PoW/hash path;
-# key = signature path).
-set_source_files_properties(src/keccak.cpp src/key.cpp PROPERTIES COMPILE_OPTIONS "-O3")
+# key = signature path; net = transport crypto).
+set_source_files_properties(src/keccak.cpp src/key.cpp src/net.cpp PROPERTIES COMPILE_OPTIONS "-O3")
 
 enable_testing()
 
@@ -39,6 +40,10 @@ add_test(NAME ledger COMMAND test_ledger)
 add_executable(test_slhd tests/test_slhd.cpp)
 target_link_libraries(test_slhd PRIVATE flowcoin)
 add_test(NAME slhd COMMAND test_slhd)
+
+add_executable(test_mlkem tests/test_mlkem.cpp)
+target_link_libraries(test_mlkem PRIVATE flowcoin)
+add_test(NAME mlkem COMMAND test_mlkem)
 
 # --- XKCP reference (KAT/bench only; refs/ gitignored, clone per skill) ---
 
@@ -119,4 +124,37 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/refs/slhdsa-c/slh_dsa.c)
 else()
     message(STATUS "refs/slhdsa-c absent — test_slhd runs KAT/tamper/batch only; "
         "clone: git clone --depth 1 https://github.com/pq-code-package/slhdsa-c refs/slhdsa-c")
+endif()
+
+# --- PQClean reference (cross-check + bench only; refs/ gitignored) ---
+
+if(EXISTS ${CMAKE_SOURCE_DIR}/refs/pqclean/crypto_kem/ml-kem-768/clean/kem.c)
+
+    add_library(pqclean_ref STATIC
+        refs/pqclean/crypto_kem/ml-kem-768/clean/cbd.c
+        refs/pqclean/crypto_kem/ml-kem-768/clean/indcpa.c
+        refs/pqclean/crypto_kem/ml-kem-768/clean/kem.c
+        refs/pqclean/crypto_kem/ml-kem-768/clean/ntt.c
+        refs/pqclean/crypto_kem/ml-kem-768/clean/poly.c
+        refs/pqclean/crypto_kem/ml-kem-768/clean/polyvec.c
+        refs/pqclean/crypto_kem/ml-kem-768/clean/reduce.c
+        refs/pqclean/crypto_kem/ml-kem-768/clean/symmetric-shake.c
+        refs/pqclean/crypto_kem/ml-kem-768/clean/verify.c
+        refs/pqclean/common/fips202.c
+        refs/pqclean/common/randombytes.c
+    )
+    target_include_directories(pqclean_ref PUBLIC
+        refs/pqclean/crypto_kem/ml-kem-768/clean
+        refs/pqclean/common
+    )
+    target_compile_definitions(pqclean_ref PUBLIC FLOWCOIN_HAVE_MLKEM)
+    target_link_libraries(test_mlkem PRIVATE pqclean_ref)
+
+    add_executable(bench_mlkem bench/mlkem_cmp.cpp)
+    target_link_libraries(bench_mlkem PRIVATE flowcoin pqclean_ref)
+
+else()
+    message(STATUS "refs/pqclean absent — test_mlkem runs KAT/tamper only; "
+        "clone: git clone --depth 1 --filter=blob:none --sparse https://github.com/pqclean/pqclean refs/pqclean "
+        "&& cd refs/pqclean && git sparse-checkout set crypto_kem/ml-kem-768 common")
 endif()
