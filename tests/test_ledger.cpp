@@ -2,9 +2,17 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+// test_ledger — emission identities + the ledger: varint, tx serialization
+// roundtrips, ids (txid/wtxid/sighash), merkle root, header/block roundtrips,
+// and the PoW target / bits / retarget math.
+
 #include "main.h"
 
 #include <cstdio>
+#include <cstring>
+#include <vector>
+
+#include "keccak.h"
 
 static int failures = 0;
 
@@ -48,6 +56,187 @@ int main()
         prev = s;
     }
     check(mono, "subsidy monotone");
+
+    /* ---- varint (CompactSize) ---- */
+    {
+        const uint64_t vals[] = {0, 1, 0xFC, 0xFD, 0xFFFF, 0x10000,
+                                 0xFFFFFFFFULL, 0x100000000ULL,
+                                 0xFFFFFFFFFFFFFFFFULL};
+        for (uint64_t v : vals) {
+            std::vector<uint8_t> buf;
+            varint_write(buf, v);
+            check(buf.size() == varint_len(v), "varint_len matches write");
+            const uint8_t* p = buf.data();
+            check(varint_read(p, buf.data() + buf.size()) == v, "varint roundtrip");
+        }
+    }
+
+    /* ---- a representative transaction ---- */
+    Tx tx;
+    tx.version = 1;
+    tx.locktime = 0;
+    {
+        TxIn in;
+        for (int i = 0; i < 32; i++) in.prev.txid.b[i] = uint8_t(i + 1);
+        in.prev.vout = 7;
+        in.sig.assign(7856, 0xAB); // SLH-DSA-SHAKE-128s signature size
+        for (int i = 0; i < 32; i++) in.pk[i] = uint8_t(0xC0 + i);
+        tx.vin.push_back(in);
+        TxOut o1;
+        o1.amount = 50 * COIN;
+        o1.type = OUT_TYPE_P2PK;
+        for (int i = 0; i < 32; i++) o1.pk[i] = uint8_t(i);
+        tx.vout.push_back(o1);
+        TxOut o2;
+        o2.amount = COIN / 2;
+        o2.type = OUT_TYPE_P2PK;
+        for (int i = 0; i < 32; i++) o2.pk[i] = uint8_t(0x10 + i);
+        tx.vout.push_back(o2);
+    }
+
+    /* ---- tx serialization roundtrips ---- */
+    {
+        const std::vector<uint8_t> full = tx_serialize(tx, true);
+        Tx rt;
+        Reader r(full);
+        tx_deserialize(rt, r, true);
+        check(rt.version == tx.version && rt.locktime == tx.locktime,
+              "tx full rt: version/locktime");
+        check(rt.vin.size() == tx.vin.size() && rt.vout.size() == tx.vout.size(),
+              "tx full rt: counts");
+        check(rt.vin[0].prev.vout == tx.vin[0].prev.vout &&
+                  std::memcmp(rt.vin[0].prev.txid.b, tx.vin[0].prev.txid.b, 32) == 0,
+              "tx full rt: outpoint");
+        check(rt.vin[0].sig == tx.vin[0].sig, "tx full rt: witness sig");
+        check(std::memcmp(rt.vin[0].pk, tx.vin[0].pk, 32) == 0, "tx full rt: witness pk");
+        check(rt.vout[0].amount == tx.vout[0].amount &&
+                  rt.vout[0].type == tx.vout[0].type &&
+                  std::memcmp(rt.vout[0].pk, tx.vout[0].pk, 32) == 0,
+              "tx full rt: out0");
+        check(rt.vout[1].amount == tx.vout[1].amount, "tx full rt: out1");
+
+        const std::vector<uint8_t> idp = tx_serialize(tx, false);
+        Tx rt2;
+        Reader r2(idp);
+        tx_deserialize(rt2, r2, false);
+        check(rt2.vin.size() == 1 && rt2.vin[0].sig.empty(), "tx id-part: no witness");
+        check(rt2.vout.size() == 2 && rt2.vout[0].amount == tx.vout[0].amount,
+              "tx id-part: vout intact");
+    }
+
+    /* ---- ids: txid / wtxid / sighash ---- */
+    {
+        const std::vector<uint8_t> idp = tx_serialize(tx, false);
+        const std::vector<uint8_t> full = tx_serialize(tx, true);
+        const Uint256 id = txid(tx);
+        const Uint256 wid = wtxid(tx);
+
+        Uint256 expect;
+        shake256(expect.b, 32, idp.data(), idp.size());
+        check(id == expect, "txid = SHAKE256(id-part)");
+        Uint256 wexpect;
+        shake256(wexpect.b, 32, full.data(), full.size());
+        check(wid == wexpect, "wtxid = SHAKE256(full)");
+        check(id != wid, "txid != wtxid (witness present)");
+
+        Writer w;
+        w.bytes(idp.data(), idp.size());
+        w.u32le(0);
+        w.u32le(0);
+        Uint256 shexpect;
+        shake256(shexpect.b, 32, w.buf.data(), w.buf.size());
+        check(sighash(tx, 0, 0) == shexpect, "sighash = SHAKE256(id-part||idx||htype)");
+        check(sighash(tx, 0, 0) != sighash(tx, 1, 0), "sighash varies with idx");
+        check(sighash(tx, 0, 0) != sighash(tx, 0, 1), "sighash varies with htype");
+    }
+
+    /* ---- merkle root ---- */
+    {
+        check(merkle_root({}).is_zero(), "merkle: empty = zero");
+        Uint256 a, b, c;
+        for (int i = 0; i < 32; i++) {
+            a.b[i] = uint8_t(i);
+            b.b[i] = uint8_t(0x40 + i);
+            c.b[i] = uint8_t(0x80 + i);
+        }
+        check(merkle_root({a}) == a, "merkle: single = leaf");
+        uint8_t ab64[64];
+        std::memcpy(ab64, a.b, 32);
+        std::memcpy(ab64 + 32, b.b, 32);
+        Uint256 ab;
+        shake256(ab.b, 32, ab64, 64);
+        check(merkle_root({a, b}) == ab, "merkle: pair = SHAKE256(a||b)");
+        // 3 leaves: level1 = [hash(a||b), hash(c||c)] (odd c duplicated),
+        // root = hash(level1[0] || level1[1]).
+        uint8_t cc64[64];
+        std::memcpy(cc64, c.b, 32);
+        std::memcpy(cc64 + 32, c.b, 32);
+        Uint256 cc;
+        shake256(cc.b, 32, cc64, 64);
+        uint8_t root64[64];
+        std::memcpy(root64, ab.b, 32);
+        std::memcpy(root64 + 32, cc.b, 32);
+        Uint256 abc;
+        shake256(abc.b, 32, root64, 64);
+        check(merkle_root({a, b, c}) == abc, "merkle: odd node duplicated");
+    }
+
+    /* ---- header + block roundtrips ---- */
+    {
+        BlockHeader h;
+        h.version = 1;
+        h.time = 1700000000u;
+        h.bits = 0x1B7FFFFFu;
+        h.nonce = 42;
+        for (int i = 0; i < 32; i++) {
+            h.prev.b[i] = uint8_t(i);
+            h.merkle.b[i] = uint8_t(0x50 + i);
+        }
+        const std::vector<uint8_t> hs = header_serialize(h);
+        check(hs.size() == 80, "header = 80 B");
+        BlockHeader h2;
+        Reader r(hs);
+        header_deserialize(h2, r);
+        check(h2.version == h.version && h2.time == h.time && h2.bits == h.bits &&
+                  h2.nonce == h.nonce && h2.prev == h.prev && h2.merkle == h.merkle,
+              "header roundtrip");
+        Uint256 bh;
+        shake256(bh.b, 32, hs.data(), hs.size());
+        check(block_hash(h) == bh, "block_hash = SHAKE256(header)");
+
+        Block blk;
+        blk.header = h;
+        blk.txs.push_back(tx);
+        const std::vector<uint8_t> bs = block_serialize(blk);
+        Block blk2;
+        Reader r2(bs);
+        block_deserialize(blk2, r2);
+        check(blk2.header.bits == h.bits && blk2.txs.size() == 1, "block roundtrip");
+        check(wtxid(blk2.txs[0]) == wtxid(tx), "block rt: wtxid preserved");
+    }
+
+    /* ---- target / bits / pow ---- */
+    {
+        const Uint256 t = target_from_bits(0x1B7FFFFFu); // canonical mantissa
+        check(bits_from_target(t) == 0x1B7FFFFFu, "bits roundtrip (0x1B7FFFFF)");
+        const Uint256 t2 = target_from_bits(0x1E7FFFFFu);
+        check(bits_from_target(t2) == 0x1E7FFFFFu, "bits roundtrip (0x1E7FFFFF)");
+        const Uint256 tbig = target_from_bits(0x1C7FFFFFu); // larger target
+        check(t < tbig, "target monotone in exponent");
+        check(pow_ok(t, 0x1B7FFFFFu), "pow_ok: hash == target passes");
+        check(!pow_ok(tbig, 0x1B7FFFFFu), "pow_ok: above target fails");
+        check(pow_ok(t, 0x1C7FFFFFu), "pow_ok: under larger target passes");
+    }
+
+    /* ---- retarget ---- */
+    {
+        const Uint256 tgt = target_from_bits(0x1B7FFFFFu);
+        const uint64_t want = uint64_t(RETARGET_INTERVAL - 1) * TARGET_SPACING;
+        check(retarget(tgt, want) == tgt, "retarget: identity at span=want");
+        check(retarget(tgt, want * 4) == tgt.mul_small(4), "retarget: 4x at span=4*want");
+        check(retarget(tgt, 1) == tgt.div_small(4), "retarget: clamp low → want/4");
+        check(retarget(tgt, want * 8) == tgt.mul_small(4), "retarget: clamp high → 4*want");
+    }
 
     if (failures == 0)
         std::printf("test_ledger: ok\n");

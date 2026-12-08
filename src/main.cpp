@@ -2,9 +2,284 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+// main.cpp — the ledger: transaction / block serialization, ids (txid /
+// wtxid / sighash), merkle root, block hash, and the PoW target / bits /
+// retarget math. Role in Bitcoin 0.1.0: main.cpp (ledger + consensus).
+//
+// Nouns only (containers + serialization + ids + PoW math); the verbs
+// (genesis, validate, address) land with the next milestone. Every hash is
+// SHAKE256 on our keccak; Uint256 is the 32-byte LE integer behind them.
+
 #include "main.h"
+
+#include <cstring>
+#include <vector>
+
+#include "keccak.h"
 
 int64_t subsidy(uint64_t height)
 {
     return INITIAL_REWARD >> (height / HALVING_INTERVAL);
+}
+
+/* ---- serialization helpers ---- */
+
+static void ser_outpoint(Writer& w, const OutPoint& o)
+{
+    w.bytes(o.txid.b, 32);
+    w.u32le(o.vout);
+}
+
+static OutPoint deser_outpoint(Reader& r)
+{
+    OutPoint o;
+    const std::span<const uint8_t> s = r.bytes(32);
+    std::memcpy(o.txid.b, s.data(), 32);
+    o.vout = r.u32le();
+    return o;
+}
+
+static void ser_txout(Writer& w, const TxOut& o)
+{
+    w.u64le(o.amount);
+    w.u8(o.type);
+    w.bytes(o.pk, 32);
+}
+
+static TxOut deser_txout(Reader& r)
+{
+    TxOut o;
+    o.amount = r.u64le();
+    o.type = r.u8();
+    const std::span<const uint8_t> s = r.bytes(32);
+    std::memcpy(o.pk, s.data(), 32);
+    return o;
+}
+
+// Witness (rides only in the full serialization): u16 siglen || sig || pk(32).
+static void ser_witness(Writer& w, const TxIn& in)
+{
+    w.u16le(uint16_t(in.sig.size()));
+    w.bytes(in.sig.data(), in.sig.size());
+    w.bytes(in.pk, 32);
+}
+
+static void deser_witness(TxIn& in, Reader& r)
+{
+    const uint16_t n = r.u16le();
+    in.sig.resize(n);
+    const std::span<const uint8_t> s = r.bytes(n);
+    std::memcpy(in.sig.data(), s.data(), n);
+    const std::span<const uint8_t> p = r.bytes(32);
+    std::memcpy(in.pk, p.data(), 32);
+}
+
+std::vector<uint8_t> tx_serialize(const Tx& tx, bool full)
+{
+    Writer w;
+    w.u32le(tx.version);
+    w.varuint(tx.vin.size());
+    for (const TxIn& in : tx.vin) {
+        ser_outpoint(w, in.prev);
+        if (full) ser_witness(w, in);
+    }
+    w.varuint(tx.vout.size());
+    for (const TxOut& o : tx.vout) ser_txout(w, o);
+    w.u32le(tx.locktime);
+    return w.buf;
+}
+
+void tx_deserialize(Tx& tx, Reader& r, bool full)
+{
+    tx.version = r.u32le();
+    const uint64_t nin = r.varuint();
+    tx.vin.resize(nin);
+    for (uint64_t i = 0; i < nin; i++) {
+        tx.vin[i].prev = deser_outpoint(r);
+        if (full) {
+            deser_witness(tx.vin[i], r);
+        } else {
+            tx.vin[i].sig.clear();
+            std::memset(tx.vin[i].pk, 0, 32);
+        }
+    }
+    const uint64_t nout = r.varuint();
+    tx.vout.resize(nout);
+    for (uint64_t i = 0; i < nout; i++) tx.vout[i] = deser_txout(r);
+    tx.locktime = r.u32le();
+}
+
+/* ---- ids ---- */
+
+static Uint256 shake256_32(const uint8_t* data, size_t len)
+{
+    Uint256 h;
+    shake256(h.b, 32, data, len);
+    return h;
+}
+
+Uint256 txid(const Tx& tx)
+{
+    const std::vector<uint8_t> s = tx_serialize(tx, false);
+    return shake256_32(s.data(), s.size());
+}
+
+Uint256 wtxid(const Tx& tx)
+{
+    const std::vector<uint8_t> s = tx_serialize(tx, true);
+    return shake256_32(s.data(), s.size());
+}
+
+Uint256 sighash(const Tx& tx, uint32_t idx, uint32_t htype)
+{
+    const std::vector<uint8_t> s = tx_serialize(tx, false);
+    Writer w;
+    w.bytes(s.data(), s.size());
+    w.u32le(idx);
+    w.u32le(htype);
+    return shake256_32(w.buf.data(), w.buf.size());
+}
+
+/* ---- merkle ---- */
+
+// Pairwise SHAKE256 over the leaf hashes; an odd node is duplicated.
+Uint256 merkle_root(const std::vector<Uint256>& leaves)
+{
+    if (leaves.empty()) return Uint256();
+    std::vector<Uint256> level = leaves;
+    while (level.size() > 1) {
+        std::vector<Uint256> next;
+        next.reserve((level.size() + 1) / 2);
+        for (size_t i = 0; i < level.size(); i += 2) {
+            const Uint256& a = level[i];
+            const Uint256& b = (i + 1 < level.size()) ? level[i + 1] : level[i];
+            Uint256 h;
+            uint8_t ab[64];
+            std::memcpy(ab, a.b, 32);
+            std::memcpy(ab + 32, b.b, 32);
+            shake256(h.b, 32, ab, 64); // hash(a || b)
+            next.push_back(h);
+        }
+        level.swap(next);
+    }
+    return level[0];
+}
+
+/* ---- block header / block ---- */
+
+std::vector<uint8_t> header_serialize(const BlockHeader& h)
+{
+    Writer w;
+    w.u32le(h.version);
+    w.bytes(h.prev.b, 32);
+    w.bytes(h.merkle.b, 32);
+    w.u32le(h.time);
+    w.u32le(h.bits);
+    w.u32le(h.nonce);
+    return w.buf; // 80 B
+}
+
+void header_deserialize(BlockHeader& h, Reader& r)
+{
+    h.version = r.u32le();
+    const std::span<const uint8_t> p = r.bytes(32);
+    std::memcpy(h.prev.b, p.data(), 32);
+    const std::span<const uint8_t> m = r.bytes(32);
+    std::memcpy(h.merkle.b, m.data(), 32);
+    h.time = r.u32le();
+    h.bits = r.u32le();
+    h.nonce = r.u32le();
+}
+
+Uint256 block_hash(const BlockHeader& h)
+{
+    const std::vector<uint8_t> s = header_serialize(h);
+    return shake256_32(s.data(), s.size());
+}
+
+std::vector<uint8_t> block_serialize(const Block& b)
+{
+    Writer w;
+    const std::vector<uint8_t> hb = header_serialize(b.header);
+    w.bytes(hb.data(), hb.size());
+    w.varuint(b.txs.size());
+    for (const Tx& tx : b.txs) {
+        const std::vector<uint8_t> s = tx_serialize(tx, true);
+        w.bytes(s.data(), s.size());
+    }
+    return w.buf;
+}
+
+void block_deserialize(Block& b, Reader& r)
+{
+    header_deserialize(b.header, r);
+    const uint64_t n = r.varuint();
+    b.txs.resize(n);
+    for (uint64_t i = 0; i < n; i++) tx_deserialize(b.txs[i], r, true);
+}
+
+/* ---- PoW: target / bits ---- */
+
+// Compact (exp+man) → LE256. man occupies the top 3 bytes at offset (exp-3).
+Uint256 target_from_bits(uint32_t bits)
+{
+    Uint256 t;
+    const uint32_t n = bits >> 24;
+    const uint32_t word = bits & 0x007FFFFF;
+    if (n <= 3) {
+        const uint32_t w = (n == 0) ? 0 : (word >> (8 * (3 - n)));
+        t.b[0] = uint8_t(w);
+        t.b[1] = uint8_t(w >> 8);
+        t.b[2] = uint8_t(w >> 16);
+    } else {
+        const uint32_t nn = (n > 32) ? 32 : n; // guard: exponent byte <= 32
+        t.b[nn - 3] = uint8_t(word);
+        t.b[nn - 2] = uint8_t(word >> 8);
+        t.b[nn - 1] = uint8_t(word >> 16);
+    }
+    return t;
+}
+
+// LE256 → compact. Round-trip is exact for compact-form targets (the ones
+// target_from_bits produces: mantissa < 2^23, low bytes zero). The mantissa
+// is the target's top 3 bytes; the exponent is clamped to [BITS_LO, BITS_HI].
+uint32_t bits_from_target(const Uint256& t)
+{
+    if (t.is_zero()) return 0;
+    int hi = -1;
+    for (int i = 31; i >= 0; i--)
+        if (t.b[i]) { hi = i; break; }
+    const int nbytes = hi + 1;
+    uint32_t exponent, mantissa;
+    if (nbytes <= 3) {
+        exponent = uint32_t(nbytes);
+        const uint32_t v =
+            uint32_t(t.b[0]) | (uint32_t(t.b[1]) << 8) | (uint32_t(t.b[2]) << 16);
+        mantissa = v << (8 * (3 - nbytes));
+    } else {
+        exponent = uint32_t(nbytes);
+        mantissa = uint32_t(t.b[hi - 2]) | (uint32_t(t.b[hi - 1]) << 8) |
+                   (uint32_t(t.b[hi]) << 16);
+    }
+    mantissa &= 0x7FFFFF;
+    const uint32_t elo = BITS_LO >> 24, ehi = BITS_HI >> 24;
+    if (exponent < elo) exponent = elo;
+    if (exponent > ehi) exponent = ehi;
+    return (exponent << 24) | mantissa;
+}
+
+bool pow_ok(const Uint256& hash, uint32_t bits)
+{
+    return hash <= target_from_bits(bits);
+}
+
+Uint256 retarget(const Uint256& tgt, uint64_t span)
+{
+    // want = (RETARGET_INTERVAL-1) * TARGET_SPACING — a 2016-block window is
+    // 2015 intervals (Bitcoin off-by-one fix). Time-warp guard: clamp span.
+    const uint64_t want = uint64_t(RETARGET_INTERVAL - 1) * TARGET_SPACING;
+    const uint64_t lo = want / 4, hi = want * 4;
+    if (span < lo) span = lo;
+    if (span > hi) span = hi;
+    return tgt.mul_small(span).div_small(want);
 }
