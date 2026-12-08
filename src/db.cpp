@@ -10,6 +10,7 @@
 
 #include "main.h"
 #include "net.h"    // CAddress / AddrMan (CAddrDB)
+#include "wallet.h" // CWallet / g_wallet (NodeStore persists the wallet)
 
 #ifdef FLOWCOIN_HAVE_LEVELDB
 #include "leveldb/db.h"
@@ -415,7 +416,8 @@ bool NodeStore::Open(const std::string& dir)
 {
     std::filesystem::create_directories(dir);   // ensure the node dir exists
     blob_path = dir + "/node-state.bin";
-    return chainstate.Open(dir + "/chainstate") && addrman.Open(dir + "/addrman");
+    return chainstate.Open(dir + "/chainstate") && addrman.Open(dir + "/addrman") &&
+        walletdb.Open(dir + "/wallet");
 }
 bool NodeStore::Save()
 {
@@ -427,6 +429,10 @@ bool NodeStore::Save()
     addrman.Clear();
     for (const CAddress& a : Addresses().All())
         if (!addrman.WriteAddress(a)) return false;
+    // wallet keys -> CWalletDB (clear, then write every key).
+    walletdb.Clear();
+    for (const auto& kv : g_wallet.keys)
+        if (!walletdb.WriteKey(kv.first, kv.second.sk)) return false;
     // chain / mempool / blocks / known -> the node-state blob.
     return SaveNodeState(blob_path);
 }
@@ -441,6 +447,10 @@ bool NodeStore::Load()
     // addrman <- CAddrDB.
     Addresses().Clear();
     addrman.LoadAddresses(Addresses());
+    // wallet <- CWalletDB.
+    std::map<Uint256, std::vector<uint8_t>> wks;
+    walletdb.LoadKeys(wks);
+    g_wallet.LoadKeys(wks);
     // chain / mempool / blocks / known <- the node-state blob.
     return LoadNodeState(blob_path);
 }

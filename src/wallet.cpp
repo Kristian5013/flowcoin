@@ -12,6 +12,9 @@
 #include <algorithm>
 #include <cstring>
 
+// The node's wallet singleton.
+CWallet g_wallet;
+
 namespace {
 // A 32-byte pk as a Uint256 (the wallet's map key).
 Uint256 u256_from_pk(const uint8_t pk[32])

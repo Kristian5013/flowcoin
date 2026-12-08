@@ -15,12 +15,15 @@
 //                                         nonce search); prints each; persists
 //                                         the node state to dir (flc.db).
 //   info   [dir]                         load the node state from dir; print
-//                                         height / tip / utxo.
+//                                         height / tip / utxo / wallet balance.
+//   send   <amount> [dir]                build + sign a spend from the wallet
+//                                         to a new address; print the txid.
 
 #include "base58.h"
 #include "db.h"
 #include "slh-dsa-shake-128s/slhdsa.h"
 #include "main.h"
+#include "wallet.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -47,7 +50,8 @@ static void usage()
         "flc sign   <skfile> <msgfile> [sigfile]\n"
         "flc verify <pkfile> <msgfile> <sigfile>\n"
         "flc mine   <nblocks> [bits] [dir]\n"
-        "flc info   [dir]\n");
+        "flc info   [dir]\n"
+        "flc send   <amount> [dir]\n");
 }
 
 // A coinbase tx at a height: null outpoint, empty sig, subsidy(height) to pk,
@@ -155,10 +159,16 @@ int main(int argc, char** argv)
         g_mempool.clear();
         g_blocks.clear();
         g_known.clear();
+        g_wallet.Clear();
 
         // genesis
         uint8_t gsk[SLHDSA_SK_SIZE], gpk[SLHDSA_PK_SIZE];
         genesis_keygen(gsk, gpk);
+        // the genesis key owns the coinbase coins -> put it in the wallet
+        WalletKey gk;
+        std::memcpy(gk.pk.b, gpk, 32);
+        gk.sk.assign(gsk, gsk + SLHDSA_SK_SIZE);
+        g_wallet.AddKey(gk);
         Tx gcb = genesis_coinbase(gpk);
         BlockHeader gh;
         if (!genesis_header(gh, gcb, GENESIS_TIME, bits, nonce_limit)) {
@@ -207,7 +217,8 @@ int main(int argc, char** argv)
                         (unsigned long long)g_chain.height, hexof(g_chain.tip).c_str());
         }
 
-        // persist the node state: utxo -> ChainState, chain/blocks/known -> blob.
+        // persist: utxo -> ChainState, wallet -> CWalletDB, addrman -> CAddrDB,
+        // chain/blocks/known -> blob.
         if (!SaveNodeStateDB(dir)) {
             std::printf("mine: save failed\n");
             return 1;
@@ -227,6 +238,40 @@ int main(int argc, char** argv)
         std::printf("height %llu\n", (unsigned long long)g_chain.height);
         std::printf("tip    %s\n", hexof(g_chain.tip).c_str());
         std::printf("utxo   %zu\n", g_utxo.size());
+        std::printf("wallet %zu keys, balance %lld\n", g_wallet.Size(),
+                    (long long)g_wallet.Balance(g_utxo));
+        return 0;
+    }
+
+    if (cmd == "send") {
+        if (argc < 3) { usage(); return 1; }
+        const long long amount = std::atoll(argv[2]);
+        const std::string dir = argc > 3 ? argv[3] : "flc.db";
+        if (!LoadNodeStateDB(dir)) {
+            std::printf("send: no node state in %s (run: flc mine <n>)\n",
+                        dir.c_str());
+            return 1;
+        }
+        // recipient: a deterministic "new" address (seed 0xFF)
+        uint8_t seed[SLHDSA_SEED_SIZE] = {0};
+        seed[0] = 0xFF;
+        uint8_t rsk[SLHDSA_SK_SIZE], rpk[SLHDSA_PK_SIZE];
+        slhdsa_keygen(rsk, rpk, seed);
+        Uint256 to_pk;
+        std::memcpy(to_pk.b, rpk, 32);
+        Tx tx;
+        if (!g_wallet.Send(g_utxo, to_pk, amount, tx)) {
+            std::printf("send: wallet can't cover %lld\n", amount);
+            return 1;
+        }
+        std::vector<OutPoint> spent;
+        if (!validate_tx(tx, utxo_as_get, &g_utxo, spent)) {
+            std::printf("send: tx failed validation\n");
+            return 1;
+        }
+        g_mempool.add(tx, g_utxo);
+        std::printf("sent %lld to %s\n", amount, address_from_pk(rpk).c_str());
+        std::printf("txid %s\n", hexof(txid(tx)).c_str());
         return 0;
     }
 

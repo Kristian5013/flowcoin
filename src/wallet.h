@@ -51,4 +51,7 @@ struct CWallet {
     bool parse(const std::vector<uint8_t>& bytes);
 };
 
+// The node's wallet singleton (defined in wallet.cpp). NodeStore persists it.
+extern CWallet g_wallet;
+
 #endif // FLOWCOIN_WALLET_H

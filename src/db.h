@@ -282,6 +282,7 @@ public:
 private:
     ChainState chainstate;
     CAddrDB addrman;
+    CWalletDB walletdb;
     std::string blob_path;
 };
 

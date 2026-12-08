@@ -8,7 +8,8 @@
 
 #include "db.h"
 #include "main.h"
-#include "net.h"   // CAddress / AddrMan (CAddrDB roundtrip)
+#include "net.h"    // CAddress / AddrMan (CAddrDB roundtrip)
+#include "wallet.h" // CWallet / g_wallet (NodeStore persists the wallet)
 
 #include <cstdio>
 #include <cstring>
@@ -304,8 +305,14 @@ int main()
         g_blocks.clear();
         g_known.clear();
         Addresses().Clear();
+        g_wallet.Clear();
         uint8_t gsk[SLHDSA_SK_SIZE], gpk[SLHDSA_PK_SIZE];
         genesis_keygen(gsk, gpk);
+        WalletKey gk;
+        std::memcpy(gk.pk.b, gpk, 32);
+        gk.sk.assign(gsk, gsk + SLHDSA_SK_SIZE);
+        g_wallet.AddKey(gk);
+        const Uint256 wallet_pk = gk.pk;
         Tx gcb = genesis_coinbase(gpk);
         const Uint256 gcb_id = txid(gcb);
         g_utxo.put(OutPoint{gcb_id, 0}, gcb.vout[0]);
@@ -330,7 +337,9 @@ int main()
         g_blocks.clear();
         g_known.clear();
         Addresses().Clear();
-        check(g_utxo.empty() && g_chain.height == 0 && Addresses().Size() == 0,
+        g_wallet.Clear();
+        check(g_utxo.empty() && g_chain.height == 0 && Addresses().Size() == 0 &&
+                  g_wallet.Size() == 0,
               "globals wiped");
         {
             NodeStore ns;
@@ -348,6 +357,8 @@ int main()
         check(Addresses().Size() == 1 && Addresses().All()[0].ip == a.ip &&
                   Addresses().All()[0].port == a.port,
               "addrman restored via CAddrDB");
+        check(g_wallet.Size() == 1 && g_wallet.HasAddress(wallet_pk),
+              "wallet restored via CWalletDB");
         std::filesystem::remove_all(dir);
     }
 #endif
