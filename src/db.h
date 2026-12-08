@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -209,6 +210,27 @@ public:
     bool WriteAddress(const CAddress& addr);
     bool LoadAddresses(AddrMan& am) const;
     bool Clear();   // erase every stored address
+
+private:
+    CDB db;
+};
+
+/* ---- CWalletDB: the wallet keys over a CDB ----
+ * The wallet's key records: pk -> sk. Key: "w"||pk(32); value: sk (64 B). */
+class CWalletDB {
+public:
+    CWalletDB() = default;
+    ~CWalletDB() = default;
+    CWalletDB(const CWalletDB&) = delete;
+    CWalletDB& operator=(const CWalletDB&) = delete;
+
+    bool Open(const std::string& path) { return db.Open(path); }
+    bool IsOpen() const { return db.IsOpen(); }
+
+    bool WriteKey(const Uint256& pk, const std::vector<uint8_t>& sk);
+    bool EraseKey(const Uint256& pk);
+    bool LoadKeys(std::map<Uint256, std::vector<uint8_t>>& out) const; // pk -> sk
+    bool Clear();
 
 private:
     CDB db;

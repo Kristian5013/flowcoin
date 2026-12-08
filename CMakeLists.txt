@@ -32,6 +32,7 @@ add_library(flowcoin STATIC
     src/keccak.cpp
     src/net.cpp
     src/db.cpp
+    src/wallet.cpp
     src/slh-dsa-shake-128s/slhdsa.cpp
     src/slh-dsa-shake-128s/slhdsa_hash.cpp
     src/slh-dsa-shake-128s/slhdsa_wots.cpp
@@ -92,6 +93,13 @@ if(TARGET leveldb)
     target_link_libraries(test_db PRIVATE leveldb)
 endif()
 add_test(NAME db COMMAND test_db)
+
+add_executable(test_wallet tests/test_wallet.cpp)
+target_link_libraries(test_wallet PRIVATE flowcoin)
+if(TARGET leveldb)
+    target_link_libraries(test_wallet PRIVATE leveldb)
+endif()
+add_test(NAME wallet COMMAND test_wallet)
 
 # CLI harness (tools/ — the user surface, not the node). Not ctest.
 add_executable(flc tools/flc.cpp)

@@ -287,6 +287,45 @@ bool CAddrDB::Clear()
     return true;
 }
 
+/* ---- CWalletDB (the wallet keys over a CDB) ---- */
+namespace {
+std::string wallet_key(const Uint256& pk)
+{
+    std::string k(1, 'w');
+    k.append(reinterpret_cast<const char*>(pk.b), 32);
+    return k;
+}
+} // namespace
+bool CWalletDB::WriteKey(const Uint256& pk, const std::vector<uint8_t>& sk)
+{
+    return db.Put(wallet_key(pk), std::string(sk.begin(), sk.end()));
+}
+bool CWalletDB::EraseKey(const Uint256& pk) { return db.Erase(wallet_key(pk)); }
+bool CWalletDB::LoadKeys(std::map<Uint256, std::vector<uint8_t>>& out) const
+{
+    auto it = db.Begin();
+    for (; it.Valid(); it.Next()) {
+        const std::string k = it.Key();
+        if (k.size() < 33 || k[0] != 'w') continue;
+        Uint256 pk;
+        std::memcpy(pk.b, k.data() + 1, 32);
+        const std::string v = it.Value();
+        out[pk].assign(v.begin(), v.end());
+    }
+    return true;
+}
+bool CWalletDB::Clear()
+{
+    std::vector<std::string> keys;
+    auto it = db.Begin();
+    for (; it.Valid(); it.Next()) {
+        const std::string k = it.Key();
+        if (!k.empty() && k[0] == 'w') keys.push_back(k);
+    }
+    for (const std::string& k : keys) db.Erase(k);
+    return true;
+}
+
 /* ---- ChainState (the utxo set on LevelDB, bitcoin-style) ---- */
 namespace {
 std::string utxo_key(const OutPoint& op)

@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Kristian Pilatovich
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+// wallet.h — the node's wallet (role wallet.h, Bitcoin 0.1.0): own SLH-DSA
+// keys, balance over the utxo set, coin selection, spend-tx building + signing.
+// A utxo belongs to the wallet when its TxOut.pk is one of the wallet's keys.
+// v1: no address-book labels, no tx history, no explicit fee — change is the
+// excess of the selected inputs over the amount, sent back to the wallet.
+#ifndef FLOWCOIN_WALLET_H
+#define FLOWCOIN_WALLET_H
+
+#include <cstdint>
+#include <map>
+#include <vector>
+
+#include "main.h"   // Uint256 / OutPoint / TxIn / TxOut / Tx / UtxoSet / sighash
+
+// One wallet key: the public key (32 B = the address) + the private key
+// (SLHDSA_SK_SIZE). The pk is the map key, so addresses stay ordered.
+struct WalletKey {
+    Uint256 pk;
+    std::vector<uint8_t> sk;
+};
+
+// The wallet: a key set + the operations over it.
+struct CWallet {
+    std::map<Uint256, WalletKey> keys;   // pk → key
+
+    // key management
+    bool AddKey(const WalletKey& k);            // false on dup pk / wrong sk size
+    void LoadKeys(const std::map<Uint256, std::vector<uint8_t>>& ks); // rebuild
+    bool HasAddress(const Uint256& pk) const;
+    size_t Size() const { return keys.size(); }
+    void Clear();
+
+    // balance + coin selection over a utxo set
+    int64_t Balance(const UtxoSet& utxo) const;   // sum of the wallet's utxo
+    // greedily pick owned inputs (largest first) covering amount; false when the
+    // wallet can't cover it. sel = the chosen outpoints.
+    bool SelectCoins(const UtxoSet& utxo, int64_t amount,
+                     std::vector<OutPoint>& sel) const;
+
+    // build + sign a spend: inputs = the selected coins, out[0] = the recipient
+    // (amount), out[1] = change (the excess) back to the wallet. Each input is
+    // signed with its owner's sk over sighash. false when it can't cover amount.
+    bool Send(const UtxoSet& utxo, const Uint256& to_pk, int64_t amount, Tx& tx);
+
+    // persistence: varuint count || (pk(32) || varuint sklen || sk) per key.
+    std::vector<uint8_t> serialize() const;
+    bool parse(const std::vector<uint8_t>& bytes);
+};
+
+#endif // FLOWCOIN_WALLET_H
