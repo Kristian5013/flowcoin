@@ -186,6 +186,73 @@ int main()
         check(r_utxo.size() == utxo_n, "reorg: utxo size restored");
     }
 
+    /* ---- best-chain reorg: a competing longer chain wins ---- */
+    {
+        // a PoW-solved coinbase block (prev, time, height, output pk)
+        auto mk = [](const Uint256& prev, uint32_t time, uint64_t height,
+                     const Uint256& pk) {
+            Block blk;
+            blk.header.version = 1;
+            blk.header.prev = prev;
+            blk.header.time = time;
+            blk.header.bits = 0x1F00FFFFu;
+            Tx cb;
+            cb.version = 1;
+            cb.locktime = uint32_t(height);
+            TxIn in;
+            in.prev = OutPoint{};
+            in.scriptSig.clear();
+            cb.vin.push_back(in);
+            TxOut out;
+            out.amount = subsidy(height);
+            out.scriptPubKey = ScriptP2PK(pk);
+            cb.vout.push_back(out);
+            blk.header.merkle = merkle_root({txid(cb)});
+            blk.txs.push_back(cb);
+            const Uint256 target = target_from_bits(blk.header.bits);
+            for (uint64_t nn = 0; nn < (1ull << 20); nn++) {
+                blk.header.nonce = uint32_t(nn);
+                if (block_hash(blk.header) <= target) break;
+            }
+            return blk;
+        };
+        uint8_t gsk[SLHDSA_SK_SIZE], gpk[SLHDSA_PK_SIZE];
+        genesis_keygen(gsk, gpk);
+        Uint256 gpk_u;
+        std::memcpy(gpk_u.b, gpk, 32);
+
+        g_chain = Chain{};
+        g_utxo.map.clear();
+        g_blocks.clear();
+        g_mempool.clear();
+        g_known.clear();
+
+        // chain A = genesis, b1, b2 ; chain B = genesis, b1, b2p, b3 (a fork at b1)
+        const Block genesis = mk(Uint256(), GENESIS_TIME, 0, gpk_u);
+        const Block b1 = mk(block_hash(genesis.header), GENESIS_TIME + 600, 1, gpk_u);
+        const Block b2 = mk(block_hash(b1.header), GENESIS_TIME + 1200, 2, gpk_u);
+        const Block b2p = mk(block_hash(b1.header), GENESIS_TIME + 1300, 2, gpk_u);
+        const Block b3 = mk(block_hash(b2p.header), GENESIS_TIME + 1800, 3, gpk_u);
+
+        g_blocks[block_hash(genesis.header)] = genesis;
+        g_blocks[block_hash(b1.header)] = b1;
+        g_blocks[block_hash(b2.header)] = b2;
+        g_blocks[block_hash(b2p.header)] = b2p;
+        g_blocks[block_hash(b3.header)] = b3;
+
+        // the active chain is A (genesis, b1, b2)
+        check(g_chain.connect(genesis, Uint256(), g_utxo), "bc-reorg: connect genesis");
+        check(g_chain.connect(b1, block_hash(genesis.header), g_utxo), "bc-reorg: connect b1");
+        check(g_chain.connect(b2, block_hash(b1.header), g_utxo), "bc-reorg: connect b2");
+        check(g_chain.height == 3, "bc-reorg: active height 3 (chain A)");
+
+        // reorg to the best chain — B is longer (genesis, b1, b2p, b3)
+        check(ReorgToBestChain(g_utxo), "bc-reorg: reorg happened");
+        check(g_chain.height == 4, "bc-reorg: height 4 (chain B)");
+        check(g_chain.tip.equal(block_hash(b3.header)), "bc-reorg: tip = b3");
+        check(g_utxo.size() == 4, "bc-reorg: utxo = 4 coinbase outputs");
+    }
+
     /* ---- mempool ---- */
     {
         UtxoSet mutxo;

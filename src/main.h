@@ -239,6 +239,8 @@ struct Chain {
 
     bool connect(const Block& block, const Uint256& expected_prev, UtxoSet& utxo);
     bool disconnect(const Block& block, UtxoSet& utxo); // reverse connect (the tip)
+    bool disconnect_to(uint64_t height, const std::map<Uint256, Block>& blocks,
+                       UtxoSet& utxo);   // disconnect down to height (reorg)
     uint32_t mtp() const;
     void push_time(uint32_t t);
     void pop_time();
@@ -273,6 +275,11 @@ extern Chain g_chain;
 extern Mempool g_mempool;
 extern std::map<Uint256, Block> g_blocks; // received blocks (getdata serves them)
 extern std::set<Uint256> g_known;         // inventory seen/held (inv dedup)
+
+// Reorg to the best (longest) chain through g_blocks: disconnect the active
+// chain back to the fork, connect the best chain forward. True if a reorg
+// happened. (v1: longest-chain wins; no difficulty, no orphan handling.)
+bool ReorgToBestChain(UtxoSet& utxo);
 
 /* ---- ledger ---- */
 

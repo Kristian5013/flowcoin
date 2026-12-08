@@ -517,6 +517,75 @@ bool Chain::disconnect(const Block& block, UtxoSet& utxo)
     return true;
 }
 
+bool Chain::disconnect_to(uint64_t height, const std::map<Uint256, Block>& blocks,
+                          UtxoSet& utxo)
+{
+    while (this->height > height) {
+        auto it = blocks.find(tip);
+        if (it == blocks.end()) return false;
+        if (!disconnect(it->second, utxo)) return false;
+    }
+    return true;
+}
+
+/* ---- best-chain reorg ---- */
+
+namespace {
+// Walk a chain from `tip` down to genesis via header.prev, collecting hashes
+// (tip first, genesis last). The blocks must be in `blocks`.
+std::vector<Uint256> chain_to_genesis(const Uint256& tip,
+                                      const std::map<Uint256, Block>& blocks)
+{
+    std::vector<Uint256> chain;
+    Uint256 cur = tip;
+    while (!cur.is_zero()) {
+        auto it = blocks.find(cur);
+        if (it == blocks.end()) break;
+        chain.push_back(cur);
+        cur = it->second.header.prev;
+    }
+    return chain;
+}
+
+// The tip of the longest chain in `blocks`. Each block has one parent, so the
+// longest chain is the longest root-to-leaf path; a block is a tip when no
+// block lists it as its prev.
+Uint256 best_tip(const std::map<Uint256, Block>& blocks)
+{
+    std::set<Uint256> has_child;
+    for (const auto& kv : blocks) has_child.insert(kv.second.header.prev);
+    Uint256 best;
+    size_t best_len = 0;
+    for (const auto& kv : blocks) {
+        if (has_child.count(kv.first)) continue;   // not a tip
+        const std::vector<Uint256> ch = chain_to_genesis(kv.first, blocks);
+        if (ch.size() > best_len) { best_len = ch.size(); best = kv.first; }
+    }
+    return best;
+}
+} // namespace
+
+bool ReorgToBestChain(UtxoSet& utxo)
+{
+    const Uint256 best = best_tip(g_blocks);
+    if (best.is_zero() || best.equal(g_chain.tip)) return false;  // already best
+    auto a = chain_to_genesis(g_chain.tip, g_blocks);   // active tip -> genesis
+    auto b = chain_to_genesis(best, g_blocks);          // best tip -> genesis
+    if (a.empty() || b.empty()) return false;
+    std::reverse(a.begin(), a.end());                   // genesis -> tip
+    std::reverse(b.begin(), b.end());
+    size_t fork = 0;
+    while (fork < a.size() && fork < b.size() && a[fork].equal(b[fork])) fork++;
+    if (fork == 0) return false;                        // disjoint chains — skip
+    // the fork block a[fork-1] sits at height `fork` (genesis connects to height 1).
+    if (!g_chain.disconnect_to(fork, g_blocks, utxo)) return false;
+    for (size_t i = fork; i < b.size(); i++) {
+        const Block& blk = g_blocks.at(b[i]);
+        if (!g_chain.connect(blk, blk.header.prev, utxo)) return false;
+    }
+    return true;
+}
+
 /* ---- mempool ---- */
 
 bool Mempool::add(const Tx& tx, UtxoSet& utxo)
