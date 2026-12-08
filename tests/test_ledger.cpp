@@ -238,6 +238,112 @@ int main()
         check(retarget(tgt, want * 8) == tgt.mul_small(4), "retarget: clamp high → 4*want");
     }
 
+    /* ---- base58 / address ---- */
+    {
+        const uint8_t data[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        const std::string enc = base58_encode(data, 8);
+        std::vector<uint8_t> dec;
+        check(base58_decode(enc, dec) &&
+                  dec == std::vector<uint8_t>(data, data + 8),
+              "base58 roundtrip");
+        const uint8_t z[4] = {0, 0, 1, 2};
+        const std::string ez = base58_encode(z, 4);
+        check(ez.size() >= 2 && ez[0] == '1' && ez[1] == '1', "base58 leading zeros → '1'");
+        std::vector<uint8_t> dz;
+        check(base58_decode(ez, dz) && dz == std::vector<uint8_t>(z, z + 4),
+              "base58 zero roundtrip");
+        uint8_t pk[32];
+        for (int i = 0; i < 32; i++) pk[i] = uint8_t(i * 7 + 3);
+        const std::string addr = address_from_pk(pk);
+        check(addr.size() >= 44 && addr.size() <= 50, "address length 44..50");
+        std::vector<uint8_t> pk2;
+        check(base58check_decode(addr, pk2) && pk2.size() == 32 &&
+                  std::memcmp(pk2.data(), pk, 32) == 0,
+              "address roundtrip");
+        std::string bad = addr;
+        bad[0] = (bad[0] == '1' ? '2' : '1');
+        std::vector<uint8_t> pk3;
+        check(!base58check_decode(bad, pk3), "base58check bad ck rejected");
+    }
+
+    /* ---- genesis ---- */
+    uint8_t gsk[SLHD_SK_SIZE], gpk[SLHD_PK_SIZE];
+    Tx gcb;
+    BlockHeader gh;
+    {
+        genesis_keygen(gsk, gpk);
+        gcb = genesis_coinbase(gpk);
+        check(gcb.vin.size() == 1 && gcb.vin[0].prev.is_null() &&
+                  gcb.vin[0].sig.empty(),
+              "genesis coinbase: null outpoint + siglen 0");
+        check(gcb.vout.size() == 1 && gcb.vout[0].amount == INITIAL_REWARD &&
+                  gcb.vout[0].type == OUT_TYPE_P2PK,
+              "genesis coinbase: subsidy(0) P2PK output");
+        check(genesis_header(gh, gcb, GENESIS_TIME, 0x1F00FFFFu, 1u << 20),
+              "genesis header solved");
+        check(pow_ok(block_hash(gh), gh.bits), "genesis pow");
+        check(gh.merkle == merkle_root({txid(gcb)}), "genesis merkle");
+        std::vector<uint8_t> gsig(SLHD_SIG_SIZE);
+        genesis_sig(gsig.data(), gsk, txid(gcb));
+        check(slhd_verify(gpk, txid(gcb).b, 32, gsig.data()),
+              "genesis authorship sig");
+    }
+
+    /* ---- validate ---- */
+    {
+        // A regular tx spending the genesis coinbase output.
+        Tx tx;
+        tx.version = 1;
+        tx.locktime = 0;
+        TxIn in;
+        in.prev.txid = txid(gcb);
+        in.prev.vout = 0;
+        in.sig.assign(SLHD_SIG_SIZE, 0);
+        std::memcpy(in.pk, gpk, 32);
+        tx.vin.push_back(in);
+        TxOut out;
+        out.amount = INITIAL_REWARD;
+        out.type = OUT_TYPE_P2PK;
+        std::memcpy(out.pk, gpk, 32);
+        tx.vout.push_back(out);
+        const Uint256 sh = sighash(tx, 0, 0);
+        slhd_sign(tx.vin[0].sig.data(), gsk, sh.b, 32, nullptr);
+
+        Block blk;
+        blk.header.version = 1;
+        blk.header.prev = Uint256();
+        blk.header.time = GENESIS_TIME;
+        blk.header.bits = 0x1F00FFFFu;
+        blk.header.merkle = merkle_root({txid(gcb), txid(tx)});
+        const Uint256 target = target_from_bits(blk.header.bits);
+        bool solved = false;
+        for (uint64_t n = 0; n < (1ull << 20); n++) {
+            blk.header.nonce = uint32_t(n);
+            if (block_hash(blk.header) <= target) { solved = true; break; }
+        }
+        check(solved, "test block solved");
+        blk.txs.push_back(gcb);
+        blk.txs.push_back(tx);
+
+        auto cb = +[](const OutPoint& op, TxOut& o, void* ctx) -> bool {
+            auto* set = static_cast<std::vector<std::pair<OutPoint, TxOut>>*>(ctx);
+            for (const auto& kv : *set)
+                if (kv.first.txid.equal(op.txid) && kv.first.vout == op.vout) {
+                    o = kv.second;
+                    return true;
+                }
+            return false;
+        };
+        std::vector<std::pair<OutPoint, TxOut>> utxo;
+        utxo.push_back({OutPoint{txid(gcb), 0}, gcb.vout[0]});
+        check(validate_block(blk, cb, &utxo), "validate_block ok");
+
+        // tamper: witness pk != spent pk (txid unchanged — witness excluded)
+        blk.txs[1].vin[0].pk[0] ^= 0xFF;
+        check(!validate_block(blk, cb, &utxo), "validate: wrong witness pk rejected");
+        blk.txs[1].vin[0].pk[0] ^= 0xFF;
+    }
+
     if (failures == 0)
         std::printf("test_ledger: ok\n");
     return failures != 0;

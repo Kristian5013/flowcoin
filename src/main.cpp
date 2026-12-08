@@ -283,3 +283,94 @@ Uint256 retarget(const Uint256& tgt, uint64_t span)
     if (span > hi) span = hi;
     return tgt.mul_small(span).div_small(want);
 }
+
+/* ---- genesis ---- */
+
+void genesis_keygen(uint8_t sk[SLHD_SK_SIZE], uint8_t pk[SLHD_PK_SIZE])
+{
+    const uint8_t zero[SLHD_SEED_SIZE] = {0};
+    slhd_keygen(sk, pk, zero);
+}
+
+Tx genesis_coinbase(const uint8_t pk[SLHD_PK_SIZE])
+{
+    Tx tx;
+    tx.version = 1;
+    tx.locktime = 0;
+    TxIn in;
+    in.prev = OutPoint{}; // zero txid, vout 0 → null outpoint
+    in.sig.clear();       // siglen 0
+    std::memcpy(in.pk, pk, 32);
+    tx.vin.push_back(in);
+    TxOut out;
+    out.amount = subsidy(0); // 50 FLC
+    out.type = OUT_TYPE_P2PK;
+    std::memcpy(out.pk, pk, 32);
+    tx.vout.push_back(out);
+    return tx;
+}
+
+bool genesis_header(BlockHeader& out, const Tx& coinbase, uint32_t time,
+                    uint32_t bits, uint64_t nonce_limit)
+{
+    out.version = 1;
+    out.prev = Uint256();
+    const std::vector<Uint256> leaves{txid(coinbase)};
+    out.merkle = merkle_root(leaves);
+    out.time = time;
+    out.bits = bits;
+    const Uint256 target = target_from_bits(bits);
+    for (uint64_t nonce = 0; nonce < nonce_limit; nonce++) {
+        out.nonce = uint32_t(nonce);
+        if (block_hash(out) <= target) return true;
+    }
+    return false;
+}
+
+void genesis_sig(uint8_t sig[SLHD_SIG_SIZE], const uint8_t sk[SLHD_SK_SIZE],
+                 const Uint256& txid)
+{
+    slhd_sign(sig, sk, txid.b, 32, nullptr);
+}
+
+/* ---- validate ---- */
+
+bool validate_tx(const Tx& tx, utxo_get_fn get, void* ctx,
+                 std::vector<OutPoint>& spent)
+{
+    uint64_t in_total = 0;
+    for (size_t k = 0; k < tx.vin.size(); k++) {
+        const TxIn& in = tx.vin[k];
+        for (const OutPoint& s : spent)
+            if (s.txid.equal(in.prev.txid) && s.vout == in.prev.vout)
+                return false; // double-spend within the block
+        TxOut out;
+        if (!get(in.prev, out, ctx)) return false; // unspent / missing
+        if (std::memcmp(in.pk, out.pk, 32) != 0) return false; // witness pk
+        if (in.sig.size() != SLHD_SIG_SIZE) return false;
+        const Uint256 sh = sighash(tx, uint32_t(k), 0);
+        if (!slhd_verify(out.pk, sh.b, 32, in.sig.data())) return false;
+        in_total += out.amount;
+        spent.push_back(in.prev);
+    }
+    uint64_t out_total = 0;
+    for (const TxOut& o : tx.vout) out_total += o.amount;
+    return out_total <= in_total;
+}
+
+bool validate_block(const Block& block, utxo_get_fn get, void* ctx)
+{
+    std::vector<Uint256> txids;
+    txids.reserve(block.txs.size());
+    for (const Tx& tx : block.txs) txids.push_back(txid(tx));
+    if (merkle_root(txids) != block.header.merkle) return false;
+    if (!pow_ok(block_hash(block.header), block.header.bits)) return false;
+    if (block.txs.empty()) return false;
+    const Tx& cb = block.txs[0];
+    if (cb.vin.empty() || !cb.vin[0].prev.is_null() || !cb.vin[0].sig.empty())
+        return false; // tx[0] must be coinbase
+    std::vector<OutPoint> spent;
+    for (size_t i = 1; i < block.txs.size(); i++)
+        if (!validate_tx(block.txs[i], get, ctx, spent)) return false;
+    return true;
+}

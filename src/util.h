@@ -12,6 +12,8 @@
 
 #include <cstdint>
 #include <cstring>
+#include <string>
+#include <vector>
 
 // 32-byte little-endian integer (Bitcoin uint256 semantics): b[0] is the
 // least significant byte, b[31] the most significant. Comparison is an
@@ -73,5 +75,18 @@ struct Uint256 {
         return r;
     }
 };
+
+/* ---- base58 / address ---- */
+
+// Base58 (Bitcoin alphabet, no 0/O/I/l). Leading zero bytes → '1'.
+std::string base58_encode(const uint8_t* data, size_t len);
+bool base58_decode(const std::string& s, std::vector<uint8_t>& out);
+
+// Base58Check: payload ‖ SHAKE256(payload)[0:4], then base58-encode.
+std::string base58check_encode(const uint8_t* payload, size_t len);
+bool base58check_decode(const std::string& s, std::vector<uint8_t>& payload);
+
+// Address = Base58Check(pk) — the P2PK-SLH-DSA-128s address (~44..50 chars).
+std::string address_from_pk(const uint8_t pk[32]);
 
 #endif // FLOWCOIN_UTIL_H

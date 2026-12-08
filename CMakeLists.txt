@@ -24,6 +24,7 @@ add_library(flowcoin STATIC
     src/keccak.cpp
     src/key.cpp
     src/net.cpp
+    src/util.cpp
 )
 target_include_directories(flowcoin PUBLIC src)
 

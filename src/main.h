@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "key.h"       // SLHD sizes (genesis / validate use SLH-DSA)
 #include "serialize.h" // Writer / Reader, varint
 #include "util.h"      // Uint256
 
@@ -128,6 +129,43 @@ bool pow_ok(const Uint256& hash, uint32_t bits); // hash <= target(bits)
 // Retarget: new = tgt * span / want, want = (RETARGET_INTERVAL-1)*TARGET_SPACING,
 // span clamped to [want/4, 4*want] (time-warp guard).
 Uint256 retarget(const Uint256& tgt, uint64_t span);
+
+/* ---- genesis ---- */
+
+static constexpr uint32_t GENESIS_TIME = 1700000000u; // TENTATIVE timestamp
+
+// Zero-seed SLH-DSA keypair (genesis authorship).
+void genesis_keygen(uint8_t sk[SLHD_SK_SIZE], uint8_t pk[SLHD_PK_SIZE]);
+
+// Genesis coinbase tx: null outpoint, siglen 0, subsidy(0) output to pk.
+Tx genesis_coinbase(const uint8_t pk[SLHD_PK_SIZE]);
+
+// Genesis header: merkle = merkle_root([txid(coinbase)]), prev = 0, version = 1;
+// nonce searched in [0, nonce_limit) so block_hash <= target(bits). Returns
+// true if a nonce was found (header solved).
+bool genesis_header(BlockHeader& out, const Tx& coinbase, uint32_t time,
+                    uint32_t bits, uint64_t nonce_limit);
+
+// Authorship sig: genesis sk signs the coinbase txid (32-byte message).
+void genesis_sig(uint8_t sig[SLHD_SIG_SIZE], const uint8_t sk[SLHD_SK_SIZE],
+                 const Uint256& txid);
+
+/* ---- validate ---- */
+
+// UTXO lookup callback (storage-agnostic): fills `out` for `outpoint`, or
+// returns false (unspent / missing).
+using utxo_get_fn = bool (*)(const OutPoint& outpoint, TxOut& out, void* ctx);
+
+// Validate one regular tx against the UTXO set (get) + an intra-block spent
+// ledger (spent is updated). Witness pk == spent pk; slhd_verify over sighash;
+// sum(out) <= sum(in).
+bool validate_tx(const Tx& tx, utxo_get_fn get, void* ctx,
+                 std::vector<OutPoint>& spent);
+
+// Validate a block: merkle == header root; PoW hash <= target(bits); tx[0] =
+// coinbase (null outpoint, empty sig); each regular tx via validate_tx with a
+// shared double-spend ledger. Coinbase subsidy NOT checked (v1).
+bool validate_block(const Block& block, utxo_get_fn get, void* ctx);
 
 /* ---- ledger ---- */
 
