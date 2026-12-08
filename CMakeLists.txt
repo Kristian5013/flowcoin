@@ -22,17 +22,23 @@ endif()
 add_library(flowcoin STATIC
     src/main.cpp
     src/keccak.cpp
+    src/key.cpp
 )
 target_include_directories(flowcoin PUBLIC src)
 
-# Per-file -O3 for the workload-critical files (keccak = PoW/hash path).
-set_source_files_properties(src/keccak.cpp PROPERTIES COMPILE_OPTIONS "-O3")
+# Per-file -O3 for the workload-critical files (keccak = PoW/hash path;
+# key = signature path).
+set_source_files_properties(src/keccak.cpp src/key.cpp PROPERTIES COMPILE_OPTIONS "-O3")
 
 enable_testing()
 
 add_executable(test_ledger tests/test_ledger.cpp)
 target_link_libraries(test_ledger PRIVATE flowcoin)
 add_test(NAME ledger COMMAND test_ledger)
+
+add_executable(test_slhd tests/test_slhd.cpp)
+target_link_libraries(test_slhd PRIVATE flowcoin)
+add_test(NAME slhd COMMAND test_slhd)
 
 # --- XKCP reference (KAT/bench only; refs/ gitignored, clone per skill) ---
 
@@ -91,4 +97,26 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/refs/xkcp/lib/low/KeccakP-1600/plain-64bits/Keccak
 else()
     message(STATUS "refs/xkcp absent — skipping test_keccak/bench_keccak; "
         "clone: git clone --depth 1 https://github.com/XKCP/XKCP refs/xkcp")
+endif()
+
+# --- slhdsa-c reference (cross-check + bench only; refs/ gitignored) ---
+
+if(EXISTS ${CMAKE_SOURCE_DIR}/refs/slhdsa-c/slh_dsa.c)
+
+    add_library(slhdsa_ref STATIC
+        refs/slhdsa-c/slh_dsa.c
+        refs/slhdsa-c/slh_shake.c
+        refs/slhdsa-c/sha3_api.c
+        refs/slhdsa-c/sha3_f1600.c
+    )
+    target_include_directories(slhdsa_ref PUBLIC refs/slhdsa-c)
+    target_compile_definitions(slhdsa_ref PUBLIC FLOWCOIN_HAVE_SLHDSA)
+    target_link_libraries(test_slhd PRIVATE slhdsa_ref)
+
+    add_executable(bench_slhd bench/slhd_cmp.cpp)
+    target_link_libraries(bench_slhd PRIVATE flowcoin slhdsa_ref)
+
+else()
+    message(STATUS "refs/slhdsa-c absent — test_slhd runs KAT/tamper/batch only; "
+        "clone: git clone --depth 1 https://github.com/pq-code-package/slhdsa-c refs/slhdsa-c")
 endif()

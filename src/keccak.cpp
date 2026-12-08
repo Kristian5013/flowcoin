@@ -331,11 +331,6 @@ static void permute_lc(uint64_t st[25])
     st[20] = Asa; st[21] = Ase; st[22] = Asi; st[23] = Aso; st[24] = Asu;
 }
 
-void keccak_permute24(uint64_t st[25])
-{
-    permute_lc(st);
-}
-
 /* ---- sponge ---- */
 
 // XOR a full rate block from buf into the state lanes (little-endian).

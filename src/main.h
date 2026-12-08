@@ -30,14 +30,8 @@ static constexpr int64_t MAX_BLOCK_SIZE = 128 * 1024 * 1024;
 
 /* ---- crypto (frozen parameters, FIPS 203/205) ---- */
 
-// SLH-DSA-SHAKE-128s: public key 32 B, signature 7,856 B.
-static constexpr int SLHD_PK_SIZE = 32;
-static constexpr int SLHD_SIG_SIZE = 7856;
-
-// ML-KEM-768 (k=3): pk 1,184 B, sk 2,400 B, ciphertext 1,472 B.
-static constexpr int MLKEM768_PK_SIZE = 1184;
-static constexpr int MLKEM768_SK_SIZE = 2400;
-static constexpr int MLKEM768_CT_SIZE = 1472;
+// Sizes live with their modules: key.h (SLH-DSA) and net.h (ML-KEM
+// transport). main.h keeps the ledger-facing protocol constants only.
 
 // Output type: P2PK-SLH-DSA-128s (the only type).
 static constexpr uint8_t OUT_TYPE_P2PK = 0x00;

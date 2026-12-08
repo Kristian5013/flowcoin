@@ -72,8 +72,4 @@ void shake_squeeze(shake_ctx* c, uint8_t* out, size_t len);
 void shake256x4(uint8_t* out, size_t out_len, const uint8_t* in, size_t in_len);
 void shake128x4(uint8_t* out, size_t out_len, const uint8_t* in, size_t in_len);
 
-/* ---- raw permutation (bench/tests) ---- */
-
-void keccak_permute24(uint64_t st[25]);
-
 #endif // FLOWCOIN_KECCAK_H
