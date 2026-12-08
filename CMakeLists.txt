@@ -30,15 +30,22 @@ endif()
 add_library(flowcoin STATIC
     src/main.cpp
     src/keccak.cpp
-    src/key.cpp
     src/net.cpp
     src/db.cpp
+    src/slh-dsa-shake-128s/slhd.cpp
+    src/slh-dsa-shake-128s/slhd_hash.cpp
+    src/slh-dsa-shake-128s/slhd_wots.cpp
+    src/slh-dsa-shake-128s/slhd_xmss.cpp
+    src/slh-dsa-shake-128s/slhd_ht.cpp
+    src/slh-dsa-shake-128s/slhd_fors.cpp
 )
 target_include_directories(flowcoin PUBLIC src)
 
 # Per-file -O3 for the workload-critical files (keccak = PoW/hash path;
-# key = signature path; net = transport crypto).
-set_source_files_properties(src/keccak.cpp src/key.cpp src/net.cpp PROPERTIES COMPILE_OPTIONS "-O3")
+# slhd_hash/slhd_wots = signature path; net = transport crypto).
+set_source_files_properties(src/keccak.cpp src/net.cpp
+    src/slh-dsa-shake-128s/slhd_hash.cpp src/slh-dsa-shake-128s/slhd_wots.cpp
+    PROPERTIES COMPILE_OPTIONS "-O3")
 
 # --- LevelDB (vendored in src/ like Bitcoin Core — the db backend; gitignored) ---
 #     clone: git clone --depth 1 https://github.com/google/leveldb src/leveldb

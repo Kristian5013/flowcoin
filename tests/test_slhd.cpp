@@ -6,7 +6,7 @@
 // hedged), roundtrip + tamper, batch-vs-scalar byte identity, and (when
 // refs/slhdsa-c is present) byte cross-checks against the reference.
 
-#include "key.h"
+#include "slh-dsa-shake-128s/slhd.h"
 #include "kat_slhd.h"
 
 #include <cstdio>

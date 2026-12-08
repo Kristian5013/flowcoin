@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// key.h — SLH-DSA-SHAKE-128s (FIPS 205): own implementation on our keccak.
+// slhd.h — SLH-DSA-SHAKE-128s (FIPS 205): own implementation on our keccak.
 //
 // Parameters (FIPS 205): n=16, h=63, d=7, h'=9, a=12, k=14, w=16, m=30.
 //   PK 32 B; SK 64 B = SK.seed ‖ SK.prf ‖ PK.seed ‖ PK.root (4n);
@@ -12,9 +12,13 @@
 //
 // The 35 WOTS+ chains of a leaf can be batched 4-way over shake256x4
 // (slhd_use_batch, default on; AVX2, scalar fallback) — byte-identical.
-
-#ifndef FLOWCOIN_KEY_H
-#define FLOWCOIN_KEY_H
+//
+// Structure mirrors slhdsa-c / PQClean: the public API lives here; the
+// internals (ADRS, the key-material context, the hash instantiations, WOTS+,
+// XMSS, the hypertree, FORS) are separate parts in src/slhd/ — see
+// slhd_internal.h.
+#ifndef FLOWCOIN_SLHD_H
+#define FLOWCOIN_SLHD_H
 
 #include <cstddef>
 #include <cstdint>
@@ -49,4 +53,4 @@ bool slhd_verify(const uint8_t pk[SLHD_PK_SIZE], const uint8_t m[],
 // either way; test/bench hook.
 void slhd_use_batch(int on);
 
-#endif // FLOWCOIN_KEY_H
+#endif // FLOWCOIN_SLHD_H

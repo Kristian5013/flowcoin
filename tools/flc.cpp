@@ -17,7 +17,7 @@
 //   info                                 read chain.dat; print height / tip.
 
 #include "base58.h"
-#include "key.h"
+#include "slh-dsa-shake-128s/slhd.h"
 #include "main.h"
 
 #include <cstdio>

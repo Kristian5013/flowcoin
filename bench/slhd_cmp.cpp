@@ -6,7 +6,7 @@
 // ours-batch (shake256x4 4-way chains) vs the slhdsa-c reference, on the
 // same key. Manual run (not ctest): ./build/bench_slhd [iters] [threads].
 
-#include "key.h"
+#include "slh-dsa-shake-128s/slhd.h"
 
 extern "C" {
 #include "slh_dsa.h"

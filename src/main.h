@@ -12,7 +12,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "key.h"       // SLHD sizes (genesis / validate use SLH-DSA)
+#include "slh-dsa-shake-128s/slhd.h"       // SLHD sizes (genesis / validate use SLH-DSA)
 #include "serialize.h" // Writer / Reader, varint
 #include "uint256.h"   // Uint256
 
