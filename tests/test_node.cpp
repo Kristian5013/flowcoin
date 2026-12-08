@@ -123,6 +123,69 @@ int main()
     chain.push_time(300);
     check(chain.mtp() != 0, "chain: mtp nonzero");
 
+    /* ---- reorg: disconnect reverses connect ---- */
+    {
+        Chain rchain;
+        UtxoSet r_utxo;
+        uint8_t gsk[SLHDSA_SK_SIZE], gpk[SLHDSA_PK_SIZE];
+        genesis_keygen(gsk, gpk);
+        Tx gcb = genesis_coinbase(gpk);
+        const Uint256 gcb_id = txid(gcb);
+        r_utxo.put(OutPoint{gcb_id, 0}, gcb.vout[0]);
+
+        Tx tx;
+        tx.version = 1;
+        tx.locktime = 0;
+        TxIn in;
+        in.prev.txid = gcb_id;
+        in.prev.vout = 0;
+        tx.vin.push_back(in);
+        TxOut out;
+        out.amount = INITIAL_REWARD;
+        Uint256 gpk_u;
+        std::memcpy(gpk_u.b, gpk, 32);
+        out.scriptPubKey = ScriptP2PK(gpk_u);
+        tx.vout.push_back(out);
+        const Uint256 sh = sighash(tx, 0, 0);
+        std::vector<uint8_t> sig(SLHDSA_SIG_SIZE);
+        slhdsa_sign(sig.data(), gsk, sh.b, 32, nullptr);
+        CScript scriptSig;
+        PushScript(scriptSig, sig.data(), sig.size());
+        tx.vin[0].scriptSig = scriptSig;
+
+        Block blk;
+        blk.header.version = 1;
+        blk.header.prev = Uint256();
+        blk.header.time = GENESIS_TIME + 600;
+        blk.header.bits = 0x1F00FFFFu;
+        blk.header.merkle = merkle_root({gcb_id, txid(tx)});
+        const Uint256 target = target_from_bits(blk.header.bits);
+        bool solved = false;
+        for (uint64_t n = 0; n < (1ull << 20); n++) {
+            blk.header.nonce = uint32_t(n);
+            if (block_hash(blk.header) <= target) { solved = true; break; }
+        }
+        check(solved, "reorg: test block solved");
+        blk.txs.push_back(gcb);
+        blk.txs.push_back(tx);
+
+        const size_t utxo_n = r_utxo.size();
+        check(rchain.connect(blk, Uint256(), r_utxo), "reorg: connect ok");
+        check(rchain.height == 1, "reorg: height 1");
+        TxOut got;
+        check(!r_utxo.get(OutPoint{gcb_id, 0}, got), "reorg: gcb spent");
+        check(r_utxo.get(OutPoint{txid(tx), 0}, got), "reorg: tx output created");
+
+        check(rchain.disconnect(blk, r_utxo), "reorg: disconnect ok");
+        check(rchain.height == 0, "reorg: height 0");
+        check(rchain.tip.is_zero(), "reorg: tip zero");
+        check(r_utxo.get(OutPoint{gcb_id, 0}, got) &&
+                  got.amount == gcb.vout[0].amount,
+              "reorg: gcb restored");
+        check(!r_utxo.get(OutPoint{txid(tx), 0}, got), "reorg: tx output removed");
+        check(r_utxo.size() == utxo_n, "reorg: utxo size restored");
+    }
+
     /* ---- mempool ---- */
     {
         UtxoSet mutxo;

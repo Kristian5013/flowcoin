@@ -452,14 +452,28 @@ bool Chain::connect(const Block& block, const Uint256& expected_prev, UtxoSet& u
     if (!validate_block(block, utxo_as_get, &utxo)) return false;
 
     // apply: spends del, outputs put (coinbase = outputs only, no spends).
+    // record each touched outpoint's prior state FIRST (first touch wins) so
+    // disconnect can restore it — this covers intra-block spends, overwrites
+    // and the coinbase re-create.
+    std::vector<ChainUndo> blk_undo;
+    const auto record = [&blk_undo, &utxo](const OutPoint& op) {
+        for (const ChainUndo& e : blk_undo)
+            if (e.op == op) return;
+        TxOut o;
+        const bool present = utxo.get(op, o);
+        blk_undo.push_back(ChainUndo{op, present, o});
+    };
     for (size_t i = 0; i < block.txs.size(); i++) {
         const Tx& tx = block.txs[i];
         const Uint256 id = txid(tx);
         if (i > 0)
-            for (const TxIn& in : tx.vin) utxo.del(in.prev);
-        for (size_t k = 0; k < tx.vout.size(); k++)
+            for (const TxIn& in : tx.vin) { record(in.prev); utxo.del(in.prev); }
+        for (size_t k = 0; k < tx.vout.size(); k++) {
+            record(OutPoint{id, uint32_t(k)});
             utxo.put(OutPoint{id, uint32_t(k)}, tx.vout[k]);
+        }
     }
+    undo.push_back(std::move(blk_undo));
 
     tip = block_hash(block.header);
     height++;
@@ -479,6 +493,28 @@ void Chain::push_time(uint32_t t)
 {
     times.push_back(t);
     if (times.size() > TIME_RING) times.erase(times.begin());
+}
+
+void Chain::pop_time()
+{
+    if (!times.empty()) times.pop_back();
+}
+
+bool Chain::disconnect(const Block& block, UtxoSet& utxo)
+{
+    if (undo.empty()) return false;
+    if (!tip.equal(block_hash(block.header))) return false; // must be the tip
+    // restore the tip block's prior states: put back what was there, remove
+    // what the block added.
+    for (const ChainUndo& e : undo.back()) {
+        if (e.present) utxo.put(e.op, e.out);
+        else utxo.del(e.op);
+    }
+    undo.pop_back();
+    tip = block.header.prev;
+    if (height > 0) height--;
+    pop_time();
+    return true;
 }
 
 /* ---- mempool ---- */

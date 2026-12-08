@@ -215,8 +215,17 @@ struct UtxoSet {
 // expects.
 bool utxo_as_get(const OutPoint& op, TxOut& out, void* ctx);
 
-// Chain state: connect (link + validate + apply), height, tip, MTP. v1:
-// in-memory, no reorg (no disconnect/undo).
+// One block's undo entry: an outpoint the block touched + its state BEFORE the
+// block. disconnect restores the prior state (put when present, del when not).
+struct ChainUndo {
+    OutPoint op;
+    bool present = false;
+    TxOut out;
+};
+
+// Chain state: connect (link + validate + apply) / disconnect (reverse it),
+// height, tip, MTP. The undo log lets disconnect restore the utxo — v1
+// disconnects the tip only (no best-chain reorg to a competing chain yet).
 struct Chain {
     uint64_t height = 0;
     Uint256 tip; // tip block hash (zero = no blocks connected)
@@ -224,9 +233,15 @@ struct Chain {
     static constexpr size_t TIME_RING = 11; // MTP window
     std::vector<uint32_t> times;
 
+    // undo log: per connected block, the prior state of every outpoint it
+    // touched. Runtime only (not persisted) — a restart loses it.
+    std::vector<std::vector<ChainUndo>> undo;
+
     bool connect(const Block& block, const Uint256& expected_prev, UtxoSet& utxo);
+    bool disconnect(const Block& block, UtxoSet& utxo); // reverse connect (the tip)
     uint32_t mtp() const;
     void push_time(uint32_t t);
+    void pop_time();
     // persistence: height || tip || varuint count || u32 times.
     std::vector<uint8_t> serialize() const;
     bool parse(const std::vector<uint8_t>& bytes);
