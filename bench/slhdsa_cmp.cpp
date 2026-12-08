@@ -2,11 +2,11 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// bench_slhd — SLH-DSA-SHAKE-128s sign/verify throughput: ours-scalar vs
-// ours-batch (shake256x4 4-way chains) vs the slhdsa-c reference, on the
-// same key. Manual run (not ctest): ./build/bench_slhd [iters] [threads].
+// bench_slhdsa — SLH-DSA-SHAKE-128s sign/verify throughput: ours-scalar vs
+// ours-batch (shake256x4 4-way chains) vs the slhdsasa-c reference, on the
+// same key. Manual run (not ctest): ./build/bench_slhdsa [iters] [threads].
 
-#include "slh-dsa-shake-128s/slhd.h"
+#include "slh-dsa-shake-128s/slhdsa.h"
 
 extern "C" {
 #include "slh_dsa.h"
@@ -30,31 +30,31 @@ int main(int argc, char** argv)
     const int iters = argc > 1 ? std::atoi(argv[1]) : 15;
 
     // One deterministic key + messages for every column.
-    uint8_t seed[SLHD_SEED_SIZE], sk[SLHD_SK_SIZE], pk[SLHD_PK_SIZE];
-    for (int i = 0; i < SLHD_SEED_SIZE; i++) seed[i] = uint8_t(i * 37 + 11);
-    slhd_keygen(sk, pk, seed);
+    uint8_t seed[SLHDSA_SEED_SIZE], sk[SLHDSA_SK_SIZE], pk[SLHDSA_PK_SIZE];
+    for (int i = 0; i < SLHDSA_SEED_SIZE; i++) seed[i] = uint8_t(i * 37 + 11);
+    slhdsa_keygen(sk, pk, seed);
     std::vector<uint8_t> m256(256), m4096(4096);
     for (size_t i = 0; i < m256.size(); i++) m256[i] = uint8_t(i);
     for (size_t i = 0; i < m4096.size(); i++) m4096[i] = uint8_t(i * 7 + 3);
-    uint8_t sig[SLHD_SIG_SIZE];
+    uint8_t sig[SLHDSA_SIG_SIZE];
 
     struct col { const char* name; double sign256, sign4096, ver256, ver4096; };
     std::vector<col> rows;
 
     auto run_ours = [&](const char* name, int batch) {
-        slhd_use_batch(batch);
+        slhdsa_use_batch(batch);
         double t;
         t = now_ms();
-        for (int i = 0; i < iters; i++) slhd_sign(sig, sk, m256.data(), m256.size(), nullptr);
+        for (int i = 0; i < iters; i++) slhdsa_sign(sig, sk, m256.data(), m256.size(), nullptr);
         double s256 = (now_ms() - t) / iters;
         t = now_ms();
-        for (int i = 0; i < iters; i++) slhd_sign(sig, sk, m4096.data(), m4096.size(), nullptr);
+        for (int i = 0; i < iters; i++) slhdsa_sign(sig, sk, m4096.data(), m4096.size(), nullptr);
         double s4096 = (now_ms() - t) / iters;
         t = now_ms();
-        for (int i = 0; i < iters; i++) slhd_verify(pk, m256.data(), m256.size(), sig);
+        for (int i = 0; i < iters; i++) slhdsa_verify(pk, m256.data(), m256.size(), sig);
         double v256 = (now_ms() - t) / iters;
         t = now_ms();
-        for (int i = 0; i < iters; i++) slhd_verify(pk, m4096.data(), m4096.size(), sig);
+        for (int i = 0; i < iters; i++) slhdsa_verify(pk, m4096.data(), m4096.size(), sig);
         double v4096 = (now_ms() - t) / iters;
         rows.push_back({name, s256, s4096, v256, v4096});
     };
@@ -74,13 +74,13 @@ int main(int argc, char** argv)
         double s4096 = (now_ms() - t) / iters;
         t = now_ms();
         for (int i = 0; i < iters; i++)
-            slh_verify_internal(m256.data(), m256.size(), sig, SLHD_SIG_SIZE, pk, &slh_dsa_shake_128s);
+            slh_verify_internal(m256.data(), m256.size(), sig, SLHDSA_SIG_SIZE, pk, &slh_dsa_shake_128s);
         double v256 = (now_ms() - t) / iters;
         t = now_ms();
         for (int i = 0; i < iters; i++)
-            slh_verify_internal(m4096.data(), m4096.size(), sig, SLHD_SIG_SIZE, pk, &slh_dsa_shake_128s);
+            slh_verify_internal(m4096.data(), m4096.size(), sig, SLHDSA_SIG_SIZE, pk, &slh_dsa_shake_128s);
         double v4096 = (now_ms() - t) / iters;
-        rows.push_back({"slhdsa-c-ref", s256, s4096, v256, v4096});
+        rows.push_back({"slhdsasa-c-ref", s256, s4096, v256, v4096});
     }
 
     std::printf("%-14s %10s %10s %10s %10s   (ms/op, %d iters)\n",

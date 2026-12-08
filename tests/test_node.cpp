@@ -61,7 +61,7 @@ int main()
 
     /* ---- chain ---- */
     // Genesis coinbase into the utxo, then a block spending it.
-    uint8_t gsk[SLHD_SK_SIZE], gpk[SLHD_PK_SIZE];
+    uint8_t gsk[SLHDSA_SK_SIZE], gpk[SLHDSA_PK_SIZE];
     genesis_keygen(gsk, gpk);
     Tx gcb = genesis_coinbase(gpk);
     const Uint256 gcb_id = txid(gcb);
@@ -73,7 +73,7 @@ int main()
     TxIn in;
     in.prev.txid = gcb_id;
     in.prev.vout = 0;
-    in.sig.assign(SLHD_SIG_SIZE, 0);
+    in.sig.assign(SLHDSA_SIG_SIZE, 0);
     std::memcpy(in.pk, gpk, 32);
     tx.vin.push_back(in);
     TxOut out;
@@ -82,7 +82,7 @@ int main()
     std::memcpy(out.pk, gpk, 32);
     tx.vout.push_back(out);
     const Uint256 sh = sighash(tx, 0, 0);
-    slhd_sign(tx.vin[0].sig.data(), gsk, sh.b, 32, nullptr);
+    slhdsa_sign(tx.vin[0].sig.data(), gsk, sh.b, 32, nullptr);
 
     Chain chain;
     Block blk;
@@ -135,7 +135,7 @@ int main()
         mtx.locktime = 0;
         TxIn min;
         min.prev = mop;
-        min.sig.assign(SLHD_SIG_SIZE, 0);
+        min.sig.assign(SLHDSA_SIG_SIZE, 0);
         std::memcpy(min.pk, gpk, 32);
         mtx.vin.push_back(min);
         TxOut mo;
@@ -144,7 +144,7 @@ int main()
         std::memcpy(mo.pk, gpk, 32);
         mtx.vout.push_back(mo);
         const Uint256 msh = sighash(mtx, 0, 0);
-        slhd_sign(mtx.vin[0].sig.data(), gsk, msh.b, 32, nullptr);
+        slhdsa_sign(mtx.vin[0].sig.data(), gsk, msh.b, 32, nullptr);
 
         Mempool mp;
         check(mp.empty(), "mempool empty");
@@ -155,7 +155,7 @@ int main()
         Tx mtx2 = mtx;
         mtx2.vout[0].amount = INITIAL_REWARD - 1;
         const Uint256 sh2 = sighash(mtx2, 0, 0);
-        slhd_sign(mtx2.vin[0].sig.data(), gsk, sh2.b, 32, nullptr);
+        slhdsa_sign(mtx2.vin[0].sig.data(), gsk, sh2.b, 32, nullptr);
         check(!mp.add(mtx2, mutxo), "mempool double-spend rejected");
 
         // pool storage: serialize → parse

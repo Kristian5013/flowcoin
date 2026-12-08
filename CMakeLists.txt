@@ -32,19 +32,19 @@ add_library(flowcoin STATIC
     src/keccak.cpp
     src/net.cpp
     src/db.cpp
-    src/slh-dsa-shake-128s/slhd.cpp
-    src/slh-dsa-shake-128s/slhd_hash.cpp
-    src/slh-dsa-shake-128s/slhd_wots.cpp
-    src/slh-dsa-shake-128s/slhd_xmss.cpp
-    src/slh-dsa-shake-128s/slhd_ht.cpp
-    src/slh-dsa-shake-128s/slhd_fors.cpp
+    src/slh-dsa-shake-128s/slhdsa.cpp
+    src/slh-dsa-shake-128s/slhdsa_hash.cpp
+    src/slh-dsa-shake-128s/slhdsa_wots.cpp
+    src/slh-dsa-shake-128s/slhdsa_xmss.cpp
+    src/slh-dsa-shake-128s/slhdsa_ht.cpp
+    src/slh-dsa-shake-128s/slhdsa_fors.cpp
 )
 target_include_directories(flowcoin PUBLIC src)
 
 # Per-file -O3 for the workload-critical files (keccak = PoW/hash path;
-# slhd_hash/slhd_wots = signature path; net = transport crypto).
+# slhdsa_hash/slhdsa_wots = signature path; net = transport crypto).
 set_source_files_properties(src/keccak.cpp src/net.cpp
-    src/slh-dsa-shake-128s/slhd_hash.cpp src/slh-dsa-shake-128s/slhd_wots.cpp
+    src/slh-dsa-shake-128s/slhdsa_hash.cpp src/slh-dsa-shake-128s/slhdsa_wots.cpp
     PROPERTIES COMPILE_OPTIONS "-O3")
 
 # --- LevelDB (vendored in src/ like Bitcoin Core — the db backend; gitignored) ---
@@ -86,9 +86,9 @@ add_test(NAME db COMMAND test_db)
 add_executable(flc tools/flc.cpp)
 target_link_libraries(flc PRIVATE flowcoin)
 
-add_executable(test_slhd tests/test_slhd.cpp)
-target_link_libraries(test_slhd PRIVATE flowcoin)
-add_test(NAME slhd COMMAND test_slhd)
+add_executable(test_slhdsa tests/test_slhdsa.cpp)
+target_link_libraries(test_slhdsa PRIVATE flowcoin)
+add_test(NAME slhdsa COMMAND test_slhdsa)
 
 add_executable(test_mlkem tests/test_mlkem.cpp)
 target_link_libraries(test_mlkem PRIVATE flowcoin)
@@ -153,26 +153,26 @@ else()
         "clone: git clone --depth 1 https://github.com/XKCP/XKCP refs/xkcp")
 endif()
 
-# --- slhdsa-c reference (cross-check + bench only; refs/ gitignored) ---
+# --- slhdsasa-c reference (cross-check + bench only; refs/ gitignored) ---
 
-if(EXISTS ${CMAKE_SOURCE_DIR}/refs/slhdsa-c/slh_dsa.c)
+if(EXISTS ${CMAKE_SOURCE_DIR}/refs/slhdsasa-c/slh_dsa.c)
 
-    add_library(slhdsa_ref STATIC
-        refs/slhdsa-c/slh_dsa.c
-        refs/slhdsa-c/slh_shake.c
-        refs/slhdsa-c/sha3_api.c
-        refs/slhdsa-c/sha3_f1600.c
+    add_library(slhdsasa_ref STATIC
+        refs/slhdsasa-c/slh_dsa.c
+        refs/slhdsasa-c/slh_shake.c
+        refs/slhdsasa-c/sha3_api.c
+        refs/slhdsasa-c/sha3_f1600.c
     )
-    target_include_directories(slhdsa_ref PUBLIC refs/slhdsa-c)
-    target_compile_definitions(slhdsa_ref PUBLIC FLOWCOIN_HAVE_SLHDSA)
-    target_link_libraries(test_slhd PRIVATE slhdsa_ref)
+    target_include_directories(slhdsasa_ref PUBLIC refs/slhdsasa-c)
+    target_compile_definitions(slhdsasa_ref PUBLIC FLOWCOIN_HAVE_SLHDSASA)
+    target_link_libraries(test_slhdsa PRIVATE slhdsasa_ref)
 
-    add_executable(bench_slhd bench/slhd_cmp.cpp)
-    target_link_libraries(bench_slhd PRIVATE flowcoin slhdsa_ref)
+    add_executable(bench_slhdsa bench/slhdsa_cmp.cpp)
+    target_link_libraries(bench_slhdsa PRIVATE flowcoin slhdsasa_ref)
 
 else()
-    message(STATUS "refs/slhdsa-c absent — test_slhd runs KAT/tamper/batch only; "
-        "clone: git clone --depth 1 https://github.com/pq-code-package/slhdsa-c refs/slhdsa-c")
+    message(STATUS "refs/slhdsasa-c absent — test_slhdsa runs KAT/tamper/batch only; "
+        "clone: git clone --depth 1 https://github.com/pq-code-package/slhdsasa-c refs/slhdsasa-c")
 endif()
 
 # --- PQClean reference (cross-check + bench only; refs/ gitignored) ---

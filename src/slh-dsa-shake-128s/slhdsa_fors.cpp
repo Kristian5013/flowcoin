@@ -2,19 +2,19 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// slhd_fors.cpp — FORS (algorithms 14-17): a keyed hash tree over the digest
-// indices. base_2b comes from slhd_wots (the shared digit decomposition).
-#include "slhd_fors.h"
+// slhdsa_fors.cpp — FORS (algorithms 14-17): a keyed hash tree over the digest
+// indices. base_2b comes from slhdsa_wots (the shared digit decomposition).
+#include "slhdsa_fors.h"
 
 #include <cstring>
 
-#include "slhd_adrs.h"
-#include "slhd_hash.h"
-#include "slhd_params.h"
-#include "slhd_wots.h"
+#include "slhdsa_adrs.h"
+#include "slhdsa_hash.h"
+#include "slhdsa_params.h"
+#include "slhdsa_wots.h"
 
 // fors_SKgen + hash (algorithm 14/15 leaf): PRF, plus F when s == 1.
-static void fors_hash(slhd_var* v, uint8_t* tmp, uint32_t s)
+static void fors_hash(slhdsa_var* v, uint8_t* tmp, uint32_t s)
 {
     adrs_set_type(&v->adrs, ADRS_FORS_PRF);
     adrs_set_height(&v->adrs, 0);
@@ -26,7 +26,7 @@ static void fors_hash(slhd_var* v, uint8_t* tmp, uint32_t s)
 }
 
 // Algorithm 15: fors_node(SK.seed, i, z, PK.seed, ADRS) — recursive.
-static void fors_node(slhd_var* v, uint8_t* node, uint32_t i, uint32_t z)
+static void fors_node(slhdsa_var* v, uint8_t* node, uint32_t i, uint32_t z)
 {
     if (z == 0) {
         adrs_set_tidx(&v->adrs, i);
@@ -42,7 +42,7 @@ static void fors_node(slhd_var* v, uint8_t* node, uint32_t i, uint32_t z)
 }
 
 // Algorithm 16: fors_sign(md, SK.seed, PK.seed, ADRS).
-size_t fors_sign(slhd_var* v, uint8_t* sf, const uint8_t* md)
+size_t fors_sign(slhdsa_var* v, uint8_t* sf, const uint8_t* md)
 {
     uint32_t vi[P_K];
     base_2b(vi, md, P_A, P_K);
@@ -60,7 +60,7 @@ size_t fors_sign(slhd_var* v, uint8_t* sf, const uint8_t* md)
 }
 
 // Algorithm 17: fors_PKFromSig(SIGFORS, md, PK.seed, ADRS).
-void fors_pk_from_sig(slhd_var* v, uint8_t* pk, const uint8_t* sf,
+void fors_pk_from_sig(slhdsa_var* v, uint8_t* pk, const uint8_t* sf,
                       const uint8_t* md)
 {
     uint32_t vi[P_K];

@@ -268,7 +268,7 @@ int main()
     }
 
     /* ---- genesis ---- */
-    uint8_t gsk[SLHD_SK_SIZE], gpk[SLHD_PK_SIZE];
+    uint8_t gsk[SLHDSA_SK_SIZE], gpk[SLHDSA_PK_SIZE];
     Tx gcb;
     BlockHeader gh;
     {
@@ -284,9 +284,9 @@ int main()
               "genesis header solved");
         check(pow_ok(block_hash(gh), gh.bits), "genesis pow");
         check(gh.merkle == merkle_root({txid(gcb)}), "genesis merkle");
-        std::vector<uint8_t> gsig(SLHD_SIG_SIZE);
+        std::vector<uint8_t> gsig(SLHDSA_SIG_SIZE);
         genesis_sig(gsig.data(), gsk, txid(gcb));
-        check(slhd_verify(gpk, txid(gcb).b, 32, gsig.data()),
+        check(slhdsa_verify(gpk, txid(gcb).b, 32, gsig.data()),
               "genesis authorship sig");
     }
 
@@ -299,7 +299,7 @@ int main()
         TxIn in;
         in.prev.txid = txid(gcb);
         in.prev.vout = 0;
-        in.sig.assign(SLHD_SIG_SIZE, 0);
+        in.sig.assign(SLHDSA_SIG_SIZE, 0);
         std::memcpy(in.pk, gpk, 32);
         tx.vin.push_back(in);
         TxOut out;
@@ -308,7 +308,7 @@ int main()
         std::memcpy(out.pk, gpk, 32);
         tx.vout.push_back(out);
         const Uint256 sh = sighash(tx, 0, 0);
-        slhd_sign(tx.vin[0].sig.data(), gsk, sh.b, 32, nullptr);
+        slhdsa_sign(tx.vin[0].sig.data(), gsk, sh.b, 32, nullptr);
 
         Block blk;
         blk.header.version = 1;

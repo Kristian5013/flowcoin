@@ -17,7 +17,7 @@
 //   info                                 read chain.dat; print height / tip.
 
 #include "base58.h"
-#include "slh-dsa-shake-128s/slhd.h"
+#include "slh-dsa-shake-128s/slhdsa.h"
 #include "main.h"
 
 #include <cstdio>
@@ -68,7 +68,7 @@ static void usage()
 
 // A coinbase tx at a height: null outpoint, empty sig, subsidy(height) to pk,
 // locktime = height (so each block's coinbase is distinct → distinct txid).
-static Tx coinbase_tx(const uint8_t pk[SLHD_PK_SIZE], uint64_t height)
+static Tx coinbase_tx(const uint8_t pk[SLHDSA_PK_SIZE], uint64_t height)
 {
     Tx tx;
     tx.version = 1;
@@ -95,19 +95,19 @@ int main(int argc, char** argv)
     const std::string cmd = argv[1];
 
     if (cmd == "gen") {
-        uint8_t seed[SLHD_SEED_SIZE] = {0};
+        uint8_t seed[SLHDSA_SEED_SIZE] = {0};
         if (argc > 2) {
             std::vector<uint8_t> s;
-            if (!read_file(argv[2], s) || s.size() < SLHD_SEED_SIZE) {
+            if (!read_file(argv[2], s) || s.size() < SLHDSA_SEED_SIZE) {
                 std::printf("gen: bad seed file\n");
                 return 1;
             }
-            std::memcpy(seed, s.data(), SLHD_SEED_SIZE);
+            std::memcpy(seed, s.data(), SLHDSA_SEED_SIZE);
         }
         const std::string skf = argc > 3 ? argv[3] : "sk.dat";
         const std::string pkf = argc > 4 ? argv[4] : "pk.dat";
-        std::vector<uint8_t> sk(SLHD_SK_SIZE), pk(SLHD_PK_SIZE);
-        slhd_keygen(sk.data(), pk.data(), seed);
+        std::vector<uint8_t> sk(SLHDSA_SK_SIZE), pk(SLHDSA_PK_SIZE);
+        slhdsa_keygen(sk.data(), pk.data(), seed);
         write_file(skf, sk);
         write_file(pkf, pk);
         std::printf("address: %s\n", address_from_pk(pk.data()).c_str());
@@ -118,7 +118,7 @@ int main(int argc, char** argv)
     if (cmd == "addr") {
         if (argc < 3) { usage(); return 1; }
         std::vector<uint8_t> pk;
-        if (!read_file(argv[2], pk) || pk.size() < SLHD_PK_SIZE) {
+        if (!read_file(argv[2], pk) || pk.size() < SLHDSA_PK_SIZE) {
             std::printf("addr: bad pk file\n");
             return 1;
         }
@@ -129,14 +129,14 @@ int main(int argc, char** argv)
     if (cmd == "sign") {
         if (argc < 4) { usage(); return 1; }
         std::vector<uint8_t> sk, m;
-        if (!read_file(argv[2], sk) || sk.size() < SLHD_SK_SIZE) {
+        if (!read_file(argv[2], sk) || sk.size() < SLHDSA_SK_SIZE) {
             std::printf("sign: bad sk file\n");
             return 1;
         }
         read_file(argv[3], m);
         const std::string sigf = argc > 4 ? argv[4] : "sig.dat";
-        std::vector<uint8_t> sig(SLHD_SIG_SIZE);
-        slhd_sign(sig.data(), sk.data(), m.data(), m.size(), nullptr);
+        std::vector<uint8_t> sig(SLHDSA_SIG_SIZE);
+        slhdsa_sign(sig.data(), sk.data(), m.data(), m.size(), nullptr);
         write_file(sigf, sig);
         std::printf("wrote %s\n", sigf.c_str());
         return 0;
@@ -148,11 +148,11 @@ int main(int argc, char** argv)
         read_file(argv[2], pk);
         read_file(argv[3], m);
         read_file(argv[4], sig);
-        if (pk.size() < SLHD_PK_SIZE || sig.size() < SLHD_SIG_SIZE) {
+        if (pk.size() < SLHDSA_PK_SIZE || sig.size() < SLHDSA_SIG_SIZE) {
             std::printf("verify: bad input\n");
             return 1;
         }
-        const bool ok = slhd_verify(pk.data(), m.data(), m.size(), sig.data());
+        const bool ok = slhdsa_verify(pk.data(), m.data(), m.size(), sig.data());
         std::printf("%s\n", ok ? "ok" : "FAIL");
         return ok ? 0 : 1;
     }
@@ -169,7 +169,7 @@ int main(int argc, char** argv)
         std::vector<Block> blocks;
 
         // genesis
-        uint8_t gsk[SLHD_SK_SIZE], gpk[SLHD_PK_SIZE];
+        uint8_t gsk[SLHDSA_SK_SIZE], gpk[SLHDSA_PK_SIZE];
         genesis_keygen(gsk, gpk);
         Tx gcb = genesis_coinbase(gpk);
         BlockHeader gh;

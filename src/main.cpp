@@ -287,13 +287,13 @@ Uint256 retarget(const Uint256& tgt, uint64_t span)
 
 /* ---- genesis ---- */
 
-void genesis_keygen(uint8_t sk[SLHD_SK_SIZE], uint8_t pk[SLHD_PK_SIZE])
+void genesis_keygen(uint8_t sk[SLHDSA_SK_SIZE], uint8_t pk[SLHDSA_PK_SIZE])
 {
-    const uint8_t zero[SLHD_SEED_SIZE] = {0};
-    slhd_keygen(sk, pk, zero);
+    const uint8_t zero[SLHDSA_SEED_SIZE] = {0};
+    slhdsa_keygen(sk, pk, zero);
 }
 
-Tx genesis_coinbase(const uint8_t pk[SLHD_PK_SIZE])
+Tx genesis_coinbase(const uint8_t pk[SLHDSA_PK_SIZE])
 {
     Tx tx;
     tx.version = 1;
@@ -328,10 +328,10 @@ bool genesis_header(BlockHeader& out, const Tx& coinbase, uint32_t time,
     return false;
 }
 
-void genesis_sig(uint8_t sig[SLHD_SIG_SIZE], const uint8_t sk[SLHD_SK_SIZE],
+void genesis_sig(uint8_t sig[SLHDSA_SIG_SIZE], const uint8_t sk[SLHDSA_SK_SIZE],
                  const Uint256& txid)
 {
-    slhd_sign(sig, sk, txid.b, 32, nullptr);
+    slhdsa_sign(sig, sk, txid.b, 32, nullptr);
 }
 
 /* ---- validate ---- */
@@ -348,9 +348,9 @@ bool validate_tx(const Tx& tx, utxo_get_fn get, void* ctx,
         TxOut out;
         if (!get(in.prev, out, ctx)) return false; // unspent / missing
         if (std::memcmp(in.pk, out.pk, 32) != 0) return false; // witness pk
-        if (in.sig.size() != SLHD_SIG_SIZE) return false;
+        if (in.sig.size() != SLHDSA_SIG_SIZE) return false;
         const Uint256 sh = sighash(tx, uint32_t(k), 0);
-        if (!slhd_verify(out.pk, sh.b, 32, in.sig.data())) return false;
+        if (!slhdsa_verify(out.pk, sh.b, 32, in.sig.data())) return false;
         in_total += out.amount;
         spent.push_back(in.prev);
     }

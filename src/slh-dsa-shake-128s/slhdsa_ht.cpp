@@ -2,18 +2,18 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// slhd_ht.cpp — the hypertree (algorithms 12-13): each layer's message is the
+// slhdsa_ht.cpp — the hypertree (algorithms 12-13): each layer's message is the
 // previous layer's XMSS root; the top verifies against PK.root.
-#include "slhd_ht.h"
+#include "slhdsa_ht.h"
 
 #include <cstring>
 
-#include "slhd_adrs.h"
-#include "slhd_params.h"
-#include "slhd_xmss.h"
+#include "slhdsa_adrs.h"
+#include "slhdsa_params.h"
+#include "slhdsa_xmss.h"
 
 // Algorithm 12: ht_sign — layer messages chain XMSS roots.
-size_t ht_sign(slhd_var* v, uint8_t* sh, const uint8_t* m0, uint64_t i_tree,
+size_t ht_sign(slhdsa_var* v, uint8_t* sh, const uint8_t* m0, uint64_t i_tree,
                uint32_t i_leaf)
 {
     adrs_zero(&v->adrs);
@@ -36,7 +36,7 @@ size_t ht_sign(slhd_var* v, uint8_t* sh, const uint8_t* m0, uint64_t i_tree,
 }
 
 // Algorithm 13: ht_verify.
-bool ht_verify(slhd_var* v, const uint8_t* m, const uint8_t* sig_ht,
+bool ht_verify(slhdsa_var* v, const uint8_t* m, const uint8_t* sig_ht,
                uint64_t i_tree, uint32_t i_leaf)
 {
     uint8_t node[P_N] = {0};

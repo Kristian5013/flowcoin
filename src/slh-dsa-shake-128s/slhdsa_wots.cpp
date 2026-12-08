@@ -2,22 +2,22 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// slhd_wots.cpp — WOTS+ (the 35-chain leaf signature). The chains run 4-way
-// in lockstep over shake256x4 when g_slhd_batch (byte-identical to scalar).
-#include "slhd_wots.h"
+// slhdsa_wots.cpp — WOTS+ (the 35-chain leaf signature). The chains run 4-way
+// in lockstep over shake256x4 when g_slhdsa_batch (byte-identical to scalar).
+#include "slhdsa_wots.h"
 
 #include <cstring>
 
 #include "keccak.h"
-#include "slhd_adrs.h"
-#include "slhd_hash.h"
-#include "slhd_params.h"
+#include "slhdsa_adrs.h"
+#include "slhdsa_hash.h"
+#include "slhdsa_params.h"
 
 /* ---- Algorithm 5: chain(X, i, s, PK.seed, ADRS) — scalar ----
  * s SHAKE256 steps of SHAKE256(PK.seed ‖ ADRS ‖ x, n); the hash address
  * (a[28:32]) takes i+j per step; s == 0 is the identity.
  */
-static void chain(slhd_var* v, uint8_t* tmp, const uint8_t* x, uint32_t i,
+static void chain(slhdsa_var* v, uint8_t* tmp, const uint8_t* x, uint32_t i,
                   uint32_t s)
 {
     if (s == 0) {
@@ -41,7 +41,7 @@ static void chain(slhd_var* v, uint8_t* tmp, const uint8_t* x, uint32_t i,
 }
 
 // WOTS+ chain: PRF (type WOTS_PRF, tidx 0) then chain (type WOTS_HASH).
-static void wots_chain(slhd_var* v, uint8_t* tmp, uint32_t s)
+static void wots_chain(slhdsa_var* v, uint8_t* tmp, uint32_t s)
 {
     adrs_set_type(&v->adrs, ADRS_WOTS_PRF);
     adrs_set_tidx(&v->adrs, 0);
@@ -57,7 +57,7 @@ static void wots_chain(slhd_var* v, uint8_t* tmp, uint32_t s)
  * The type must already be ADRS_WOTS_HASH. Byte-identical to the scalar
  * wots_chain per chain; completed chains keep their final state.
  */
-static void wots_chains4(slhd_var* v, uint8_t out[4 * P_N],
+static void wots_chains4(slhdsa_var* v, uint8_t out[4 * P_N],
                          const uint8_t xs[4 * P_N], const uint32_t s[4],
                          const uint32_t tbase[4], uint32_t first)
 {
@@ -124,7 +124,7 @@ static void wots_csum(uint32_t* vm, const uint8_t* m)
 
 // Runs P_LEN chains: xs[q] start states, s[q] step counts, chain addresses
 // base+q, outputs to out[base+q]. Padding lanes (base+q >= P_LEN) get s=0.
-static void wots_chains_all(slhd_var* v, uint8_t* out,
+static void wots_chains_all(slhdsa_var* v, uint8_t* out,
                             const uint8_t xs_shared[P_N],
                             const uint8_t* xs_per, // per-chain starts or NULL
                             const uint32_t* s, const uint32_t* tbase)
@@ -156,11 +156,11 @@ static void wots_chains_all(slhd_var* v, uint8_t* out,
 }
 
 // Algorithm 7: wots_sign(M, SK.seed, PK.seed, ADRS) — writes len*n bytes.
-size_t wots_sign(slhd_var* v, uint8_t* sig, const uint8_t* m)
+size_t wots_sign(slhdsa_var* v, uint8_t* sig, const uint8_t* m)
 {
     uint32_t vm[P_LEN];
     wots_csum(vm, m);
-    if (g_slhd_batch) {
+    if (g_slhdsa_batch) {
         // The PRF input includes the chain address (a[24:28]) → per-chain
         // PRF, then batch the chains from their per-chain starts.
         uint8_t prf_all[P_LEN * P_N];
@@ -182,13 +182,13 @@ size_t wots_sign(slhd_var* v, uint8_t* sig, const uint8_t* m)
 }
 
 // Algorithm 8: wots_PKFromSig(sig, M, PK.seed, ADRS).
-void wots_pk_from_sig(slhd_var* v, uint8_t* pk, const uint8_t* sig,
+void wots_pk_from_sig(slhdsa_var* v, uint8_t* pk, const uint8_t* sig,
                       const uint8_t* m)
 {
     uint32_t vm[P_LEN];
     uint8_t tmp[P_LEN * P_N];
     wots_csum(vm, m);
-    if (g_slhd_batch) {
+    if (g_slhdsa_batch) {
         uint32_t s[P_LEN];
         for (uint32_t i = 0; i < P_LEN; i++) s[i] = P_W1 - vm[i];
         wots_chains_all(v, tmp, nullptr, sig, s, vm);
@@ -204,10 +204,10 @@ void wots_pk_from_sig(slhd_var* v, uint8_t* pk, const uint8_t* sig,
 }
 
 // Algorithm 6: wots_PKgen(SK.seed, PK.seed, ADRS) — full chains s = W1.
-void wots_pkgen(slhd_var* v, uint8_t* leaf)
+void wots_pkgen(slhdsa_var* v, uint8_t* leaf)
 {
     uint8_t tmp[P_LEN * P_N];
-    if (g_slhd_batch) {
+    if (g_slhdsa_batch) {
         // Per-chain PRF (chain address is inside the PRF's ADRS), then batch.
         uint8_t prf_all[P_LEN * P_N];
         uint32_t s[P_LEN];

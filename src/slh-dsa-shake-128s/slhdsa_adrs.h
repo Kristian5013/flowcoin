@@ -2,12 +2,12 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// slhd_adrs.h — ADRS: 32 B, big-endian u32 fields (FIPS 205 Section 4.3).
+// slhdsa_adrs.h — ADRS: 32 B, big-endian u32 fields (FIPS 205 Section 4.3).
 //   a[0:4] layer | a[4:8] zero | a[8:16] tree | a[16:20] type |
 //   a[20:24] keypair | a[24:28] height / WOTS+ chain | a[28:32] tidx / hash.
 // Header-only: the setters are tiny inline field writes.
-#ifndef FLOWCOIN_SLHD_ADRS_H
-#define FLOWCOIN_SLHD_ADRS_H
+#ifndef FLOWCOIN_SLHDSA_ADRS_H
+#define FLOWCOIN_SLHDSA_ADRS_H
 
 #include <cstdint>
 #include <cstring>
@@ -51,4 +51,4 @@ static inline void adrs_set_height(adrs_t* a, uint32_t x) { a->u32[6] = be32(x);
 static inline void adrs_set_chain(adrs_t* a, uint32_t x) { a->u32[6] = be32(x); }
 static inline void adrs_set_tidx(adrs_t* a, uint32_t x) { a->u32[7] = be32(x); }
 
-#endif // FLOWCOIN_SLHD_ADRS_H
+#endif // FLOWCOIN_SLHDSA_ADRS_H

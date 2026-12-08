@@ -4,7 +4,7 @@
 
 // net.cpp — ML-KEM-768 (FIPS 203), own implementation.
 //
-// Mechanical transcription of the pq-code-package/slhdsa... pqclean
+// Mechanical transcription of the pq-code-package/slhdsasa... pqclean
 // ml-kem-768/clean reference (kem.c / indcpa.c / ntt.c / poly.c / polyvec.c /
 // cbd.c / reduce.c / symmetric-shake.c / verify.c) onto our keccak. The
 // python mirror (flowcoin-meta/tools/mlkem_mirror.py, 135/135 ACVP vectors

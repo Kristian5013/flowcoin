@@ -2,19 +2,19 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// slhd_xmss.cpp — the XMSS tree (algorithms 9-11): a WOTS+ leaf per index +
+// slhdsa_xmss.cpp — the XMSS tree (algorithms 9-11): a WOTS+ leaf per index +
 // the auth path up to the root.
-#include "slhd_xmss.h"
+#include "slhdsa_xmss.h"
 
 #include <cstring>
 
-#include "slhd_adrs.h"
-#include "slhd_hash.h"
-#include "slhd_params.h"
-#include "slhd_wots.h"
+#include "slhdsa_adrs.h"
+#include "slhdsa_hash.h"
+#include "slhdsa_params.h"
+#include "slhdsa_wots.h"
 
 // Algorithm 9: xmss_node(SK.seed, i, z, PK.seed, ADRS) — recursive.
-void xmss_node(slhd_var* v, uint8_t* node, uint32_t i, uint32_t z)
+void xmss_node(slhdsa_var* v, uint8_t* node, uint32_t i, uint32_t z)
 {
     if (z == 0) {
         adrs_set_keypair(&v->adrs, i);
@@ -31,7 +31,7 @@ void xmss_node(slhd_var* v, uint8_t* node, uint32_t i, uint32_t z)
 }
 
 // Algorithm 10: xmss_sign — SIG_XMSS = [WOTS+ sig][auth path].
-size_t xmss_sign(slhd_var* v, uint8_t* sx, const uint8_t* m, uint32_t idx)
+size_t xmss_sign(slhdsa_var* v, uint8_t* sx, const uint8_t* m, uint32_t idx)
 {
     uint8_t* auth = sx + P_LEN * P_N;
     for (uint32_t j = 0; j < P_HP; j++) {
@@ -46,7 +46,7 @@ size_t xmss_sign(slhd_var* v, uint8_t* sx, const uint8_t* m, uint32_t idx)
 }
 
 // Algorithm 11: xmss_PKFromSig(idx, SIGXMSS, M, PK.seed, ADRS).
-void xmss_pk_from_sig(slhd_var* v, uint8_t* root, uint32_t idx,
+void xmss_pk_from_sig(slhdsa_var* v, uint8_t* root, uint32_t idx,
                       const uint8_t* sig, const uint8_t* m)
 {
     adrs_set_type_and_clear_not_kp(&v->adrs, ADRS_WOTS_HASH);

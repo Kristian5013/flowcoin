@@ -2,10 +2,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// slhd_params.h — FIPS 205 parameters: SLH-DSA-SHAKE-128s. The tree/hash
-// dimensions + the ADRS type enum, shared by every slhd part.
-#ifndef FLOWCOIN_SLHD_PARAMS_H
-#define FLOWCOIN_SLHD_PARAMS_H
+// slhdsa_params.h — FIPS 205 parameters: SLH-DSA-SHAKE-128s. The tree/hash
+// dimensions + the ADRS type enum, shared by every slhdsa part.
+#ifndef FLOWCOIN_SLHDSA_PARAMS_H
+#define FLOWCOIN_SLHDSA_PARAMS_H
 
 #include <cstdint>
 
@@ -36,7 +36,7 @@ enum {
 };
 
 // 4-way WOTS+ chain batching (default on; byte-identical, shake256x4 falls
-// back to 4x scalar without AVX2). Defined in slhd.cpp; read by slhd_wots.
-extern bool g_slhd_batch;
+// back to 4x scalar without AVX2). Defined in slhdsa.cpp; read by slhdsa_wots.
+extern bool g_slhdsa_batch;
 
-#endif // FLOWCOIN_SLHD_PARAMS_H
+#endif // FLOWCOIN_SLHDSA_PARAMS_H

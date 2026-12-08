@@ -2,26 +2,26 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// slhd.cpp — the SLH-DSA public API (algorithms 18-20): keygen / sign /
+// slhdsa.cpp — the SLH-DSA public API (algorithms 18-20): keygen / sign /
 // verify, the batch switch, and the split_digest helper. Ties the parts
 // (hash / wots / xmss / ht / fors) together.
-#include "slhd.h"
+#include "slhdsa.h"
 
 #include <cstring>
 
-#include "slhd_adrs.h"
-#include "slhd_fors.h"
-#include "slhd_hash.h"
-#include "slhd_ht.h"
-#include "slhd_params.h"
-#include "slhd_var.h"
-#include "slhd_xmss.h"
+#include "slhdsa_adrs.h"
+#include "slhdsa_fors.h"
+#include "slhdsa_hash.h"
+#include "slhdsa_ht.h"
+#include "slhdsa_params.h"
+#include "slhdsa_var.h"
+#include "slhdsa_xmss.h"
 
 // 4-way WOTS+ chain batching (default on; byte-identical, shake256x4 falls
-// back to 4x scalar without AVX2). Read by slhd_wots.
-bool g_slhd_batch = true;
+// back to 4x scalar without AVX2). Read by slhdsa_wots.
+bool g_slhdsa_batch = true;
 
-void slhd_use_batch(int on) { g_slhd_batch = on != 0; }
+void slhdsa_use_batch(int on) { g_slhdsa_batch = on != 0; }
 
 /* ---- split_digest (shared helper) ----
  * digest = md(k*a/8) ‖ i_tree((h-h'+7)/8) ‖ i_leaf((h'+7)/8), big-endian.
@@ -43,10 +43,10 @@ static void split_digest(const uint8_t* digest, uint64_t* i_tree,
 }
 
 // Algorithm 18: slh_keygen_internal(SK.seed, SK.prf, PK.seed).
-void slhd_keygen(uint8_t sk[SLHD_SK_SIZE], uint8_t pk[SLHD_PK_SIZE],
-                 const uint8_t seed[SLHD_SEED_SIZE])
+void slhdsa_keygen(uint8_t sk[SLHDSA_SK_SIZE], uint8_t pk[SLHDSA_PK_SIZE],
+                 const uint8_t seed[SLHDSA_SEED_SIZE])
 {
-    slhd_var v;
+    slhdsa_var v;
     std::memcpy(v.sk_seed, seed, P_N);
     std::memcpy(v.sk_prf, seed + P_N, P_N);
     std::memcpy(v.pk_seed, seed + 2 * P_N, P_N);
@@ -60,10 +60,10 @@ void slhd_keygen(uint8_t sk[SLHD_SK_SIZE], uint8_t pk[SLHD_PK_SIZE],
 }
 
 // Algorithm 19: slh_sign_internal(M, SK, addrnd).
-size_t slhd_sign(uint8_t sig[SLHD_SIG_SIZE], const uint8_t sk[SLHD_SK_SIZE],
-                 const uint8_t m[], size_t m_len, const uint8_t addrnd[SLHD_N])
+size_t slhdsa_sign(uint8_t sig[SLHDSA_SIG_SIZE], const uint8_t sk[SLHDSA_SK_SIZE],
+                 const uint8_t m[], size_t m_len, const uint8_t addrnd[SLHDSA_N])
 {
-    slhd_var v;
+    slhdsa_var v;
     v.mk_var_sk(sk);
     const uint8_t* opt_rand = addrnd ? addrnd : v.pk_seed;
     uint8_t r[P_N];
@@ -83,14 +83,14 @@ size_t slhd_sign(uint8_t sig[SLHD_SIG_SIZE], const uint8_t sk[SLHD_SK_SIZE],
     fors_pk_from_sig(&v, pk_fors, sig_fors, digest);
     ht_sign(&v, sig_fors + fors_sz, pk_fors, i_tree, i_leaf);
     std::memcpy(sig, r, P_N);
-    return SLHD_SIG_SIZE;
+    return SLHDSA_SIG_SIZE;
 }
 
 // Algorithm 20: slh_verify_internal(M, SIG, PK).
-bool slhd_verify(const uint8_t pk[SLHD_PK_SIZE], const uint8_t m[],
-                 size_t m_len, const uint8_t sig[SLHD_SIG_SIZE])
+bool slhdsa_verify(const uint8_t pk[SLHDSA_PK_SIZE], const uint8_t m[],
+                 size_t m_len, const uint8_t sig[SLHDSA_SIG_SIZE])
 {
-    slhd_var v;
+    slhdsa_var v;
     v.mk_var_pk(pk);
     uint8_t digest[P_M];
     h_msg(&v, digest, sig, m, m_len);
