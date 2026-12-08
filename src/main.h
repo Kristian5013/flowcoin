@@ -173,9 +173,8 @@ bool validate_tx(const Tx& tx, utxo_get_fn get, void* ctx,
 // shared double-spend ledger. Coinbase subsidy NOT checked (v1).
 bool validate_block(const Block& block, utxo_get_fn get, void* ctx);
 
-/* ---- node: utxo set + chain (C-era src/node/ — role main.cpp: ledger +
- *      consensus + node; 0.1.0 has no node file, CTxIndex/ConnectInputs/
- *      mapTestPool all live in main) ---- */
+/* ---- node: utxo set + chain (folded into main — ledger + consensus +
+ *      node live together; no separate node file) ---- */
 
 // OutPoint hash: FNV-1a over the txid bytes ‖ vout.
 struct OutPointHash {

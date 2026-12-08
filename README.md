@@ -10,7 +10,7 @@ A post-quantum cryptocurrency.
 - Addresses: Base58Check(public key), no hashing.
 
 Implementation: C++23, zero dependencies, all cryptographic code hand-rolled.
-Style follows Bitcoin 0.1.0: flat source tree, files by role.
+Style: flat source tree, files by role.
 
 ## Build
 

@@ -2,10 +2,9 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// serialize.h — serialization primitives. Role in Bitcoin 0.1.0:
-// serialize.h. C++23 flavor: a byte Writer (accumulates into a std::vector)
-// and a cursor Reader over std::span, plus the CompactSize varint. No
-// macros, no streams, no iostreams.
+// serialize.h — serialization primitives. C++23 flavor: a byte Writer
+// (accumulates into a std::vector) and a cursor Reader over std::span, plus
+// the CompactSize varint. No macros, no streams, no iostreams.
 
 #ifndef FLOWCOIN_SERIALIZE_H
 #define FLOWCOIN_SERIALIZE_H
@@ -15,7 +14,7 @@
 #include <span>
 #include <vector>
 
-// ---- varint (Bitcoin CompactSize) ----
+// ---- varint (CompactSize) ----
 // <0xFD      = 1 byte  (the value)
 // <=0xFFFF   = 0xFD + u16le
 // <=0xFFFFFFFF = 0xFE + u32le

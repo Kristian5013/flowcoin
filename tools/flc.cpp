@@ -2,8 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// flc.cpp — FlowCoin CLI harness. Role: tools/ (a harness — Bitcoin 0.1.0
-// has no CLI; its user surface is ui.cpp). Commands:
+// flc.cpp — FlowCoin CLI harness. Role: tools/ (a harness — the user
+// surface, not the node). Commands:
 //
 //   gen    [seedfile] [skfile] [pkfile]  SLH-DSA keygen (zero-seed, or from
 //                                         seedfile); writes sk/pk (default

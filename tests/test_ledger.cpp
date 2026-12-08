@@ -41,7 +41,7 @@ int main()
     check(subsidy(33 * HALVING_INTERVAL) == 0, "subsidy reaches zero");
 
     // Total emission over all epochs: 20,999,999.9769 FLC — the same
-    // constant Bitcoin's schedule converges to on the 50/210k/8dp grid.
+    // constant the subsidy schedule converges to on the 50/210k/8dp grid.
     int64_t total = 0;
     for (uint64_t e = 0; e <= 40; e++)
         total += subsidy(e * (uint64_t)HALVING_INTERVAL) * HALVING_INTERVAL;

@@ -610,7 +610,7 @@ void mlkem_decaps(uint8_t ss[MLKEM768_SS_SIZE],
     cmov(ss, kr, MLKEM768_SS_SIZE, uint8_t(1 - fail));
 }
 
-/* ---- P2P message layer (Bitcoin 0.1.0 net.h: CMessageHeader / CInv) ---- */
+/* ---- P2P message layer (CMessageHeader / CInv framing) ---- */
 
 std::vector<uint8_t> header_serialize(const MessageHeader& h)
 {

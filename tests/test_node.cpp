@@ -4,7 +4,7 @@
 
 // test_node — UTXO set (put/get/del/size, utxo_as_get bridge) + chain
 // (connect link/validate/apply, height, tip, MTP). The utxo set / chain live
-// in main (role main.cpp = ledger + consensus + node; 0.1.0 has no node file).
+// in main (ledger + consensus + node live together; no separate node file).
 
 #include "main.h"
 

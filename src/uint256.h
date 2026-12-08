@@ -3,9 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 // uint256.h — Uint256: the 32-byte little-endian integer behind txid /
-// merkle / block hash / target / PoW. Role in Bitcoin 0.1.0: uint256.h
-// (Satoshi's base_uint<BITS> template; ours is a byte-representation
-// Uint256 — same role, simpler representation).
+// merkle / block hash / target / PoW.
 
 #ifndef FLOWCOIN_UINT256_H
 #define FLOWCOIN_UINT256_H
@@ -13,7 +11,7 @@
 #include <cstdint>
 #include <cstring>
 
-// 32-byte little-endian integer (Bitcoin uint256 semantics): b[0] is the
+// 32-byte little-endian integer: b[0] is the
 // least significant byte, b[31] the most significant. Comparison is an
 // unsigned LE integer compare (walk from the most significant byte down).
 struct Uint256 {

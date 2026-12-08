@@ -2,11 +2,9 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// base58.h — base58 / base58check / address. Role in Bitcoin 0.1.0: base58.h
-// (header-only inline, like Satoshi's EncodeBase58 / DecodeBase58 /
-// EncodeBase58Check / DecodeBase58Check). The checksum is SHAKE256(payload)
-// [0:4] — our keccak, like everywhere. Address = Base58Check(pk) (~44..50
-// chars); leading zero bytes encode as '1'.
+// base58.h — base58 / base58check / address (header-only inline). The
+// checksum is SHAKE256(payload)[0:4] — our keccak, like everywhere.
+// Address = Base58Check(pk) (~44..50 chars); leading zero bytes encode as '1'.
 
 #ifndef FLOWCOIN_BASE58_H
 #define FLOWCOIN_BASE58_H

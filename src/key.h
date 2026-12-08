@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 // key.h — SLH-DSA-SHAKE-128s (FIPS 205): own implementation on our keccak.
-// Role in Bitcoin 0.1.0: key.h (crypto keys and signatures).
 //
 // Parameters (FIPS 205): n=16, h=63, d=7, h'=9, a=12, k=14, w=16, m=30.
 //   PK 32 B; SK 64 B = SK.seed ‖ SK.prf ‖ PK.seed ‖ PK.root (4n);

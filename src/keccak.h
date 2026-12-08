@@ -3,8 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 // keccak.h — hashes: own Keccak-f[1600] + SHAKE128/SHAKE256/SHA3-256/SHA3-512.
-// Role in Bitcoin 0.1.0: sha.cpp. All hand-rolled; XKCP (refs/xkcp) = KAT and
-// bench reference only, nothing vendored into the build.
+// All hand-rolled; XKCP (refs/xkcp) = KAT and bench reference only, nothing
+// vendored into the build.
 //
 // Permutation paths:
 //   - scalar lane-complementing ('bebigokimisa' pattern, full unrolling) —

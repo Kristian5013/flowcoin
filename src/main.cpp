@@ -4,7 +4,7 @@
 
 // main.cpp — the ledger: transaction / block serialization, ids (txid /
 // wtxid / sighash), merkle root, block hash, and the PoW target / bits /
-// retarget math. Role in Bitcoin 0.1.0: main.cpp (ledger + consensus).
+// retarget math.
 //
 // Nouns only (containers + serialization + ids + PoW math); the verbs
 // (genesis, validate, address) land with the next milestone. Every hash is
@@ -277,7 +277,7 @@ bool pow_ok(const Uint256& hash, uint32_t bits)
 Uint256 retarget(const Uint256& tgt, uint64_t span)
 {
     // want = (RETARGET_INTERVAL-1) * TARGET_SPACING — a 2016-block window is
-    // 2015 intervals (Bitcoin off-by-one fix). Time-warp guard: clamp span.
+    // 2015 intervals (off-by-one fix). Time-warp guard: clamp span.
     const uint64_t want = uint64_t(RETARGET_INTERVAL - 1) * TARGET_SPACING;
     const uint64_t lo = want / 4, hi = want * 4;
     if (span < lo) span = lo;

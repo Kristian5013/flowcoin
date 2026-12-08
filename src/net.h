@@ -3,8 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 // net.h — ML-KEM-768 (FIPS 203): own implementation on our keccak.
-// Role in Bitcoin 0.1.0: net.h/net.cpp (transport). Session transport =
-// ML-KEM-768 (ephemeral per session, PFS); the P2P protocol lands on top.
+// Session transport = ML-KEM-768 (ephemeral per session, PFS); the P2P
+// protocol lands on top.
 //
 // Sizes: pk 1,184 B, sk 2,400 B, ct 1,088 B, ss 32 B.
 // sk = indcpa secret (1,152) ‖ pk (1,184) ‖ H(pk) (32) ‖ z (32); z is the
@@ -42,13 +42,13 @@ void mlkem_decaps(uint8_t ss[MLKEM768_SS_SIZE],
                   const uint8_t sk[MLKEM768_SK_SIZE],
                   const uint8_t ct[MLKEM768_CT_SIZE]);
 
-/* ---- P2P message layer (Bitcoin 0.1.0 net.h: CMessageHeader / CInv) ---- */
+/* ---- P2P message layer (CMessageHeader / CInv framing) ---- */
 
-// Message start (magic): 4 bytes, unlikely to occur in normal data. Bitcoin
-// uses f9beb4d9; FlowCoin picks its own. TENTATIVE — pin with Kristian.
+// Message start (magic): 4 bytes, unlikely to occur in normal data. FlowCoin
+// picks its own. TENTATIVE — pin with Kristian.
 static constexpr uint8_t MESSAGE_START[4] = {0x46, 0x4c, 0x43, 0x31}; // "FLC1"
 
-// Command strings: ≤ 12 chars, NUL-padded (Bitcoin CMessageHeader::COMMAND_SIZE).
+// Command strings: ≤ 12 chars, NUL-padded.
 static constexpr int MESSAGE_COMMAND_SIZE = 12;
 
 // Message header (20 B on the wire): magic(4) ‖ command(12, NUL-padded) ‖
@@ -59,7 +59,7 @@ struct MessageHeader {
     uint32_t length;
 };
 
-// Inventory (Bitcoin CInv): type + hash.
+// Inventory: type + hash.
 static constexpr int32_t INV_TX = 1;
 static constexpr int32_t INV_BLOCK = 2;
 struct CInv {
