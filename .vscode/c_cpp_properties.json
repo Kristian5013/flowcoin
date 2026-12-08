@@ -1,0 +1,23 @@
+{
+    "version": 4,
+    "configurations": [
+        {
+            "name": "Linux",
+            "includePath": [
+                "${workspaceFolder}/src",
+                "${workspaceFolder}/bench",
+                "${workspaceFolder}/refs/xkcp/lib/low/KeccakP-1600/plain-64bits",
+                "${workspaceFolder}/refs/xkcp/lib/low/KeccakP-1600/AVX2",
+                "${workspaceFolder}/refs/xkcp/lib/low/KeccakP-1600-times4/AVX2",
+                "${workspaceFolder}/refs/xkcp/lib/common",
+                "${workspaceFolder}/refs/slhdsa-c",
+                "${workspaceFolder}/refs/pqclean/crypto_kem/ml-kem-768/clean",
+                "${workspaceFolder}/refs/pqclean/common"
+            ],
+            "compileCommands": "${workspaceFolder}/build/compile_commands.json",
+            "cppStandard": "c++23",
+            "cStandard": "c17",
+            "intelliSenseMode": "linux-gcc-x64"
+        }
+    ]
+}

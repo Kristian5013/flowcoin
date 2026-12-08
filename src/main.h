@@ -5,6 +5,7 @@
 #ifndef FLOWCOIN_MAIN_H
 #define FLOWCOIN_MAIN_H
 
+#include <cstddef>
 #include <cstdint>
 #include <unordered_map>
 #include <vector>

@@ -2,6 +2,9 @@
 cmake_minimum_required(VERSION 3.24)
 project(flowcoin CXX C ASM)
 
+# Export compile_commands.json for the editor (clangd / VS Code IntelliSense).
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
