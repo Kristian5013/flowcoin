@@ -249,4 +249,54 @@ bool CAddrDB::LoadAddresses(AddrMan& am) const
     }
     return true;
 }
+
+/* ---- ChainState (the utxo set on LevelDB, bitcoin-style) ---- */
+namespace {
+std::string utxo_key(const OutPoint& op)
+{
+    Writer w;
+    w.u8('u');
+    w.bytes(op.txid.b, 32);
+    w.varuint(op.vout);
+    return std::string(w.buf.begin(), w.buf.end());
+}
+} // namespace
+bool ChainState::Put(const OutPoint& op, const TxOut& out)
+{
+    Writer w;
+    w.u64le(out.amount);
+    w.u8(out.type);
+    w.bytes(out.pk, 32);
+    return db.Put(utxo_key(op), std::string(w.buf.begin(), w.buf.end()));
+}
+bool ChainState::Get(const OutPoint& op, TxOut& out) const
+{
+    std::string v;
+    if (!db.Get(utxo_key(op), v)) return false;
+    const std::vector<uint8_t> bytes(v.begin(), v.end());   // Reader points into this
+    Reader r(bytes.data(), bytes.data() + bytes.size());
+    out.amount = r.u64le();
+    out.type = r.u8();
+    const std::span<const uint8_t> s = r.bytes(32);
+    std::memcpy(out.pk, s.data(), 32);
+    return true;
+}
+bool ChainState::Erase(const OutPoint& op)
+{
+    return db.Erase(utxo_key(op));
+}
+bool ChainState::Exists(const OutPoint& op) const
+{
+    return db.Exists(utxo_key(op));
+}
+size_t ChainState::Size() const
+{
+    size_t n = 0;
+    auto it = db.Begin();
+    for (; it.Valid(); it.Next()) {
+        const std::string k = it.Key();
+        if (!k.empty() && k[0] == 'u') n++;
+    }
+    return n;
+}
 #endif // FLOWCOIN_HAVE_LEVELDB

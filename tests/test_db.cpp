@@ -265,6 +265,34 @@ int main()
     }
 #endif
 
+    // ChainState: utxo-on-LevelDB roundtrip (bitcoin-style chainstate).
+#ifdef FLOWCOIN_HAVE_LEVELDB
+    {
+        const std::string cpath = "/tmp/flc_chainstate_test";
+        std::filesystem::remove_all(cpath);
+        ChainState cs;
+        check(cs.Open(cpath), "ChainState open");
+        if (cs.IsOpen()) {
+            OutPoint op;
+            for (int i = 0; i < 32; i++) op.txid.b[i] = uint8_t(0xE0 + i);
+            op.vout = 1;
+            TxOut out;
+            out.amount = 5000000000;
+            out.type = OUT_TYPE_P2PK;
+            for (int i = 0; i < 32; i++) out.pk[i] = uint8_t(0x30 + i);
+            check(cs.Put(op, out), "ChainState put");
+            check(cs.Exists(op) && cs.Size() == 1, "ChainState exists/size");
+            TxOut got;
+            check(cs.Get(op, got) && got.amount == 5000000000 &&
+                      got.type == OUT_TYPE_P2PK &&
+                      std::memcmp(got.pk, out.pk, 32) == 0,
+                  "ChainState roundtrip");
+            check(cs.Erase(op) && !cs.Exists(op) && cs.Size() == 0, "ChainState erase");
+            std::filesystem::remove_all(cpath);
+        }
+    }
+#endif
+
     if (failures == 0) std::printf("test_db: ok\n");
     return failures != 0;
 }

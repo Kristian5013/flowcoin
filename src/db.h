@@ -200,4 +200,29 @@ private:
     CDB db;
 };
 
+/* ---- ChainState: the utxo set on LevelDB (bitcoin-style chainstate) ----
+ * Bitcoin's chainstate = the CoinsView (unspent outputs) in LevelDB. Ours:
+ * the utxo set lives in LevelDB instead of a snapshot blob. Key:
+ * "u"||txid(32)||varuint(vout); value: the TxOut (u64le amount ‖ u8 type ‖
+ * pk(32)). */
+class ChainState {
+public:
+    ChainState() = default;
+    ~ChainState() = default;
+    ChainState(const ChainState&) = delete;
+    ChainState& operator=(const ChainState&) = delete;
+
+    bool Open(const std::string& path) { return db.Open(path); }
+    bool IsOpen() const { return db.IsOpen(); }
+
+    bool Put(const OutPoint& op, const TxOut& out);
+    bool Get(const OutPoint& op, TxOut& out) const;
+    bool Erase(const OutPoint& op);
+    bool Exists(const OutPoint& op) const;
+    size_t Size() const;   // count of live utxo entries
+
+private:
+    CDB db;
+};
+
 #endif // FLOWCOIN_DB_H
