@@ -443,3 +443,5 @@ void StopRpc()
     close_socket(g_rpc_listen_fd);
     g_rpc_listen_fd = -1;
 }
+
+bool RpcRunning() { return g_rpc_run.load(); }

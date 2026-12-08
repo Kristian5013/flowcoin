@@ -18,6 +18,10 @@
 //                                         height / tip / utxo / wallet balance.
 //   send   <amount> [dir]                build + sign a spend from the wallet
 //                                         to a new address; print the txid.
+//   rpcd   [port] [dir]                  RPC server daemon: load the node state
+//                                         from dir + serve JSON-RPC until stop.
+//   rpc    <method> [params...]          RPC client: call a method on the running
+//                                         server (127.0.0.1:39000); print the reply.
 
 #include "base58.h"
 #include "db.h"
@@ -25,10 +29,16 @@
 #include "main.h"
 #include "wallet.h"
 #include "script.h"   // ScriptP2PK (coinbase_tx)
+#include "rpc.h"      // Json / StartRpc / StopRpc / RpcRunning
+#include "net.h"      // connect_socket / send_all / close_socket
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <sys/socket.h>
+#include <thread>
+#include <unistd.h>
 #include <vector>
 
 static std::string hexof(const Uint256& u)
@@ -52,7 +62,9 @@ static void usage()
         "flc verify <pkfile> <msgfile> <sigfile>\n"
         "flc mine   <nblocks> [bits] [dir]\n"
         "flc info   [dir]\n"
-        "flc send   <amount> [dir]\n");
+        "flc send   <amount> [dir]\n"
+        "flc rpcd   [port] [dir]\n"
+        "flc rpc    <method> [params...]\n");
 }
 
 // A coinbase tx at a height: null outpoint, empty sig, subsidy(height) to pk,
@@ -273,6 +285,59 @@ int main(int argc, char** argv)
         g_mempool.add(tx, g_utxo);
         std::printf("sent %lld to %s\n", amount, address_from_pk(rpk).c_str());
         std::printf("txid %s\n", hexof(txid(tx)).c_str());
+        return 0;
+    }
+
+    if (cmd == "rpcd") {
+        const uint16_t port = argc > 2 ? uint16_t(std::atoi(argv[2])) : 39000;
+        const std::string dir = argc > 3 ? argv[3] : "flc.db";
+        LoadNodeStateDB(dir);   // serve the persisted node state
+        if (!StartRpc(port)) {
+            std::printf("rpcd: StartRpc failed (port %u)\n", port);
+            return 1;
+        }
+        std::printf("rpcd serving on 127.0.0.1:%u (dir %s) — flc rpc stop to end\n",
+                    port, dir.c_str());
+        while (RpcRunning())
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        StopRpc();
+        return 0;
+    }
+
+    if (cmd == "rpc") {
+        if (argc < 3) { usage(); return 1; }
+        Json req = Json::of_obj();
+        req.set("jsonrpc", Json::of_str("1.0"));
+        req.set("method", Json::of_str(argv[2]));
+        Json params = Json::of_arr();
+        for (int a = 3; a < argc; a++) {
+            const std::string s = argv[a];
+            char* end = nullptr;
+            const double d = std::strtod(s.c_str(), &end);
+            if (!s.empty() && end && *end == '\0')
+                params.add(Json::of_num(d));     // a numeric param
+            else
+                params.add(Json::of_str(s));     // a string param
+        }
+        req.set("params", params);
+        req.set("id", Json::of_num(1));
+        const std::string out = json_write(req) + "\n";
+        int c;
+        if (!connect_socket(0x7F000001, 39000, c)) {
+            std::printf("rpc: can't reach 127.0.0.1:39000 (run: flc rpcd)\n");
+            return 1;
+        }
+        send_all(c, reinterpret_cast<const uint8_t*>(out.data()), out.size());
+        std::string resp;
+        for (;;) {
+            char ch;
+            const ssize_t n = ::recv(c, &ch, 1, 0);
+            if (n <= 0) break;
+            if (ch == '\n') break;
+            resp.push_back(ch);
+        }
+        close_socket(c);
+        std::printf("%s\n", resp.c_str());
         return 0;
     }
 

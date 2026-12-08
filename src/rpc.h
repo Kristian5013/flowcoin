@@ -54,4 +54,7 @@ std::string RpcHandle(const std::string& request);
 bool StartRpc(uint16_t port);
 void StopRpc();
 
+// true while the RPC server is running (the stop method / StopRpc clears it).
+bool RpcRunning();
+
 #endif // FLOWCOIN_RPC_H
