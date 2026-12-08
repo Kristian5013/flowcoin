@@ -6,9 +6,11 @@
 
 #include "net.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 static int failures = 0;
@@ -105,6 +107,48 @@ int main()
               "node_recv tx");
         close_socket(fa);
         close_socket(fb);
+    }
+
+    // P2P part 3: addrman dedup + relay over a registry + StartNode/StopNode.
+    {
+        // addrman dedup
+        AddrMan am;
+        check(am.AddAddress(CAddress{0x7f000001u, 8333}), "addrman add");
+        check(!am.AddAddress(CAddress{0x7f000001u, 8333}), "addrman dedup");
+        check(am.AddAddress(CAddress{0x7f000002u, 8333}), "addrman add2");
+        check(am.Size() == 2, "addrman size 2");
+
+        // relay: two socketpair peers in a registry, relay an inv, both receive
+        NodeRegistry reg;
+        int fa, fb;
+        check(socket_pair(fa, fb), "socket_pair");
+        reg.Add(CNode{fa, 0, 0, false});
+        reg.Add(CNode{fb, 0, 0, false});
+        check(reg.Size() == 2, "registry size 2");
+        CInv inv{INV_TX, {}};
+        for (int i = 0; i < 32; i++) inv.hash.b[i] = uint8_t(i + 3);
+        reg.RelayInventory(inv);
+        CNode ra{fa, 0, 0, false}, rb{fb, 0, 0, false};
+        Message ma, mb;
+        check(node_recv(ra, ma) && ma.command == "inv", "peer fa gets inv");
+        check(node_recv(rb, mb) && mb.command == "inv", "peer fb gets inv");
+        CInv ia, ib;
+        Reader ria(ma.payload), rib(mb.payload);
+        check(inv_parse(ia, ria) && ia.hash == inv.hash, "relayed inv hash (fa)");
+        check(inv_parse(ib, rib) && ib.hash == inv.hash, "relayed inv hash (fb)");
+        close_socket(fa);
+        close_socket(fb);
+
+        // StartNode accepts an incoming peer; StopNode clears the registry.
+        check(StartNode(38333), "StartNode");
+        int client;
+        check(connect_socket(0x7f000001u, 38333, client), "connect to node");
+        for (int i = 0; i < 100 && Nodes().Size() < 1; i++)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        check(Nodes().Size() >= 1, "peer accepted into registry");
+        StopNode();
+        check(Nodes().Size() == 0, "StopNode clears registry");
+        close_socket(client);
     }
 
     if (failures == 0) std::printf("test_net: ok\n");

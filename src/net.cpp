@@ -18,6 +18,7 @@
 #include <arpa/inet.h>
 #include <cstring>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -821,4 +822,94 @@ bool node_recv_verack(CNode& n)
     if (!node_recv(n, m) || m.command != "verack") return false;
     n.recv_verack = true;
     return true;
+}
+
+/* ---- P2P part 3: addrman + node registry + relay + threaded driver ---- */
+
+bool AddrMan::AddAddress(const CAddress& a)
+{
+    for (const CAddress& x : addrs)
+        if (x.ip == a.ip && x.port == a.port) return false;
+    addrs.push_back(a);
+    return true;
+}
+
+void NodeRegistry::Add(CNode&& n)
+{
+    std::lock_guard<std::mutex> lk(cs);
+    nodes.push_back(std::move(n));
+}
+
+bool NodeRegistry::Remove(int sock)
+{
+    std::lock_guard<std::mutex> lk(cs);
+    for (auto it = nodes.begin(); it != nodes.end(); ++it)
+        if (it->sock == sock) {
+            nodes.erase(it);
+            return true;
+        }
+    return false;
+}
+
+size_t NodeRegistry::Size() const
+{
+    std::lock_guard<std::mutex> lk(cs);
+    return nodes.size();
+}
+
+void NodeRegistry::RelayInventory(const CInv& inv)
+{
+    Message m;
+    m.command = "inv";
+    m.payload = inv_serialize(inv);
+    std::lock_guard<std::mutex> lk(cs);
+    for (CNode& n : nodes)
+        node_send(n, m); // best-effort; a dead peer just fails its send
+}
+
+void NodeRegistry::Clear()
+{
+    std::lock_guard<std::mutex> lk(cs);
+    for (CNode& n : nodes) close_socket(n.sock);
+    nodes.clear();
+}
+
+static NodeRegistry g_nodes;
+static AddrMan g_addrman;
+static int g_listen_fd = -1;
+static std::thread g_accept_thread;
+static std::atomic<bool> g_running{false};
+
+NodeRegistry& Nodes() { return g_nodes; }
+AddrMan& Addresses() { return g_addrman; }
+
+bool StartNode(uint16_t port)
+{
+    if (g_running.load()) return false;
+    if (!listen_socket(port, g_listen_fd)) return false;
+    g_running = true;
+    g_accept_thread = std::thread([]() {
+        while (g_running.load()) {
+            pollfd pfd{g_listen_fd, POLLIN, 0};
+            if (poll(&pfd, 1, 100) > 0) {
+                int sock;
+                if (accept_socket(g_listen_fd, sock)) {
+                    CNode n;
+                    n.sock = sock;
+                    n.inbound = true;
+                    g_nodes.Add(std::move(n));
+                }
+            }
+        }
+    });
+    return true;
+}
+
+void StopNode()
+{
+    g_running = false;
+    if (g_accept_thread.joinable()) g_accept_thread.join();
+    close_socket(g_listen_fd);
+    g_listen_fd = -1;
+    g_nodes.Clear();
 }

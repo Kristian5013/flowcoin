@@ -13,9 +13,12 @@
 #ifndef FLOWCOIN_NET_H
 #define FLOWCOIN_NET_H
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "serialize.h" // Reader
@@ -117,5 +120,42 @@ bool node_send_version(CNode& n, uint32_t proto, uint64_t nonce);
 bool node_recv_version(CNode& n, uint32_t& proto, uint64_t& nonce);
 bool node_send_verack(CNode& n);
 bool node_recv_verack(CNode& n);
+
+/* ---- P2P part 3: addrman + node registry + relay + threaded driver ---- */
+
+// An address (ip + port). Dedup key = (ip, port).
+struct CAddress {
+    uint32_t ip = 0;
+    uint16_t port = 0;
+};
+
+// Addrman: a dedup'd table of known addresses.
+struct AddrMan {
+    std::vector<CAddress> addrs;
+    bool AddAddress(const CAddress& a); // dedup; true if newly added
+    size_t Size() const { return addrs.size(); }
+    const std::vector<CAddress>& All() const { return addrs; }
+    void Clear() { addrs.clear(); }
+};
+
+// Node registry: connected peers + inventory relay. Mutex-guarded.
+struct NodeRegistry {
+    std::vector<CNode> nodes;
+    mutable std::mutex cs;
+    void Add(CNode&& n);              // move a peer in
+    bool Remove(int sock);            // remove by socket fd
+    size_t Size() const;
+    void Clear();                     // close + clear
+    void RelayInventory(const CInv&); // send an inv to every peer
+};
+
+// Global registry + addrman (for relay + tests).
+NodeRegistry& Nodes();
+AddrMan& Addresses();
+
+// Threaded driver: StartNode listens + spawns an accept thread (poll-based);
+// accepted peers join the registry. StopNode stops + joins + clears.
+bool StartNode(uint16_t port);
+void StopNode();
 
 #endif // FLOWCOIN_NET_H
