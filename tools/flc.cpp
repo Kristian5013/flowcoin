@@ -1,0 +1,261 @@
+// Copyright (c) 2026 Kristian Pilatovich
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+// flc.cpp — FlowCoin CLI harness. Role: tools/ (a harness — Bitcoin 0.1.0
+// has no CLI; its user surface is ui.cpp). Commands:
+//
+//   gen    [seedfile] [skfile] [pkfile]  SLH-DSA keygen (zero-seed, or from
+//                                         seedfile); writes sk/pk (default
+//                                         sk.dat / pk.dat); prints the address.
+//   addr   <pkfile>                      pk → Base58Check address.
+//   sign   <skfile> <msgfile> [sigfile]  SLH-DSA sign (deterministic).
+//   verify <pkfile> <msgfile> <sigfile>  SLH-DSA verify; prints ok / FAIL.
+//   mine   <nblocks> [bits]              genesis + n coinbase blocks (PoW
+//                                         nonce search); prints each; writes
+//                                         chain.dat.
+//   info                                 read chain.dat; print height / tip.
+
+#include "base58.h"
+#include "key.h"
+#include "main.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+static bool read_file(const std::string& path, std::vector<uint8_t>& out)
+{
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    return true;
+}
+
+static bool write_file(const std::string& path, const std::vector<uint8_t>& data)
+{
+    std::ofstream f(path, std::ios::binary);
+    if (!f) return false;
+    f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
+    return true;
+}
+
+static std::string hexof(const Uint256& u)
+{
+    static const char H[] = "0123456789abcdef";
+    std::string s;
+    s.reserve(64);
+    for (int i = 31; i >= 0; i--) {
+        s += H[u.b[i] >> 4];
+        s += H[u.b[i] & 15];
+    }
+    return s;
+}
+
+static void usage()
+{
+    std::printf(
+        "flc gen    [seedfile] [skfile] [pkfile]\n"
+        "flc addr   <pkfile>\n"
+        "flc sign   <skfile> <msgfile> [sigfile]\n"
+        "flc verify <pkfile> <msgfile> <sigfile>\n"
+        "flc mine   <nblocks> [bits]\n"
+        "flc info\n");
+}
+
+// A coinbase tx at a height: null outpoint, empty sig, subsidy(height) to pk,
+// locktime = height (so each block's coinbase is distinct → distinct txid).
+static Tx coinbase_tx(const uint8_t pk[SLHD_PK_SIZE], uint64_t height)
+{
+    Tx tx;
+    tx.version = 1;
+    tx.locktime = uint32_t(height);
+    TxIn in;
+    in.prev = OutPoint{}; // null outpoint
+    in.sig.clear();
+    std::memcpy(in.pk, pk, 32);
+    tx.vin.push_back(in);
+    TxOut out;
+    out.amount = subsidy(height);
+    out.type = OUT_TYPE_P2PK;
+    std::memcpy(out.pk, pk, 32);
+    tx.vout.push_back(out);
+    return tx;
+}
+
+int main(int argc, char** argv)
+{
+    if (argc < 2) {
+        usage();
+        return 1;
+    }
+    const std::string cmd = argv[1];
+
+    if (cmd == "gen") {
+        uint8_t seed[SLHD_SEED_SIZE] = {0};
+        if (argc > 2) {
+            std::vector<uint8_t> s;
+            if (!read_file(argv[2], s) || s.size() < SLHD_SEED_SIZE) {
+                std::printf("gen: bad seed file\n");
+                return 1;
+            }
+            std::memcpy(seed, s.data(), SLHD_SEED_SIZE);
+        }
+        const std::string skf = argc > 3 ? argv[3] : "sk.dat";
+        const std::string pkf = argc > 4 ? argv[4] : "pk.dat";
+        std::vector<uint8_t> sk(SLHD_SK_SIZE), pk(SLHD_PK_SIZE);
+        slhd_keygen(sk.data(), pk.data(), seed);
+        write_file(skf, sk);
+        write_file(pkf, pk);
+        std::printf("address: %s\n", address_from_pk(pk.data()).c_str());
+        std::printf("wrote %s %s\n", skf.c_str(), pkf.c_str());
+        return 0;
+    }
+
+    if (cmd == "addr") {
+        if (argc < 3) { usage(); return 1; }
+        std::vector<uint8_t> pk;
+        if (!read_file(argv[2], pk) || pk.size() < SLHD_PK_SIZE) {
+            std::printf("addr: bad pk file\n");
+            return 1;
+        }
+        std::printf("%s\n", address_from_pk(pk.data()).c_str());
+        return 0;
+    }
+
+    if (cmd == "sign") {
+        if (argc < 4) { usage(); return 1; }
+        std::vector<uint8_t> sk, m;
+        if (!read_file(argv[2], sk) || sk.size() < SLHD_SK_SIZE) {
+            std::printf("sign: bad sk file\n");
+            return 1;
+        }
+        read_file(argv[3], m);
+        const std::string sigf = argc > 4 ? argv[4] : "sig.dat";
+        std::vector<uint8_t> sig(SLHD_SIG_SIZE);
+        slhd_sign(sig.data(), sk.data(), m.data(), m.size(), nullptr);
+        write_file(sigf, sig);
+        std::printf("wrote %s\n", sigf.c_str());
+        return 0;
+    }
+
+    if (cmd == "verify") {
+        if (argc < 5) { usage(); return 1; }
+        std::vector<uint8_t> pk, m, sig;
+        read_file(argv[2], pk);
+        read_file(argv[3], m);
+        read_file(argv[4], sig);
+        if (pk.size() < SLHD_PK_SIZE || sig.size() < SLHD_SIG_SIZE) {
+            std::printf("verify: bad input\n");
+            return 1;
+        }
+        const bool ok = slhd_verify(pk.data(), m.data(), m.size(), sig.data());
+        std::printf("%s\n", ok ? "ok" : "FAIL");
+        return ok ? 0 : 1;
+    }
+
+    if (cmd == "mine") {
+        if (argc < 3) { usage(); return 1; }
+        const long n = std::atol(argv[2]);
+        const uint32_t bits =
+            argc > 3 ? uint32_t(std::strtoul(argv[3], nullptr, 0)) : 0x1F00FFFFu;
+        const uint64_t nonce_limit = 1ull << 24;
+
+        Chain chain;
+        UtxoSet utxo;
+        std::vector<Block> blocks;
+
+        // genesis
+        uint8_t gsk[SLHD_SK_SIZE], gpk[SLHD_PK_SIZE];
+        genesis_keygen(gsk, gpk);
+        Tx gcb = genesis_coinbase(gpk);
+        BlockHeader gh;
+        if (!genesis_header(gh, gcb, GENESIS_TIME, bits, nonce_limit)) {
+            std::printf("mine: genesis unsolved (bits %#x)\n", bits);
+            return 1;
+        }
+        Block gblk;
+        gblk.header = gh;
+        gblk.txs.push_back(gcb);
+        if (!chain.connect(gblk, Uint256(), utxo)) {
+            std::printf("mine: genesis connect failed\n");
+            return 1;
+        }
+        blocks.push_back(gblk);
+        std::printf("height %llu  tip %s\n",
+                    (unsigned long long)chain.height, hexof(chain.tip).c_str());
+
+        // n-1 more coinbase blocks
+        const Uint256 target = target_from_bits(bits);
+        for (long h = 1; h < n; h++) {
+            Tx cb = coinbase_tx(gpk, (uint64_t)h);
+            BlockHeader bh;
+            bh.version = 1;
+            bh.prev = chain.tip;
+            bh.merkle = merkle_root({txid(cb)});
+            bh.time = gh.time + 600u * uint32_t(h);
+            bh.bits = bits;
+            bool solved = false;
+            for (uint64_t nonce = 0; nonce < nonce_limit; nonce++) {
+                bh.nonce = uint32_t(nonce);
+                if (block_hash(bh) <= target) { solved = true; break; }
+            }
+            if (!solved) {
+                std::printf("mine: block %ld unsolved (bits %#x)\n", h, bits);
+                return 1;
+            }
+            Block blk;
+            blk.header = bh;
+            blk.txs.push_back(cb);
+            if (!chain.connect(blk, chain.tip, utxo)) {
+                std::printf("mine: connect failed at %ld\n", h);
+                return 1;
+            }
+            blocks.push_back(blk);
+            std::printf("height %llu  tip %s\n",
+                        (unsigned long long)chain.height, hexof(chain.tip).c_str());
+        }
+
+        // chain.dat: varuint count ‖ block_serialize per block.
+        Writer w;
+        w.varuint(blocks.size());
+        for (const Block& b : blocks) {
+            const std::vector<uint8_t> s = block_serialize(b);
+            w.bytes(s.data(), s.size());
+        }
+        write_file("chain.dat", w.buf);
+        std::printf("wrote chain.dat (%lu blocks)\n", (unsigned long)blocks.size());
+        return 0;
+    }
+
+    if (cmd == "info") {
+        std::vector<uint8_t> bytes;
+        if (!read_file("chain.dat", bytes)) {
+            std::printf("no chain.dat (run: flc mine <n>)\n");
+            return 1;
+        }
+        Reader r(bytes);
+        const uint64_t n = r.varuint();
+        Block last{};
+        for (uint64_t i = 0; i < n; i++) {
+            Block b;
+            block_deserialize(b, r);
+            last = b;
+        }
+        if (n == 0) {
+            std::printf("empty chain\n");
+            return 0;
+        }
+        std::printf("height %llu\n", (unsigned long long)n);
+        std::printf("tip    %s\n", hexof(block_hash(last.header)).c_str());
+        std::printf("utxo   %zu (chain.dat only; live utxo needs the db)\n",
+                    last.txs.empty() ? 0 : last.txs[0].vout.size());
+        return 0;
+    }
+
+    usage();
+    return 1;
+}
