@@ -10,6 +10,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -171,6 +172,29 @@ int main()
             s = db->Get(leveldb::ReadOptions(), "k", &v);
             check(s.ok() && v == "v", "leveldb get");
             delete db;
+        }
+    }
+#endif
+
+    // CDB (LevelDB-backed key-value store): open/put/get/erase/exists/iterate.
+#ifdef FLOWCOIN_HAVE_LEVELDB
+    {
+        const std::string cpath = "/tmp/flc_cdb_smoke";
+        std::filesystem::remove_all(cpath);            // fresh
+        CDB db;
+        check(db.Open(cpath), "CDB open");
+        if (db.IsOpen()) {
+            check(db.Put("a", "1") && db.Put("b", "2"), "CDB put");
+            std::string v;
+            check(db.Get("a", v) && v == "1", "CDB get");
+            check(db.Exists("b") && !db.Exists("zzz"), "CDB exists");
+            check(db.Erase("a") && !db.Exists("a"), "CDB erase");
+            auto it = db.Begin();                      // only "b" remains
+            check(it.Valid() && it.Key() == "b" && it.Value() == "2", "CDB iterate");
+            it.Next();
+            check(!it.Valid(), "CDB iterate end");
+            db.Close();
+            std::filesystem::remove_all(cpath);
         }
     }
 #endif

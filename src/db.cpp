@@ -97,3 +97,72 @@ bool LoadNodeState(const std::string& path)
     }
     return true;
 }
+
+#ifdef FLOWCOIN_HAVE_LEVELDB
+/* ---- CDB (LevelDB-backed key-value store) ---- */
+CDB::~CDB() { Close(); }
+
+bool CDB::Open(const std::string& path)
+{
+    leveldb::Options options;
+    options.create_if_missing = true;  // create the DB if the path is absent
+    leveldb::DB* db = nullptr;
+    const leveldb::Status s = leveldb::DB::Open(options, path, &db);
+    if (!s.ok()) return false;
+    pdb = db;
+    return true;
+}
+
+void CDB::Close()
+{
+    delete pdb;
+    pdb = nullptr;
+}
+
+bool CDB::Get(const std::string& key, std::string& value) const
+{
+    leveldb::ReadOptions ro;
+    return pdb->Get(ro, key, &value).ok();
+}
+
+bool CDB::Put(const std::string& key, const std::string& value)
+{
+    leveldb::WriteOptions wo;
+    return pdb->Put(wo, key, value).ok();
+}
+
+bool CDB::Erase(const std::string& key)
+{
+    leveldb::WriteOptions wo;
+    return pdb->Delete(wo, key).ok();
+}
+
+bool CDB::Exists(const std::string& key) const
+{
+    leveldb::ReadOptions ro;
+    std::string value;
+    return pdb->Get(ro, key, &value).ok();
+}
+
+CDB::Iterator CDB::Begin()
+{
+    leveldb::ReadOptions ro;
+    leveldb::Iterator* it = pdb->NewIterator(ro);
+    it->SeekToFirst();
+    return Iterator(it);
+}
+
+CDB::Iterator::Iterator(leveldb::Iterator* it) : pit(it) {}
+CDB::Iterator::Iterator(Iterator&& o) noexcept : pit(o.pit) { o.pit = nullptr; }
+CDB::Iterator& CDB::Iterator::operator=(Iterator&& o) noexcept
+{
+    if (this != &o) { delete pit; pit = o.pit; o.pit = nullptr; }
+    return *this;
+}
+CDB::Iterator::~Iterator() { delete pit; }
+bool CDB::Iterator::Valid() const { return pit && pit->Valid(); }
+void CDB::Iterator::ToFirst() { if (pit) pit->SeekToFirst(); }
+void CDB::Iterator::Next() { if (pit) pit->Next(); }
+std::string CDB::Iterator::Key() const { return pit ? pit->key().ToString() : std::string(); }
+std::string CDB::Iterator::Value() const { return pit ? pit->value().ToString() : std::string(); }
+#endif // FLOWCOIN_HAVE_LEVELDB
