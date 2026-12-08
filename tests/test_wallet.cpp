@@ -11,6 +11,7 @@
 #include "main.h"
 #include "slh-dsa-shake-128s/slhdsa.h"
 #include "script.h"
+#include "base58.h"   // address_from_pk / base58check_decode
 
 #include <cstdio>
 #include <cstring>
@@ -98,14 +99,46 @@ int main()
         check(tx.vin.size() == 2 && tx.vout.size() == 2, "Send shape");
         check(tx.vout[0].amount == 120 && tx.vout[1].amount == 30,
               "Send amounts (recipient + change)");
-        check(tx.vout[0].scriptPubKey == ScriptP2PK(k2.pk), "out0 = recipient");
-        check(tx.vout[1].scriptPubKey == ScriptP2PK(k1.pk), "out1 = change to owner");
+        check(tx.vout[0].scriptPubKey == ScriptP2PKH(Hash160(k2.pk.b, 32)),
+              "out0 = recipient P2PKH");
+        check(tx.vout[1].scriptPubKey == ScriptP2PKH(Hash160(k1.pk.b, 32)),
+              "out1 = change P2PKH");
 
         std::vector<OutPoint> spent;
         check(validate_tx(tx, utxo_as_get, &utxo, spent), "Send tx validates");
 
         Mempool mp;
         check(mp.add(tx, utxo), "Send tx accepted by mempool");
+    }
+
+    // P2PKH: owner_of recognises a P2PKH coin; spending it builds <sig> <pk>;
+    // outputs go to P2PKH; the wallet's address is Base58Check(Hash160(pk)).
+    {
+        CWallet w;
+        w.AddKey(k1);
+        UtxoSet utxo;
+        const std::vector<uint8_t> h = Hash160(k1.pk.b, 32);
+        TxOut coin;
+        coin.amount = 1000;
+        coin.scriptPubKey = ScriptP2PKH(h);
+        utxo.put(OutPoint{mkhash(0xD0), 0}, coin);
+
+        check(w.owner_of(coin.scriptPubKey) == k1.pk, "owner_of recognises P2PKH");
+        check(w.Balance(utxo) == 1000, "P2PKH coin counts in balance");
+
+        Tx tx;
+        check(w.Send(utxo, k2.pk, 400, tx), "P2PKH spend builds");
+        check(tx.vout.size() == 2, "P2PKH spend shape");
+        check(tx.vout[0].scriptPubKey == ScriptP2PKH(Hash160(k2.pk.b, 32)),
+              "P2PKH out0 = recipient");
+        std::vector<OutPoint> spent;
+        check(validate_tx(tx, utxo_as_get, &utxo, spent), "P2PKH spend validates");
+
+        const std::string a = address_p2pkh(k1.pk);
+        check(!a.empty() && a != address_from_pk(k1.pk.b), "address_p2pkh distinct");
+        std::vector<uint8_t> back;
+        check(base58check_decode(a, back) && back == h,
+              "address_p2pkh round-trips to Hash160");
     }
 
     // serialize roundtrip

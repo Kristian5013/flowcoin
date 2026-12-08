@@ -7,8 +7,9 @@
 
 #include "wallet.h"
 
+#include "base58.h"   // base58check_encode (address_p2pkh)
 #include "slh-dsa-shake-128s/slhdsa.h"
-#include "script.h"   // ScriptP2PK / PushScript / CScript (Send)
+#include "script.h"   // ScriptP2PK / ScriptP2PKH / Hash160 / PushScript / CScript
 
 #include <algorithm>
 #include <cstring>
@@ -45,9 +46,17 @@ void CWallet::Clear() { keys.clear(); }
 
 Uint256 CWallet::owner_of(const std::vector<uint8_t>& pub) const
 {
-    for (const auto& kv : keys)
+    for (const auto& kv : keys) {
         if (ScriptP2PK(kv.first) == pub) return kv.first;
+        if (ScriptP2PKH(Hash160(kv.first.b, 32)) == pub) return kv.first;
+    }
     return Uint256();   // no wallet key owns this script
+}
+
+std::string address_p2pkh(const Uint256& pk)
+{
+    const std::vector<uint8_t> h = Hash160(pk.b, 32);
+    return base58check_encode(h.data(), h.size());
 }
 
 int64_t CWallet::Balance(const UtxoSet& utxo) const
@@ -94,31 +103,35 @@ bool CWallet::Send(const UtxoSet& utxo, const Uint256& to_pk, int64_t amount, Tx
 
     uint64_t sum = 0;
     std::vector<Uint256> owners;             // per input, the owner's pk
+    std::vector<bool> is_p2pkh;              // per input, whether the coin is P2PKH
     for (const OutPoint& op : sel) {
         TxOut o;
         if (!utxo.get(op, o)) return false;
         const Uint256 owner = owner_of(o.scriptPubKey);
-        if (owner.is_zero()) return false;   // not a P2PK coin we own
+        if (owner.is_zero()) return false;   // not a coin we own
         TxIn in;
         in.prev = op;
         tx.vin.push_back(in);                // scriptSig filled after signing
         owners.push_back(owner);
+        is_p2pkh.push_back(!o.scriptPubKey.empty() && o.scriptPubKey[0] == OP_DUP);
         sum += o.amount;
     }
 
+    // outputs go to P2PKH (the wallet's standard address type)
     TxOut r;                                 // the recipient
     r.amount = uint64_t(amount);
-    r.scriptPubKey = ScriptP2PK(to_pk);
+    r.scriptPubKey = ScriptP2PKH(Hash160(to_pk.b, 32));
     tx.vout.push_back(r);
 
     if (int64_t(sum) > amount) {             // change back to the wallet
         TxOut c;
         c.amount = uint64_t(sum) - uint64_t(amount);
-        c.scriptPubKey = ScriptP2PK(owners[0]);
+        c.scriptPubKey = ScriptP2PKH(Hash160(owners[0].b, 32));
         tx.vout.push_back(c);
     }
 
-    // sign each input with its owner's sk; the scriptSig = <sig>
+    // sign each input with its owner's sk. P2PK  -> scriptSig = <sig>
+    //                              P2PKH -> scriptSig = <sig> <pk>
     for (size_t k = 0; k < tx.vin.size(); k++) {
         const Uint256 sh = sighash(tx, uint32_t(k), 0);
         auto it = keys.find(owners[k]);
@@ -127,6 +140,7 @@ bool CWallet::Send(const UtxoSet& utxo, const Uint256& to_pk, int64_t amount, Tx
         slhdsa_sign(sig.data(), it->second.sk.data(), sh.b, 32, nullptr);
         CScript scriptSig;
         PushScript(scriptSig, sig.data(), sig.size());
+        if (is_p2pkh[k]) PushScript(scriptSig, owners[k].b, 32);
         tx.vin[k].scriptSig = scriptSig;
     }
     return true;

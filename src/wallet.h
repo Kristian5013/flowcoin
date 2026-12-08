@@ -4,7 +4,9 @@
 
 // wallet.h — the node's wallet (role wallet.h, Bitcoin 0.1.0): own SLH-DSA
 // keys, balance over the utxo set, coin selection, spend-tx building + signing.
-// A utxo belongs to the wallet when its TxOut.pk is one of the wallet's keys.
+// A utxo belongs to the wallet when its scriptPubKey is one of the wallet's
+// P2PK (<pk> CHECKSIG) or P2PKH (OP_DUP OP_HASH160 <h> OP_EQUALVERIFY
+// OP_CHECKSIG) scripts. Outputs go to P2PKH (the standard address type).
 // v1: no address-book labels, no tx history, no explicit fee — change is the
 // excess of the selected inputs over the amount, sent back to the wallet.
 #ifndef FLOWCOIN_WALLET_H
@@ -12,6 +14,7 @@
 
 #include <cstdint>
 #include <map>
+#include <string>
 #include <vector>
 
 #include "main.h"   // Uint256 / OutPoint / TxIn / TxOut / Tx / UtxoSet / sighash
@@ -53,6 +56,9 @@ struct CWallet {
     std::vector<uint8_t> serialize() const;
     bool parse(const std::vector<uint8_t>& bytes);
 };
+
+// The wallet's P2PKH address for a pk: Base58Check(Hash160(pk)).
+std::string address_p2pkh(const Uint256& pk);
 
 // The node's wallet singleton (defined in wallet.cpp). NodeStore persists it.
 extern CWallet g_wallet;
