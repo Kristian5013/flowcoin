@@ -165,4 +165,49 @@ void CDB::Iterator::ToFirst() { if (pit) pit->SeekToFirst(); }
 void CDB::Iterator::Next() { if (pit) pit->Next(); }
 std::string CDB::Iterator::Key() const { return pit ? pit->key().ToString() : std::string(); }
 std::string CDB::Iterator::Value() const { return pit ? pit->value().ToString() : std::string(); }
+
+/* ---- CTxDB (tx-index + block-index over a CDB) ---- */
+namespace {
+// Key: a 1-byte type tag ("b" block-index, "t" tx-index) + the 32-byte hash.
+std::string dbkey(char tag, const Uint256& h)
+{
+    std::string k(1, tag);
+    k.append(reinterpret_cast<const char*>(h.b), 32);
+    return k;
+}
+// CDB values are std::string; the disk formats serialize to bytes.
+std::string as_val(const std::vector<uint8_t>& v) { return std::string(v.begin(), v.end()); }
+std::vector<uint8_t> as_bytes(const std::string& s) { return std::vector<uint8_t>(s.begin(), s.end()); }
+} // namespace
+bool CTxDB::WriteBlockIndex(const Uint256& hash, const CDiskBlockIndex& bi)
+{
+    return db.Put(dbkey('b', hash), as_val(bi.serialize()));
+}
+bool CTxDB::ReadBlockIndex(const Uint256& hash, CDiskBlockIndex& bi) const
+{
+    std::string v;
+    if (!db.Get(dbkey('b', hash), v)) return false;
+    bi = CDiskBlockIndex::parse(as_bytes(v));
+    return true;
+}
+bool CTxDB::EraseBlockIndex(const Uint256& hash)
+{
+    return db.Erase(dbkey('b', hash));
+}
+bool CTxDB::AddTxIndex(const Uint256& txid, const CDiskTxPos& pos)
+{
+    CTxIndex t; t.pos = pos;
+    return db.Put(dbkey('t', txid), as_val(t.serialize()));
+}
+bool CTxDB::ReadTxIndex(const Uint256& txid, CTxIndex& txindex) const
+{
+    std::string v;
+    if (!db.Get(dbkey('t', txid), v)) return false;
+    txindex = CTxIndex::parse(as_bytes(v));
+    return true;
+}
+bool CTxDB::ContainsTx(const Uint256& txid) const
+{
+    return db.Exists(dbkey('t', txid));
+}
 #endif // FLOWCOIN_HAVE_LEVELDB

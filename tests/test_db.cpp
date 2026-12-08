@@ -199,6 +199,46 @@ int main()
     }
 #endif
 
+    // CTxDB: block-index + tx-index roundtrip over LevelDB.
+#ifdef FLOWCOIN_HAVE_LEVELDB
+    {
+        const std::string cpath = "/tmp/flc_ctxdb_test";
+        std::filesystem::remove_all(cpath);
+        CTxDB txdb;
+        check(txdb.Open(cpath), "CTxDB open");
+        if (txdb.IsOpen()) {
+            Uint256 bh;
+            for (int i = 0; i < 32; i++) bh.b[i] = uint8_t(0xB0 + i);
+            CDiskBlockIndex bi;
+            bi.header.version = 1;
+            bi.header.time = 12345;
+            bi.header.bits = 0x1F00FFFF;
+            bi.height = 7;
+            for (int i = 0; i < 32; i++) bi.hashNext.b[i] = uint8_t(0xC0 + i);
+            check(txdb.WriteBlockIndex(bh, bi), "CTxDB writeBlockIndex");
+            CDiskBlockIndex got;
+            check(txdb.ReadBlockIndex(bh, got) && got.height == 7 &&
+                      got.header.version == 1 && got.header.time == 12345 &&
+                      got.hashNext.equal(bi.hashNext),
+                  "CTxDB block-index roundtrip");
+            Uint256 txid;
+            for (int i = 0; i < 32; i++) txid.b[i] = uint8_t(0xD0 + i);
+            CDiskTxPos pos;
+            pos.hashBlock = bh;
+            pos.vout = 3;
+            check(txdb.AddTxIndex(txid, pos), "CTxDB addTxIndex");
+            check(txdb.ContainsTx(txid) && !txdb.ContainsTx(Uint256()), "CTxDB containsTx");
+            CTxIndex ti;
+            check(txdb.ReadTxIndex(txid, ti) && ti.pos.hashBlock.equal(bh) &&
+                      ti.pos.vout == 3,
+                  "CTxDB tx-index roundtrip");
+            check(txdb.EraseBlockIndex(bh) && !txdb.ReadBlockIndex(bh, got),
+                  "CTxDB eraseBlockIndex");
+            std::filesystem::remove_all(cpath);
+        }
+    }
+#endif
+
     if (failures == 0) std::printf("test_db: ok\n");
     return failures != 0;
 }

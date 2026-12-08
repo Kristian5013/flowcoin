@@ -9,8 +9,11 @@
 #define FLOWCOIN_DB_H
 
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
+
+#include "main.h"   // BlockHeader (CDiskBlockIndex) + Uint256 / Writer / Reader
 
 // Whole-file I/O. write_file creates/truncates; read_file returns false if
 // the path is missing.
@@ -64,6 +67,113 @@ public:
 
 private:
     leveldb::DB* pdb = nullptr;
+};
+
+/* ---- disk formats: the tx-index / block-index values ----
+ * Satoshi's CDiskTxPos / CTxIndex / CDiskBlockIndex, adapted: FlowCoin stores
+ * blocks in LevelDB (no blkNNNNN.dat files), so a tx's location is
+ * (block hash, vout) rather than a block-file position. */
+struct CDiskTxPos {
+    Uint256 hashBlock;
+    uint32_t vout = 0;
+    void SetNull() { hashBlock = Uint256(); vout = 0; }
+    bool IsNull() const { return hashBlock.is_zero(); }
+    std::vector<uint8_t> serialize() const
+    {
+        Writer w; w.bytes(hashBlock.b, 32); w.varuint(vout);
+        return std::move(w.buf);
+    }
+    static CDiskTxPos parse(const std::vector<uint8_t>& bytes)
+    {
+        CDiskTxPos p; Reader r(bytes);
+        const auto h = r.bytes(32);
+        std::memcpy(p.hashBlock.b, h.data(), 32);
+        p.vout = uint32_t(r.varuint());
+        return p;
+    }
+};
+
+struct CTxIndex {
+    CDiskTxPos pos;
+    std::vector<CDiskTxPos> vSpent;
+    void SetNull() { pos.SetNull(); vSpent.clear(); }
+    bool IsNull() const { return pos.IsNull(); }
+    std::vector<uint8_t> serialize() const
+    {
+        Writer w;
+        const auto p = pos.serialize();
+        w.varuint(p.size()); w.bytes(p.data(), p.size());
+        w.varuint(vSpent.size());
+        for (const CDiskTxPos& s : vSpent) {
+            const auto q = s.serialize();
+            w.varuint(q.size()); w.bytes(q.data(), q.size());
+        }
+        return std::move(w.buf);
+    }
+    static CTxIndex parse(const std::vector<uint8_t>& bytes)
+    {
+        CTxIndex t; Reader r(bytes);
+        const uint64_t pn = r.varuint();
+        const auto pb = r.bytes(pn);
+        t.pos = CDiskTxPos::parse(std::vector<uint8_t>(pb.begin(), pb.end()));
+        const uint64_t sn = r.varuint();
+        t.vSpent.resize(sn);
+        for (uint64_t i = 0; i < sn; i++) {
+            const uint64_t qn = r.varuint();
+            const auto qb = r.bytes(qn);
+            t.vSpent[i] = CDiskTxPos::parse(std::vector<uint8_t>(qb.begin(), qb.end()));
+        }
+        return t;
+    }
+};
+
+struct CDiskBlockIndex {
+    BlockHeader header{};
+    Uint256 hashNext;
+    int height = -1;
+    std::vector<uint8_t> serialize() const
+    {
+        const auto h = header_serialize(header);          // 80 B
+        Writer w; w.bytes(h.data(), h.size());
+        w.bytes(hashNext.b, 32); w.varuint(uint64_t(height));
+        return std::move(w.buf);
+    }
+    static CDiskBlockIndex parse(const std::vector<uint8_t>& bytes)
+    {
+        CDiskBlockIndex bi; Reader r(bytes);
+        header_deserialize(bi.header, r);
+        const auto hn = r.bytes(32);
+        std::memcpy(bi.hashNext.b, hn.data(), 32);
+        bi.height = int(r.varuint());
+        return bi;
+    }
+};
+
+/* ---- CTxDB: the tx-index + block-index over a CDB ----
+ * Satoshi's CTxDB (BerkeleyDB). Keys: "b"||hash → CDiskBlockIndex,
+ * "t"||txid → CTxIndex. The chainstate/utxo live here too (bitcoin-style). */
+class CTxDB {
+public:
+    CTxDB() = default;
+    ~CTxDB() = default;
+    CTxDB(const CTxDB&) = delete;
+    CTxDB& operator=(const CTxDB&) = delete;
+
+    bool Open(const std::string& path) { return db.Open(path); }
+    bool IsOpen() const { return db.IsOpen(); }
+
+    // Block-index: block hash → CDiskBlockIndex.
+    bool WriteBlockIndex(const Uint256& hash, const CDiskBlockIndex& bi);
+    bool ReadBlockIndex(const Uint256& hash, CDiskBlockIndex& bi) const;
+    bool EraseBlockIndex(const Uint256& hash);
+
+    // Tx-index: txid → CTxIndex.
+    bool AddTxIndex(const Uint256& txid, const CDiskTxPos& pos);
+    bool ReadTxIndex(const Uint256& txid, CTxIndex& txindex) const;
+    bool ContainsTx(const Uint256& txid) const;
+
+private:
+    CDB db;
 };
 
 #endif // FLOWCOIN_DB_H
