@@ -82,4 +82,40 @@ bool inv_parse(CInv& inv, Reader& r);
 std::vector<uint8_t> message_serialize(const Message& m);
 bool message_parse(Message& m, Reader& r);
 
+/* ---- P2P part 2: sockets + CNode + handshake ---- */
+
+// A peer connection: a socket fd + address + handshake state. Framed message
+// I/O goes through node_send / node_recv (part 1 framing over the socket).
+struct CNode {
+    int sock = -1;          // socket fd (-1 = none)
+    uint32_t ip = 0;        // peer address (informational)
+    uint16_t port = 0;
+    bool inbound = false;   // accepted (true) vs dialed (false)
+    // version/verack handshake state:
+    bool sent_version = false;
+    bool recv_version = false;
+    bool sent_verack = false;
+    bool recv_verack = false;
+};
+
+// POSIX sockets. send_all / recv_all loop over partial I/O.
+bool connect_socket(uint32_t ip, uint16_t port, int& sock_out);
+bool listen_socket(uint16_t port, int& listen_fd);
+bool accept_socket(int listen_fd, int& sock_out);
+bool socket_pair(int& a, int& b); // connected pair (tests / localhost)
+bool send_all(int fd, const uint8_t* data, size_t len);
+bool recv_all(int fd, uint8_t* buf, size_t len);
+void close_socket(int fd);
+
+// Framed message I/O over a CNode's socket.
+bool node_send(CNode& n, const Message& m);
+bool node_recv(CNode& n, Message& m);
+
+// version/verack handshake primitives (the threaded driver is part 3).
+// version payload = u32 protocol version + u64 nonce.
+bool node_send_version(CNode& n, uint32_t proto, uint64_t nonce);
+bool node_recv_version(CNode& n, uint32_t& proto, uint64_t& nonce);
+bool node_send_verack(CNode& n);
+bool node_recv_verack(CNode& n);
+
 #endif // FLOWCOIN_NET_H

@@ -15,7 +15,11 @@
 
 #include "net.h"
 
+#include <arpa/inet.h>
 #include <cstring>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include "keccak.h"
 
@@ -671,5 +675,150 @@ bool message_parse(Message& m, Reader& r)
         const std::span<const uint8_t> p = r.bytes(h.length);
         std::memcpy(m.payload.data(), p.data(), h.length);
     }
+    return true;
+}
+
+/* ---- P2P part 2: sockets + CNode + handshake ---- */
+
+bool connect_socket(uint32_t ip, uint16_t port, int& sock_out)
+{
+    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(ip);
+    if (connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+        close(fd);
+        return false;
+    }
+    sock_out = fd;
+    return true;
+}
+
+bool listen_socket(uint16_t port, int& listen_fd)
+{
+    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    const int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+        close(fd);
+        return false;
+    }
+    if (listen(fd, 4) < 0) {
+        close(fd);
+        return false;
+    }
+    listen_fd = fd;
+    return true;
+}
+
+bool accept_socket(int listen_fd, int& sock_out)
+{
+    const int fd = accept(listen_fd, nullptr, nullptr);
+    if (fd < 0) return false;
+    sock_out = fd;
+    return true;
+}
+
+bool socket_pair(int& a, int& b)
+{
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) < 0) return false;
+    a = fds[0];
+    b = fds[1];
+    return true;
+}
+
+bool send_all(int fd, const uint8_t* data, size_t len)
+{
+    size_t off = 0;
+    while (off < len) {
+        const ssize_t w = send(fd, data + off, len - off, 0);
+        if (w <= 0) return false;
+        off += size_t(w);
+    }
+    return true;
+}
+
+bool recv_all(int fd, uint8_t* buf, size_t len)
+{
+    size_t off = 0;
+    while (off < len) {
+        const ssize_t rd = recv(fd, buf + off, len - off, 0);
+        if (rd <= 0) return false;
+        off += size_t(rd);
+    }
+    return true;
+}
+
+void close_socket(int fd)
+{
+    if (fd >= 0) close(fd);
+}
+
+bool node_send(CNode& n, const Message& m)
+{
+    const std::vector<uint8_t> bytes = message_serialize(m);
+    return send_all(n.sock, bytes.data(), bytes.size());
+}
+
+bool node_recv(CNode& n, Message& m)
+{
+    uint8_t hdr[20];
+    if (!recv_all(n.sock, hdr, sizeof(hdr))) return false;
+    MessageHeader h;
+    Reader hr(hdr, hdr + sizeof(hdr));
+    if (!header_parse(h, hr)) return false;
+    if (std::memcmp(h.magic, MESSAGE_START, 4) != 0) return false;
+    size_t cn = 0;
+    while (cn < MESSAGE_COMMAND_SIZE && h.command[cn]) cn++;
+    m.command.assign(h.command, cn);
+    m.payload.resize(h.length);
+    if (h.length && !recv_all(n.sock, m.payload.data(), h.length)) return false;
+    return true;
+}
+
+bool node_send_version(CNode& n, uint32_t proto, uint64_t nonce)
+{
+    Message m;
+    m.command = "version";
+    Writer w;
+    w.u32le(proto);
+    w.u64le(nonce);
+    m.payload = w.buf;
+    n.sent_version = node_send(n, m);
+    return n.sent_version;
+}
+
+bool node_recv_version(CNode& n, uint32_t& proto, uint64_t& nonce)
+{
+    Message m;
+    if (!node_recv(n, m) || m.command != "version") return false;
+    Reader r(m.payload);
+    proto = r.u32le();
+    nonce = r.u64le();
+    n.recv_version = true;
+    return true;
+}
+
+bool node_send_verack(CNode& n)
+{
+    Message m;
+    m.command = "verack";
+    n.sent_verack = node_send(n, m);
+    return n.sent_verack;
+}
+
+bool node_recv_verack(CNode& n)
+{
+    Message m;
+    if (!node_recv(n, m) || m.command != "verack") return false;
+    n.recv_verack = true;
     return true;
 }

@@ -76,6 +76,37 @@ int main()
     check(message_parse(m5, r5) && m5.command == "tx" && m5.payload.size() == 3,
           "short command padding");
 
+    // P2P part 2: CNode + sockets + version/verack handshake over socketpair.
+    {
+        int fa, fb;
+        check(socket_pair(fa, fb), "socket_pair");
+        CNode a{fa, 0x7f000001u, 8333, false};
+        CNode b{fb, 0x7f000001u, 8333, true};
+        // Interleaved handshake (single-threaded): both send version, both
+        // recv, both send verack, both recv.
+        check(node_send_version(a, 1, 0xA11CEULL), "a send version");
+        check(node_send_version(b, 1, 0xB0BULL), "b send version");
+        uint32_t pa = 0, pb = 0;
+        uint64_t na = 0, nb = 0;
+        check(node_recv_version(a, pa, na) && na == 0xB0BULL, "a recv version");
+        check(node_recv_version(b, pb, nb) && nb == 0xA11CEULL, "b recv version");
+        check(node_send_verack(a) && node_send_verack(b), "verack sent");
+        check(node_recv_verack(a) && node_recv_verack(b), "verack recv");
+        check(a.recv_version && b.recv_version && a.recv_verack && b.recv_verack,
+              "handshake complete");
+        // A framed message exchange over the connected sockets.
+        Message tx;
+        tx.command = "tx";
+        tx.payload = {9, 8, 7};
+        check(node_send(a, tx), "node_send tx");
+        Message got;
+        check(node_recv(b, got) && got.command == "tx" &&
+                  got.payload == tx.payload,
+              "node_recv tx");
+        close_socket(fa);
+        close_socket(fb);
+    }
+
     if (failures == 0) std::printf("test_net: ok\n");
     return failures != 0;
 }
