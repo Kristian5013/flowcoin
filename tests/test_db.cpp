@@ -321,6 +321,7 @@ int main()
         g_wallet.SetLabel(waddr, "test-label");
         Tx gcb = genesis_coinbase(gpk);
         const Uint256 gcb_id = txid(gcb);
+        g_wallet.history.push_back(TxHistory{gcb_id, 42, 12345});
         g_utxo.put(OutPoint{gcb_id, 0}, gcb.vout[0]);
         g_chain.height = 3;
         for (int i = 0; i < 32; i++) g_chain.tip.b[i] = uint8_t(0xA0 + i);
@@ -367,6 +368,9 @@ int main()
               "wallet restored via CWalletDB");
         check(g_wallet.GetLabel(waddr) == "test-label",
               "wallet label restored via CWalletDB");
+        check(g_wallet.history.size() == 1 && g_wallet.history[0].txid.equal(gcb_id) &&
+                  g_wallet.history[0].amount == 42,
+              "wallet history restored via CWalletDB");
         std::filesystem::remove_all(dir);
     }
 #endif

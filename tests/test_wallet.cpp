@@ -177,6 +177,20 @@ int main()
         check(w.GetLabel(addr).empty(), "Clear drops labels");
     }
 
+    // tx-history: Send records the spend
+    {
+        CWallet w;
+        w.AddKey(k1);
+        UtxoSet utxo;
+        utxo.put(OutPoint{mkhash(0xF0), 0}, mkout(1000, k1.pk));
+        Tx tx;
+        check(w.Send(utxo, k2.pk, 400, tx), "history: Send builds");
+        check(w.history.size() == 1, "history records the spend");
+        check(w.history.size() == 1 && w.history[0].txid.equal(txid(tx)) &&
+                  w.history[0].amount == 400,
+              "history entry = txid + amount");
+    }
+
     // serialize roundtrip
     {
         CWallet w;

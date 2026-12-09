@@ -331,6 +331,35 @@ bool CWalletDB::LoadLabels(std::map<std::string, std::string>& out) const
     }
     return true;
 }
+bool CWalletDB::WriteHistory(const std::vector<TxHistory>& h)
+{
+    Writer w;
+    w.varuint(h.size());
+    for (const TxHistory& e : h) {
+        w.bytes(e.txid.b, 32);
+        w.u64le(uint64_t(e.amount));
+        w.u32le(e.time);
+    }
+    return db.Put("hist", std::string(w.buf.begin(), w.buf.end()));
+}
+bool CWalletDB::LoadHistory(std::vector<TxHistory>& out) const
+{
+    std::string v;
+    if (!db.Get("hist", v)) return true;          // no history yet
+    const std::vector<uint8_t> bytes(v.begin(), v.end());
+    Reader r(bytes.data(), bytes.data() + bytes.size());
+    out.clear();
+    const uint64_t n = r.varuint();
+    for (uint64_t i = 0; i < n; i++) {
+        TxHistory e;
+        const auto t = r.bytes(32);
+        std::memcpy(e.txid.b, t.data(), 32);
+        e.amount = int64_t(r.u64le());
+        e.time = r.u32le();
+        out.push_back(e);
+    }
+    return true;
+}
 bool CWalletDB::Clear()
 {
     std::vector<std::string> keys;
@@ -449,6 +478,7 @@ bool NodeStore::Save()
         if (!walletdb.WriteKey(kv.first, kv.second.sk)) return false;
     for (const auto& kv : g_wallet.labels)
         if (!walletdb.WriteLabel(kv.first, kv.second)) return false;
+    if (!walletdb.WriteHistory(g_wallet.history)) return false;
     // chain / mempool / blocks / known -> the node-state blob.
     return SaveNodeState(blob_path);
 }
@@ -469,6 +499,7 @@ bool NodeStore::Load()
     g_wallet.LoadKeys(wks);
     g_wallet.labels.clear();
     walletdb.LoadLabels(g_wallet.labels);
+    walletdb.LoadHistory(g_wallet.history);
     // chain / mempool / blocks / known <- the node-state blob.
     return LoadNodeState(blob_path);
 }

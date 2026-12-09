@@ -27,9 +27,20 @@ struct WalletKey {
     std::vector<uint8_t> sk;
 };
 
+// One wallet transaction in the history: the txid, the amount sent, and the
+// wall-clock time it was built.
+struct TxHistory {
+    Uint256 txid;
+    int64_t amount = 0;
+    uint32_t time = 0;
+};
+
 // The wallet: a key set + the operations over it.
 struct CWallet {
     std::map<Uint256, WalletKey> keys;   // pk → key
+
+    // transaction history (the wallet's spends, newest last)
+    std::vector<TxHistory> history;
 
     // key management
     bool AddKey(const WalletKey& k);            // false on dup pk / wrong sk size

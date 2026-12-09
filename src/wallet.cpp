@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <ctime>
 
 // The node's wallet singleton.
 CWallet g_wallet;
@@ -40,7 +41,7 @@ void CWallet::LoadKeys(const std::map<Uint256, std::vector<uint8_t>>& ks)
 
 bool CWallet::HasAddress(const Uint256& pk) const { return keys.count(pk) != 0; }
 
-void CWallet::Clear() { keys.clear(); labels.clear(); }
+void CWallet::Clear() { keys.clear(); labels.clear(); history.clear(); }
 
 /* ---- ownership + balance + coin selection ---- */
 
@@ -167,6 +168,9 @@ bool CWallet::Send(const UtxoSet& utxo, const Uint256& to_pk, int64_t amount, Tx
         }
         tx.vin[k].scriptSig = scriptSig;
     }
+
+    // record this spend in the wallet's history
+    history.push_back(TxHistory{txid(tx), amount, uint32_t(std::time(nullptr))});
     return true;
 }
 

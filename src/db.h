@@ -15,7 +15,8 @@
 #include <string>
 #include <vector>
 
-#include "main.h"   // BlockHeader (CDiskBlockIndex) + Uint256 / Writer / Reader
+#include "main.h"    // BlockHeader (CDiskBlockIndex) + Uint256 / Writer / Reader
+#include "wallet.h"  // TxHistory (CWalletDB history records)
 
 // Whole-file I/O. write_file creates/truncates; read_file returns false if
 // the path is missing.
@@ -233,6 +234,8 @@ public:
     bool LoadKeys(std::map<Uint256, std::vector<uint8_t>>& out) const; // pk -> sk
     bool WriteLabel(const std::string& addr, const std::string& label);
     bool LoadLabels(std::map<std::string, std::string>& out) const;     // address -> label
+    bool WriteHistory(const std::vector<TxHistory>& h);
+    bool LoadHistory(std::vector<TxHistory>& out) const;
     bool Clear();
 
 private:

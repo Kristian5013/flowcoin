@@ -416,6 +416,15 @@ std::string RpcHandle(const std::string& request)
             e.set("label", Json::of_str(g_wallet.GetLabel(addr)));
             result.add(std::move(e));
         }
+    } else if (method == "listtransactions") {
+        result = Json::of_arr();
+        for (const TxHistory& e : g_wallet.history) {
+            Json t = Json::of_obj();
+            t.set("txid", Json::of_str(hex_of(e.txid)));
+            t.set("amount", Json::of_num(double(e.amount)));
+            t.set("time", Json::of_num(double(e.time)));
+            result.add(std::move(t));
+        }
     } else {
         ok = false; err = "method not found";
     }

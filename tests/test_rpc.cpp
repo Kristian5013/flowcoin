@@ -155,6 +155,18 @@ int main()
                   la.arr[0].find("label"),
               "listaddresses entry has address+label");
     }
+    // listtransactions — the wallet's history (do a send first)
+    {
+        Uint256 to_pk;
+        for (int i = 0; i < 32; i++) to_pk.b[i] = uint8_t(0x5A + i);
+        Tx tx;
+        check(g_wallet.Send(g_utxo, to_pk, 100, tx), "listtransactions: send builds");
+        Json la = rpc_result(RpcHandle(R"({"method":"listtransactions","id":12})"));
+        check(la.type == Json::Arr && la.arr.size() == 1, "listtransactions 1 entry");
+        check(la.arr.size() == 1 && la.arr[0].find("txid") &&
+                  la.arr[0].find("amount") && la.arr[0].find("time"),
+              "listtransactions entry has txid/amount/time");
+    }
 
     // socket round-trip: StartRpc + a client request / response
     {
