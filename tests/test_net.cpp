@@ -610,6 +610,97 @@ int main()
         close_socket(fb);
     }
 
+    /* ---- node serve headers: a peer's getheaders pulls our chain ---- */
+    {
+        g_chain = Chain{};
+        g_utxo.map.clear();
+        g_blocks.clear();
+        g_known.clear();
+        g_mempool.clear();
+        uint8_t gsk[SLHDSA_SK_SIZE], gpk[SLHDSA_PK_SIZE];
+        genesis_keygen(gsk, gpk);
+        Uint256 gpk_u;
+        std::memcpy(gpk_u.b, gpk, 32);
+        auto mk = [](const Uint256& prev, uint32_t time, uint64_t height,
+                     const Uint256& pk) {
+            Block blk;
+            blk.header.version = 1;
+            blk.header.prev = prev;
+            blk.header.time = time;
+            blk.header.bits = 0x1F00FFFFu;
+            Tx cb;
+            cb.version = 1;
+            cb.locktime = uint32_t(height);
+            TxIn in;
+            in.prev = OutPoint{};
+            in.scriptSig.clear();
+            cb.vin.push_back(in);
+            TxOut o;
+            o.amount = subsidy(height);
+            o.scriptPubKey = ScriptP2PK(pk);
+            cb.vout.push_back(o);
+            blk.txs.push_back(cb);
+            blk.header.merkle = merkle_root({txid(cb)});
+            const Uint256 target = target_from_bits(blk.header.bits);
+            for (uint64_t nn = 0; nn < (1ull << 20); nn++) {
+                blk.header.nonce = uint32_t(nn);
+                if (block_hash(blk.header) <= target) break;
+            }
+            return blk;
+        };
+        Tx gcb = genesis_coinbase(gpk);
+        BlockHeader gh;
+        check(genesis_header(gh, gcb, GENESIS_TIME, 0x1F00FFFFu, 1u << 20),
+              "sh: genesis header solved");
+        Block gblk;
+        gblk.header = gh;
+        gblk.txs.push_back(gcb);
+        check(g_chain.connect(gblk, Uint256(), g_utxo), "sh: connect genesis");
+        g_blocks[block_hash(gh)] = gblk;
+        const Block b1 = mk(block_hash(gh), GENESIS_TIME + 600, 1, gpk_u);
+        const Block b2 = mk(block_hash(b1.header), GENESIS_TIME + 1200, 2, gpk_u);
+        check(g_chain.connect(b1, block_hash(gh), g_utxo), "sh: connect b1");
+        g_blocks[block_hash(b1.header)] = b1;
+        check(g_chain.connect(b2, block_hash(b1.header), g_utxo), "sh: connect b2");
+        g_blocks[block_hash(b2.header)] = b2;
+        check(g_chain.height == 3, "sh: chain height 3");
+
+        int fa, fb;
+        socket_pair(fa, fb);
+        CNode node{fa, 0, 0, false};
+        CNode peer{fb, 0, 0, false};
+
+        // peer requests 2 headers
+        Message rq;
+        rq.command = "getheaders";
+        Writer w;
+        w.varuint(2);
+        rq.payload = w.buf;
+        check(node_send(peer, rq), "sh: peer sends getheaders");
+
+        // node processes -> answers with headers
+        Message gm;
+        check(node_recv(node, gm), "sh: node recv");
+        check(gm.command == "getheaders", "sh: node got getheaders");
+        check(ProcessMessage(node, gm), "sh: process getheaders");
+
+        // peer receives the headers
+        Message got;
+        check(node_recv(peer, got), "sh: peer recv");
+        check(got.command == "headers", "sh: node answered headers");
+        std::vector<BlockHeader> hs;
+        Reader rr(got.payload);
+        check(header_list_parse(hs, rr), "sh: parse headers");
+        check(hs.size() == 2, "sh: 2 headers");
+        // genesis->tip, the last 2 = b1, b2 (the most recent)
+        check(hs.size() == 2 &&
+                  block_hash(hs[0]).equal(block_hash(b1.header)) &&
+                  block_hash(hs[1]).equal(block_hash(b2.header)),
+              "sh: served the most recent (b1, b2)");
+        close_socket(fa);
+        close_socket(fb);
+    }
+
     if (failures == 0) std::printf("test_net: ok\n");
     return failures != 0;
 }

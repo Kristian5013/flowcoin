@@ -12,6 +12,7 @@
 #include "db.h"    // node persistence hook (NodeDataDir / *NodeStateDB)
 #include "script.h" // ScriptP2PK (mining coinbase outputs)
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <chrono>
 #include <cstring>
@@ -475,6 +476,28 @@ bool ProcessMessage(CNode& n, const Message& m)
         gd.command = "getdata";
         gd.payload = inv_list_serialize(want);
         return node_send(n, gd);
+    }
+    if (m.command == "getheaders") {
+        // the peer wants OUR headers: parse the requested count (0 = all),
+        // walk our chain (g_chain.tip back through g_blocks), and answer with
+        // a header list — this makes the node a sync source, not just a client.
+        Reader r(m.payload);
+        const uint64_t want = r.empty() ? 0 : r.varuint();
+        std::vector<BlockHeader> hs;          // collected tip -> genesis
+        Uint256 cur = g_chain.tip;
+        while (!cur.is_zero()) {
+            auto it = g_blocks.find(cur);
+            if (it == g_blocks.end()) break;
+            hs.push_back(it->second.header);
+            cur = it->second.header.prev;
+        }
+        std::reverse(hs.begin(), hs.end());   // -> genesis -> tip (wire order)
+        if (want > 0 && hs.size() > want)
+            hs.erase(hs.begin(), hs.end() - want);   // keep the most recent
+        Message hdrs;
+        hdrs.command = "headers";
+        hdrs.payload = header_list_serialize(hs);
+        return node_send(n, hdrs);
     }
     if (m.command == "inv") {
         // peer announces inventory: request what we don't already hold
