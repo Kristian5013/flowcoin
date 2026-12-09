@@ -147,6 +147,31 @@ int main()
         check(!EvalScript(bad, pub, tx, 0, stack), "P2SH redeem hash mismatch -> false");
     }
 
+    // P2SH-P2MS multisig: a 2-of-2 redeem script + two sigs validate; a 1-of-2
+    // validates with one sig.
+    {
+        const Uint256 pk2_u = u256(pk2);
+        std::vector<uint8_t> sig2(SLHDSA_SIG_SIZE);
+        slhdsa_sign(sig2.data(), sk2, sh.b, 32, nullptr);
+
+        const CScript redeem2 = ScriptP2MS(2, {pk1_u, pk2_u});   // 2-of-2
+        CScript ss2;
+        PushScript(ss2, sig1.data(), sig1.size());
+        PushScript(ss2, sig2.data(), sig2.size());
+        PushScript(ss2, redeem2.data(), redeem2.size());
+        const std::vector<uint8_t> rh2 = Hash160(redeem2.data(), redeem2.size());
+        std::vector<std::vector<uint8_t>> st2;
+        check(EvalScript(ss2, ScriptP2SH(rh2), tx, 0, st2), "P2SH-P2MS 2-of-2 validates");
+
+        const CScript redeem1 = ScriptP2MS(1, {pk1_u, pk2_u});   // 1-of-2
+        CScript ss1;
+        PushScript(ss1, sig1.data(), sig1.size());
+        PushScript(ss1, redeem1.data(), redeem1.size());
+        const std::vector<uint8_t> rh1 = Hash160(redeem1.data(), redeem1.size());
+        std::vector<std::vector<uint8_t>> st1;
+        check(EvalScript(ss1, ScriptP2SH(rh1), tx, 0, st1), "P2SH-P2MS 1-of-2 validates");
+    }
+
     if (failures == 0) std::printf("test_script: ok\n");
     return failures != 0;
 }

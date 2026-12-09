@@ -67,6 +67,18 @@ CScript ScriptP2SH(const std::vector<uint8_t>& script_hash)
     return s;
 }
 
+CScript ScriptP2MS(int m, const std::vector<Uint256>& pubs)
+{
+    CScript s;
+    const uint8_t mb = uint8_t(m);
+    PushScript(s, &mb, 1);                                  // <M>
+    for (const Uint256& pk : pubs) PushScript(s, pk.b, 32); // <pub1>..<pubN>
+    const uint8_t nb = uint8_t(pubs.size());
+    PushScript(s, &nb, 1);                                  // <N>
+    s.push_back(OP_CHECKMULTISIG);
+    return s;
+}
+
 namespace {
 
 // Read the data push at s[i] into out; advance i past it. False when truncated
@@ -142,6 +154,44 @@ bool RunPhase(const CScript& s, std::vector<std::vector<uint8_t>>& stack,
             const bool v = pk.size() == 32 && sig.size() == size_t(SLHDSA_SIG_SIZE) &&
                            slhdsa_verify(pk.data(), sh.b, 32, sig.data());
             stack.push_back(v ? std::vector<uint8_t>{1} : std::vector<uint8_t>{});
+            break;
+        }
+        case OP_CHECKMULTISIG: {
+            // <M> <pub1>..<pubN> <N> OP_CHECKMULTISIG, with the M sigs already
+            // pushed by the scriptSig. Pop N, the N pubkeys, M, the M sigs;
+            // each sig must verify against a distinct pubkey at or after the
+            // previous match (bitcoin's in-order matching). No dummy pop —
+            // FlowCoin does not carry bitcoin's off-by-one quirk.
+            const Uint256 sh = sighash(tx, idx, 0);
+            if (stack.empty() || stack.back().size() != 1) return false;
+            const int N = stack.back()[0];
+            stack.pop_back();
+            if (N < 0 || int(stack.size()) < N) return false;
+            std::vector<std::vector<uint8_t>> pubs;
+            pubs.resize(size_t(N));
+            for (int i = N - 1; i >= 0; i--) { pubs[size_t(i)] = stack.back(); stack.pop_back(); }
+            if (stack.empty() || stack.back().size() != 1) return false;
+            const int M = stack.back()[0];
+            stack.pop_back();
+            if (M < 0 || M > N || int(stack.size()) < M) return false;
+            std::vector<std::vector<uint8_t>> sigs;
+            sigs.resize(size_t(M));
+            for (int i = M - 1; i >= 0; i--) { sigs[size_t(i)] = stack.back(); stack.pop_back(); }
+            int pk_idx = 0;
+            bool all = true;
+            for (int s = 0; s < M; s++) {
+                bool matched = false;
+                while (pk_idx < N) {
+                    const std::vector<uint8_t>& pk = pubs[size_t(pk_idx++)];
+                    if (pk.size() == 32 && sigs[size_t(s)].size() == size_t(SLHDSA_SIG_SIZE) &&
+                        slhdsa_verify(pk.data(), sh.b, 32, sigs[size_t(s)].data())) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) { all = false; break; }
+            }
+            stack.push_back(all ? std::vector<uint8_t>{1} : std::vector<uint8_t>{});
             break;
         }
         default:

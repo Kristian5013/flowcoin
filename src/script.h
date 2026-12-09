@@ -26,6 +26,7 @@ enum ScriptOp : uint8_t {
     OP_EQUALVERIFY = 0x88,
     OP_HASH160     = 0xa9,
     OP_CHECKSIG    = 0xac,
+    OP_CHECKMULTISIG = 0xae,
     OP_PUSHDATA1   = 0x4c,   // a 1-byte length prefix, then the data
     OP_PUSHDATA2   = 0x4d,   // a 2-byte (LE) length prefix, then the data
     OP_PUSHDATA4   = 0x4e,   // a 4-byte (LE) length prefix, then the data
@@ -52,5 +53,6 @@ std::vector<uint8_t> Hash160(const uint8_t* data, size_t len);
 CScript ScriptP2PK(const Uint256& pk);                       // <pk> OP_CHECKSIG
 CScript ScriptP2PKH(const std::vector<uint8_t>& pk_hash);    // OP_DUP OP_HASH160 <h> OP_EQUALVERIFY OP_CHECKSIG
 CScript ScriptP2SH(const std::vector<uint8_t>& script_hash); // OP_HASH160 <h> OP_EQUAL
+CScript ScriptP2MS(int m, const std::vector<Uint256>& pubs);  // <M> <pub1>..<pubN> <N> OP_CHECKMULTISIG
 
 #endif // FLOWCOIN_SCRIPT_H
