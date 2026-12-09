@@ -240,6 +240,34 @@ int main()
         StopRpc();
     }
 
+    // HTTP: GET / -> the HTML dashboard; POST / -> JSON-RPC over HTTP
+    {
+        check(StartRpc(39002), "http StartRpc");
+        int c;
+        check(connect_socket(0x7F000001, 39002, c), "http connect");
+        // GET / -> the dashboard
+        const std::string get = "GET / HTTP/1.1\r\n\r\n";
+        send_all(c, reinterpret_cast<const uint8_t*>(get.data()), get.size());
+        std::string resp;
+        char ch;
+        while (::recv(c, &ch, 1, 0) > 0) resp.push_back(ch);
+        check(resp.rfind("HTTP/1.1 200", 0) == 0, "http GET 200");
+        check(resp.find("<h1>FlowCoin node</h1>") != std::string::npos,
+              "http GET serves the dashboard");
+        close_socket(c);
+        // POST / with a JSON-RPC body -> the RPC response
+        check(connect_socket(0x7F000001, 39002, c), "http connect 2");
+        const std::string body = R"({"method":"getblockchaininfo","id":1})";
+        const std::string post = "POST / HTTP/1.1\r\nContent-Length: " +
+                                 std::to_string(body.size()) + "\r\n\r\n" + body;
+        send_all(c, reinterpret_cast<const uint8_t*>(post.data()), post.size());
+        std::string resp2;
+        while (::recv(c, &ch, 1, 0) > 0) resp2.push_back(ch);
+        check(resp2.find("\"height\"") != std::string::npos, "http POST JSON-RPC");
+        close_socket(c);
+        StopRpc();
+    }
+
     if (failures == 0) std::printf("test_rpc: ok\n");
     return failures != 0;
 }

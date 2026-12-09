@@ -496,6 +496,66 @@ std::string RpcHandle(const std::string& request)
 
 /* ---- the server ---- */
 
+// A server-rendered HTML dashboard of the node state (meta-refresh keeps it
+// live). Zero deps — plain HTML, no JS framework.
+std::string DashboardHtml()
+{
+    std::string h;
+    h += "<!doctype html><html><head><meta charset='utf-8'>";
+    h += "<meta http-equiv='refresh' content='5'><title>FlowCoin node</title>";
+    h += "<style>body{font-family:monospace;background:#111;color:#eee;margin:2em}"
+         "h1{color:#7cf}.row{margin:.3em 0}</style></head><body>";
+    h += "<h1>FlowCoin node</h1>";
+    h += "<div class='row'>height: " + std::to_string(g_chain.height) + "</div>";
+    h += "<div class='row'>tip: " + hex_of(g_chain.tip) + "</div>";
+    h += "<div class='row'>utxo: " + std::to_string(g_utxo.size()) + "</div>";
+    h += "<div class='row'>mempool: " + std::to_string(g_mempool.size()) + "</div>";
+    h += "<div class='row'>peers: " + std::to_string(Nodes().Size()) + "</div>";
+    h += "<div class='row'>blocks: " + std::to_string(g_blocks.size()) + "</div>";
+    if (!g_wallet.keys.empty()) {
+        h += "<div class='row'>wallet keys: " + std::to_string(g_wallet.Size()) + "</div>";
+        h += "<div class='row'>balance: " + std::to_string(g_wallet.Balance(g_utxo)) + "</div>";
+        h += "<div class='row'>address: " + address_p2pkh(g_wallet.keys.begin()->first) + "</div>";
+    }
+    h += "</body></html>";
+    return h;
+}
+
+// ServeHttp: handle one HTTP request on the socket. GET -> the dashboard;
+// POST with a JSON-RPC body -> the RPC response. Reads the headers (for
+// Content-Length) + the body, then writes one HTTP/1.1 response. The flc rpc
+// client (raw JSON-RPC, no HTTP verb) is handled by the caller instead.
+void ServeHttp(int sock, const std::string& request_line)
+{
+    size_t content_length = 0;
+    for (;;) {
+        std::string hline;
+        if (!recv_line(sock, hline)) break;
+        while (!hline.empty() && (hline.back() == '\r' || hline.back() == '\n'))
+            hline.pop_back();
+        if (hline.empty()) break;                       // blank line = end of headers
+        if (hline.rfind("Content-Length:", 0) == 0)
+            content_length = size_t(strtoul(hline.c_str() + 15, nullptr, 10));
+    }
+    std::string body;
+    if (content_length > 0) {
+        body.resize(content_length);
+        recv_all(sock, reinterpret_cast<uint8_t*>(body.data()), content_length);
+    }
+    std::string resp_body, ctype;
+    if (request_line.rfind("GET ", 0) == 0) {
+        resp_body = DashboardHtml();
+        ctype = "text/html";
+    } else {
+        resp_body = RpcHandle(body);
+        ctype = "application/json";
+    }
+    std::string out = "HTTP/1.1 200 OK\r\nContent-Type: " + ctype +
+                      "\r\nContent-Length: " + std::to_string(resp_body.size()) +
+                      "\r\nConnection: close\r\n\r\n" + resp_body;
+    send_all(sock, reinterpret_cast<const uint8_t*>(out.data()), out.size());
+}
+
 bool StartRpc(uint16_t port)
 {
     if (g_rpc_run.load()) return false;
@@ -509,9 +569,13 @@ bool StartRpc(uint16_t port)
             if (!accept_socket(g_rpc_listen_fd, sock)) continue;
             std::string req;
             if (recv_line(sock, req)) {
-                std::string out = RpcHandle(req);
-                out.push_back('\n');
-                send_all(sock, reinterpret_cast<const uint8_t*>(out.data()), out.size());
+                if (req.rfind("GET ", 0) == 0 || req.rfind("POST ", 0) == 0) {
+                    ServeHttp(sock, req);               // HTTP (browser / fetch)
+                } else {
+                    std::string out = RpcHandle(req);   // raw JSON-RPC (flc rpc)
+                    out.push_back('\n');
+                    send_all(sock, reinterpret_cast<const uint8_t*>(out.data()), out.size());
+                }
             }
             close_socket(sock);
         }
