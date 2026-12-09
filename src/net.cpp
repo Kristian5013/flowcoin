@@ -10,6 +10,7 @@
 #include "net.h"
 #include "main.h"
 #include "db.h"    // node persistence hook (NodeDataDir / *NodeStateDB)
+#include "script.h" // ScriptP2PK (mining coinbase outputs)
 
 #include <arpa/inet.h>
 #include <chrono>
@@ -506,5 +507,55 @@ bool ConnectNode(const CAddress& a)
         return false;
     }
     Nodes().Add(std::move(n));
+    return true;
+}
+
+/* ---- node mining (coinbase blocks; v1 coinbase-only) ---- */
+
+namespace {
+// Build + PoW-solve a coinbase block to pk at the next chain height. The
+// coinbase pays subsidy(height) to pk; confirming mempool txs is a refinement.
+bool mine_coinbase_block(const Uint256& pk, Block& out)
+{
+    out = Block{};
+    out.header.version = 1;
+    out.header.prev = g_chain.tip;
+    out.header.time = GENESIS_TIME + 600u * uint32_t(g_chain.height);
+    out.header.bits = 0x1F00FFFFu;   // easy target (flc mine's default)
+    Tx cb;
+    cb.version = 1;
+    cb.locktime = uint32_t(g_chain.height);
+    TxIn in;
+    in.prev = OutPoint{};
+    in.scriptSig.clear();
+    cb.vin.push_back(in);
+    TxOut o;
+    o.amount = subsidy(g_chain.height);
+    o.scriptPubKey = ScriptP2PK(pk);
+    cb.vout.push_back(o);
+    out.txs.push_back(cb);
+    out.header.merkle = merkle_root({txid(cb)});
+    const Uint256 target = target_from_bits(out.header.bits);
+    for (uint64_t nn = 0; nn < (1ull << 24); nn++) {
+        out.header.nonce = uint32_t(nn);
+        if (block_hash(out.header) <= target) return true;
+    }
+    return false;
+}
+} // namespace
+
+bool GenerateToAddress(uint64_t n, const Uint256& pk, std::vector<Uint256>& hashes)
+{
+    hashes.clear();
+    for (uint64_t i = 0; i < n; i++) {
+        Block blk;
+        if (!mine_coinbase_block(pk, blk)) return false;
+        if (!g_chain.connect(blk, blk.header.prev, g_utxo)) return false;
+        const Uint256 bh = block_hash(blk.header);
+        g_blocks[bh] = blk;
+        g_known.insert(bh);
+        Nodes().RelayInventory(CInv{INV_BLOCK, bh});
+        hashes.push_back(bh);
+    }
     return true;
 }

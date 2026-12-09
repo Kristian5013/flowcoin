@@ -167,6 +167,18 @@ int main()
                   la.arr[0].find("amount") && la.arr[0].find("time"),
               "listtransactions entry has txid/amount/time");
     }
+    // generatetoaddress — the node mines blocks to a recipient
+    {
+        Uint256 rp;
+        for (int i = 0; i < 32; i++) rp.b[i] = uint8_t(0x77);
+        static const char H[] = "0123456789abcdef";
+        std::string pkhex;
+        for (int i = 31; i >= 0; i--) { pkhex += H[rp.b[i] >> 4]; pkhex += H[rp.b[i] & 15]; }
+        const std::string req =
+            R"({"method":"generatetoaddress","params":[2,")" + pkhex + R"("],"id":13})";
+        Json r = rpc_result(RpcHandle(req));
+        check(r.type == Json::Arr && r.arr.size() == 2, "generatetoaddress mines 2");
+    }
 
     // socket round-trip: StartRpc + a client request / response
     {

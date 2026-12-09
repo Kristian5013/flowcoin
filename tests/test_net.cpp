@@ -428,6 +428,36 @@ int main()
         }
     }
 
+    /* ---- node mining: GenerateToAddress mines coinbase blocks ---- */
+    {
+        g_chain = Chain{};
+        g_utxo.map.clear();
+        g_blocks.clear();
+        g_known.clear();
+        g_mempool.clear();
+        uint8_t gsk[SLHDSA_SK_SIZE], gpk[SLHDSA_PK_SIZE];
+        genesis_keygen(gsk, gpk);
+        Uint256 gpk_u;
+        std::memcpy(gpk_u.b, gpk, 32);
+        Tx gcb = genesis_coinbase(gpk);
+        BlockHeader gh;
+        check(genesis_header(gh, gcb, GENESIS_TIME, 0x1F00FFFFu, 1u << 20),
+              "mining: genesis header solved");
+        Block gblk;
+        gblk.header = gh;
+        gblk.txs.push_back(gcb);
+        check(g_chain.connect(gblk, Uint256(), g_utxo), "mining: connect genesis");
+        g_blocks[block_hash(gh)] = gblk;
+        const uint64_t h0 = g_chain.height;
+
+        std::vector<Uint256> hashes;
+        check(GenerateToAddress(3, gpk_u, hashes), "GenerateToAddress mines 3");
+        check(g_chain.height == h0 + 3, "mining: height +3");
+        check(hashes.size() == 3, "mining: 3 hashes returned");
+        check(g_chain.tip.equal(hashes[2]), "mining: tip = last mined block");
+        check(g_blocks.count(hashes[2]) == 1, "mining: block stored in g_blocks");
+    }
+
     if (failures == 0) std::printf("test_net: ok\n");
     return failures != 0;
 }

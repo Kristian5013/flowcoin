@@ -425,6 +425,21 @@ std::string RpcHandle(const std::string& request)
             t.set("time", Json::of_num(double(e.time)));
             result.add(std::move(t));
         }
+    } else if (method == "generatetoaddress") {
+        // params: [n, recipient_pk_hex] — the node mines n coinbase blocks
+        const uint64_t n = uint64_t(param_num(0));
+        Uint256 pk;
+        if (!unhex(param_str(1), pk)) {
+            ok = false; err = "bad recipient pk";
+        } else {
+            std::vector<Uint256> hashes;
+            if (!GenerateToAddress(n, pk, hashes)) {
+                ok = false; err = "generate failed";
+            } else {
+                result = Json::of_arr();
+                for (const Uint256& h : hashes) result.add(Json::of_str(hex_of(h)));
+            }
+        }
     } else {
         ok = false; err = "method not found";
     }

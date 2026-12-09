@@ -149,6 +149,11 @@ bool ProcessMessage(CNode& n, const Message& m);
 // add it to the registry.
 bool ConnectNode(const CAddress& a);
 
+// GenerateToAddress: the node mines n coinbase blocks to pk (coinbase-only,
+// v1), connects each to the chain, adds to g_blocks + relays. Fills `hashes`
+// with the block hashes. False if a block couldn't be solved or connected.
+bool GenerateToAddress(uint64_t n, const Uint256& pk, std::vector<Uint256>& hashes);
+
 /* ---- P2P part 3c: inventory (inv/getdata fetch) ---- */
 
 // Inventory list framing: varuint count ‖ CInv[] (each 36 B).
