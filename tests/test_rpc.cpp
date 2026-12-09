@@ -142,6 +142,19 @@ int main()
         Json r = rpc_result(RpcHandle(R"({"method":"getnewaddress","id":8})"));
         check(r.type == Json::Str && !r.str.empty(), "getnewaddress returns an address");
     }
+    // setlabel / getlabel / listaddresses
+    {
+        Json j;
+        json_parse(RpcHandle(R"({"method":"setlabel","params":["addr1","lab1"],"id":9})"), j);
+        check(j.find("result") && j.find("result")->b, "setlabel -> true");
+        Json r = rpc_result(RpcHandle(R"({"method":"getlabel","params":["addr1"],"id":10})"));
+        check(r.type == Json::Str && r.str == "lab1", "getlabel");
+        Json la = rpc_result(RpcHandle(R"({"method":"listaddresses","id":11})"));
+        check(la.type == Json::Arr && la.arr.size() == 1, "listaddresses 1 address");
+        check(la.arr.size() == 1 && la.arr[0].find("address") &&
+                  la.arr[0].find("label"),
+              "listaddresses entry has address+label");
+    }
 
     // socket round-trip: StartRpc + a client request / response
     {

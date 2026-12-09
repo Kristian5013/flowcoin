@@ -402,6 +402,20 @@ std::string RpcHandle(const std::string& request)
         } else {
             result = Json::of_str(address_p2pkh(g_wallet.keys.begin()->first));
         }
+    } else if (method == "setlabel") {
+        g_wallet.SetLabel(param_str(0), param_str(1));   // params: [address, label]
+        result = Json::of_bool(true);
+    } else if (method == "getlabel") {
+        result = Json::of_str(g_wallet.GetLabel(param_str(0)));
+    } else if (method == "listaddresses") {
+        result = Json::of_arr();
+        for (const auto& kv : g_wallet.keys) {
+            const std::string addr = address_p2pkh(kv.first);
+            Json e = Json::of_obj();
+            e.set("address", Json::of_str(addr));
+            e.set("label", Json::of_str(g_wallet.GetLabel(addr)));
+            result.add(std::move(e));
+        }
     } else {
         ok = false; err = "method not found";
     }

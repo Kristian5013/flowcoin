@@ -215,8 +215,9 @@ private:
     CDB db;
 };
 
-/* ---- CWalletDB: the wallet keys over a CDB ----
- * The wallet's key records: pk -> sk. Key: "w"||pk(32); value: sk (64 B). */
+/* ---- CWalletDB: the wallet keys + address book over a CDB ----
+ * Key records: pk -> sk ("w"||pk(32) -> sk). Label records: address -> label
+ * ("l"||address -> label). */
 class CWalletDB {
 public:
     CWalletDB() = default;
@@ -230,6 +231,8 @@ public:
     bool WriteKey(const Uint256& pk, const std::vector<uint8_t>& sk);
     bool EraseKey(const Uint256& pk);
     bool LoadKeys(std::map<Uint256, std::vector<uint8_t>>& out) const; // pk -> sk
+    bool WriteLabel(const std::string& addr, const std::string& label);
+    bool LoadLabels(std::map<std::string, std::string>& out) const;     // address -> label
     bool Clear();
 
 private:

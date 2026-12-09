@@ -317,6 +317,8 @@ int main()
         gk.sk.assign(gsk, gsk + SLHDSA_SK_SIZE);
         g_wallet.AddKey(gk);
         const Uint256 wallet_pk = gk.pk;
+        const std::string waddr = address_p2pkh(wallet_pk);
+        g_wallet.SetLabel(waddr, "test-label");
         Tx gcb = genesis_coinbase(gpk);
         const Uint256 gcb_id = txid(gcb);
         g_utxo.put(OutPoint{gcb_id, 0}, gcb.vout[0]);
@@ -363,6 +365,8 @@ int main()
               "addrman restored via CAddrDB");
         check(g_wallet.Size() == 1 && g_wallet.HasAddress(wallet_pk),
               "wallet restored via CWalletDB");
+        check(g_wallet.GetLabel(waddr) == "test-label",
+              "wallet label restored via CWalletDB");
         std::filesystem::remove_all(dir);
     }
 #endif

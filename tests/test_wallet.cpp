@@ -163,6 +163,20 @@ int main()
         check(validate_tx(tx, utxo_as_get, &utxo, spent), "P2SH spend validates");
     }
 
+    // address book: labels
+    {
+        CWallet w;
+        w.AddKey(k1);
+        const std::string addr = address_p2pkh(k1.pk);
+        check(w.GetLabel(addr).empty(), "no label initially");
+        w.SetLabel(addr, "savings");
+        check(w.GetLabel(addr) == "savings", "SetLabel/GetLabel");
+        w.SetLabel(addr, "changed");
+        check(w.GetLabel(addr) == "changed", "SetLabel overwrite");
+        w.Clear();
+        check(w.GetLabel(addr).empty(), "Clear drops labels");
+    }
+
     // serialize roundtrip
     {
         CWallet w;

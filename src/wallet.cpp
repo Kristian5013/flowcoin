@@ -40,7 +40,7 @@ void CWallet::LoadKeys(const std::map<Uint256, std::vector<uint8_t>>& ks)
 
 bool CWallet::HasAddress(const Uint256& pk) const { return keys.count(pk) != 0; }
 
-void CWallet::Clear() { keys.clear(); }
+void CWallet::Clear() { keys.clear(); labels.clear(); }
 
 /* ---- ownership + balance + coin selection ---- */
 
@@ -61,6 +61,15 @@ std::string address_p2pkh(const Uint256& pk)
 {
     const std::vector<uint8_t> h = Hash160(pk.b, 32);
     return base58check_encode(h.data(), h.size());
+}
+
+void CWallet::SetLabel(const std::string& addr, const std::string& label)
+{ labels[addr] = label; }
+
+std::string CWallet::GetLabel(const std::string& addr) const
+{
+    auto it = labels.find(addr);
+    return it == labels.end() ? std::string() : it->second;
 }
 
 int64_t CWallet::Balance(const UtxoSet& utxo) const

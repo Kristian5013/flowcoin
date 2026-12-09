@@ -315,14 +315,28 @@ bool CWalletDB::LoadKeys(std::map<Uint256, std::vector<uint8_t>>& out) const
     }
     return true;
 }
+bool CWalletDB::WriteLabel(const std::string& addr, const std::string& label)
+{
+    std::string k(1, 'l');
+    k.append(addr);
+    return db.Put(k, label);
+}
+bool CWalletDB::LoadLabels(std::map<std::string, std::string>& out) const
+{
+    auto it = db.Begin();
+    for (; it.Valid(); it.Next()) {
+        const std::string k = it.Key();
+        if (k.size() < 2 || k[0] != 'l') continue;
+        out[k.substr(1)] = it.Value();
+    }
+    return true;
+}
 bool CWalletDB::Clear()
 {
     std::vector<std::string> keys;
     auto it = db.Begin();
-    for (; it.Valid(); it.Next()) {
-        const std::string k = it.Key();
-        if (!k.empty() && k[0] == 'w') keys.push_back(k);
-    }
+    for (; it.Valid(); it.Next())          // every record (keys + labels)
+        keys.push_back(it.Key());
     for (const std::string& k : keys) db.Erase(k);
     return true;
 }
@@ -429,10 +443,12 @@ bool NodeStore::Save()
     addrman.Clear();
     for (const CAddress& a : Addresses().All())
         if (!addrman.WriteAddress(a)) return false;
-    // wallet keys -> CWalletDB (clear, then write every key).
+    // wallet keys + labels -> CWalletDB (clear, then write every record).
     walletdb.Clear();
     for (const auto& kv : g_wallet.keys)
         if (!walletdb.WriteKey(kv.first, kv.second.sk)) return false;
+    for (const auto& kv : g_wallet.labels)
+        if (!walletdb.WriteLabel(kv.first, kv.second)) return false;
     // chain / mempool / blocks / known -> the node-state blob.
     return SaveNodeState(blob_path);
 }
@@ -447,10 +463,12 @@ bool NodeStore::Load()
     // addrman <- CAddrDB.
     Addresses().Clear();
     addrman.LoadAddresses(Addresses());
-    // wallet <- CWalletDB.
+    // wallet keys + labels <- CWalletDB.
     std::map<Uint256, std::vector<uint8_t>> wks;
     walletdb.LoadKeys(wks);
     g_wallet.LoadKeys(wks);
+    g_wallet.labels.clear();
+    walletdb.LoadLabels(g_wallet.labels);
     // chain / mempool / blocks / known <- the node-state blob.
     return LoadNodeState(blob_path);
 }
