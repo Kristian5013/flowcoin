@@ -141,6 +141,28 @@ int main()
               "address_p2pkh round-trips to Hash160");
     }
 
+    // P2SH (wrapped P2PKH): owner_of recognises it; spending it builds
+    // <sig> <pk> <redeemScript> and validates.
+    {
+        CWallet w;
+        w.AddKey(k1);
+        UtxoSet utxo;
+        const std::vector<uint8_t> h = Hash160(k1.pk.b, 32);
+        const CScript redeem = ScriptP2PKH(h);
+        TxOut coin;
+        coin.amount = 1000;
+        coin.scriptPubKey = ScriptP2SH(Hash160(redeem.data(), redeem.size()));
+        utxo.put(OutPoint{mkhash(0xE0), 0}, coin);
+
+        check(w.owner_of(coin.scriptPubKey) == k1.pk, "owner_of recognises P2SH");
+        check(w.Balance(utxo) == 1000, "P2SH coin counts in balance");
+
+        Tx tx;
+        check(w.Send(utxo, k2.pk, 400, tx), "P2SH spend builds");
+        std::vector<OutPoint> spent;
+        check(validate_tx(tx, utxo_as_get, &utxo, spent), "P2SH spend validates");
+    }
+
     // serialize roundtrip
     {
         CWallet w;

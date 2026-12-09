@@ -5,8 +5,9 @@
 // wallet.h — the node's wallet (role wallet.h, Bitcoin 0.1.0): own SLH-DSA
 // keys, balance over the utxo set, coin selection, spend-tx building + signing.
 // A utxo belongs to the wallet when its scriptPubKey is one of the wallet's
-// P2PK (<pk> CHECKSIG) or P2PKH (OP_DUP OP_HASH160 <h> OP_EQUALVERIFY
-// OP_CHECKSIG) scripts. Outputs go to P2PKH (the standard address type).
+// P2PK (<pk> CHECKSIG), P2PKH (OP_DUP OP_HASH160 <h> OP_EQUALVERIFY
+// OP_CHECKSIG) or P2SH-wrapped-P2PKH (OP_HASH160 <h> OP_EQUAL) scripts.
+// Outputs go to P2PKH (the standard address type).
 // v1: no address-book labels, no tx history, no explicit fee — change is the
 // excess of the selected inputs over the amount, sent back to the wallet.
 #ifndef FLOWCOIN_WALLET_H

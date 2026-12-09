@@ -48,7 +48,11 @@ Uint256 CWallet::owner_of(const std::vector<uint8_t>& pub) const
 {
     for (const auto& kv : keys) {
         if (ScriptP2PK(kv.first) == pub) return kv.first;
-        if (ScriptP2PKH(Hash160(kv.first.b, 32)) == pub) return kv.first;
+        const std::vector<uint8_t> h = Hash160(kv.first.b, 32);
+        if (ScriptP2PKH(h) == pub) return kv.first;
+        // P2SH-wrapped-P2PKH: the redeem script is this key's P2PKH script
+        const CScript redeem = ScriptP2PKH(h);
+        if (ScriptP2SH(Hash160(redeem.data(), redeem.size())) == pub) return kv.first;
     }
     return Uint256();   // no wallet key owns this script
 }
@@ -104,6 +108,7 @@ bool CWallet::Send(const UtxoSet& utxo, const Uint256& to_pk, int64_t amount, Tx
     uint64_t sum = 0;
     std::vector<Uint256> owners;             // per input, the owner's pk
     std::vector<bool> is_p2pkh;              // per input, whether the coin is P2PKH
+    std::vector<bool> is_p2sh;               // per input, whether the coin is P2SH
     for (const OutPoint& op : sel) {
         TxOut o;
         if (!utxo.get(op, o)) return false;
@@ -114,6 +119,7 @@ bool CWallet::Send(const UtxoSet& utxo, const Uint256& to_pk, int64_t amount, Tx
         tx.vin.push_back(in);                // scriptSig filled after signing
         owners.push_back(owner);
         is_p2pkh.push_back(!o.scriptPubKey.empty() && o.scriptPubKey[0] == OP_DUP);
+        is_p2sh.push_back(!o.scriptPubKey.empty() && o.scriptPubKey[0] == OP_HASH160);
         sum += o.amount;
     }
 
@@ -131,16 +137,25 @@ bool CWallet::Send(const UtxoSet& utxo, const Uint256& to_pk, int64_t amount, Tx
     }
 
     // sign each input with its owner's sk. P2PK  -> scriptSig = <sig>
-    //                              P2PKH -> scriptSig = <sig> <pk>
+    //   P2PKH -> <sig> <pk>
+    //   P2SH  -> <sig> <pk> <redeemScript = ScriptP2PKH(Hash160(pk))>
     for (size_t k = 0; k < tx.vin.size(); k++) {
         const Uint256 sh = sighash(tx, uint32_t(k), 0);
         auto it = keys.find(owners[k]);
         if (it == keys.end()) return false;  // owner key missing
         std::vector<uint8_t> sig(SLHDSA_SIG_SIZE);
         slhdsa_sign(sig.data(), it->second.sk.data(), sh.b, 32, nullptr);
+        const Uint256& owner = owners[k];
         CScript scriptSig;
         PushScript(scriptSig, sig.data(), sig.size());
-        if (is_p2pkh[k]) PushScript(scriptSig, owners[k].b, 32);
+        if (is_p2pkh[k]) {
+            PushScript(scriptSig, owner.b, 32);
+        } else if (is_p2sh[k]) {
+            PushScript(scriptSig, owner.b, 32);
+            const std::vector<uint8_t> h = Hash160(owner.b, 32);
+            const CScript redeem = ScriptP2PKH(h);
+            PushScript(scriptSig, redeem.data(), redeem.size());
+        }
         tx.vin[k].scriptSig = scriptSig;
     }
     return true;
