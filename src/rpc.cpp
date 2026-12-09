@@ -11,6 +11,7 @@
 #include "main.h"    // g_chain / g_utxo / g_mempool / g_blocks / txid / block_hash
 #include "net.h"     // Nodes() / the socket helpers
 #include "wallet.h"  // g_wallet
+#include "base58.h"  // base58check_decode (validateaddress)
 
 #include <atomic>
 #include <cstdio>
@@ -244,6 +245,15 @@ std::string hex_of(const Uint256& u)
     return s;
 }
 
+std::string hex_of_bytes(const std::vector<uint8_t>& v)
+{
+    static const char H[] = "0123456789abcdef";
+    std::string s;
+    s.reserve(v.size() * 2);
+    for (const uint8_t b : v) { s += H[b >> 4]; s += H[b & 15]; }
+    return s;
+}
+
 bool unhex(const std::string& h, Uint256& u)
 {
     if (h.size() != 64) return false;
@@ -443,6 +453,31 @@ std::string RpcHandle(const std::string& request)
     } else if (method == "estimatesmartfee") {
         // the wallet's fee rate (satoshi per byte) — v1: a flat rate
         result = Json::of_num(double(FEE_SAT_PER_BYTE));
+    } else if (method == "gettxout") {
+        // params: [txid_hex, vout] — the utxo at an outpoint, or null
+        Uint256 txid;
+        const uint32_t vout = uint32_t(param_num(1));
+        TxOut o;
+        if (!unhex(param_str(0), txid)) {
+            ok = false; err = "bad txid";
+        } else if (g_utxo.get(OutPoint{txid, vout}, o)) {
+            result = Json::of_obj();
+            result.set("amount", Json::of_num(double(o.amount)));
+            result.set("scriptPubKey", Json::of_str(hex_of_bytes(o.scriptPubKey)));
+        } else {
+            result = Json();   // null — unspent or missing
+        }
+    } else if (method == "validateaddress") {
+        // params: [address] — is it a valid Base58Check address?
+        std::vector<uint8_t> payload;
+        const bool valid = base58check_decode(param_str(0), payload);
+        result = Json::of_obj();
+        result.set("isvalid", Json::of_bool(valid));
+        if (valid) result.set("payload", Json::of_str(hex_of_bytes(payload)));
+    } else if (method == "getconnectioncount") {
+        result = Json::of_num(double(Nodes().Size()));
+    } else if (method == "ping") {
+        result = Json::of_bool(true);
     } else {
         ok = false; err = "method not found";
     }

@@ -185,6 +185,35 @@ int main()
         check(r.type == Json::Num && r.num == double(FEE_SAT_PER_BYTE),
               "estimatesmartfee returns the fee rate");
     }
+    // gettxout — the utxo at an outpoint (gcb.vout[0] is in g_utxo)
+    {
+        static const char H[] = "0123456789abcdef";
+        std::string txid_hex;
+        for (int i = 31; i >= 0; i--) {
+            txid_hex += H[gcb_id.b[i] >> 4];
+            txid_hex += H[gcb_id.b[i] & 15];
+        }
+        const std::string req =
+            R"({"method":"gettxout","params":[")" + txid_hex + R"(",0],"id":15})";
+        Json r = rpc_result(RpcHandle(req));
+        check(r.type == Json::Obj && r.find("amount") != nullptr,
+              "gettxout returns the utxo");
+    }
+    // validateaddress — a wallet P2PKH address is valid
+    {
+        const std::string addr = address_p2pkh(wk.pk);
+        const std::string req =
+            R"({"method":"validateaddress","params":[")" + addr + R"("],"id":16})";
+        Json r = rpc_result(RpcHandle(req));
+        check(r.find("isvalid") && r.find("isvalid")->b, "validateaddress valid");
+    }
+    // getconnectioncount / ping
+    {
+        Json c = rpc_result(RpcHandle(R"({"method":"getconnectioncount","id":17})"));
+        check(c.type == Json::Num, "getconnectioncount returns a number");
+        Json p = rpc_result(RpcHandle(R"({"method":"ping","id":18})"));
+        check(p.type == Json::Bool && p.b, "ping returns true");
+    }
 
     // socket round-trip: StartRpc + a client request / response
     {
