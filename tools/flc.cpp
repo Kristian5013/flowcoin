@@ -19,7 +19,9 @@
 //   send   <amount> [dir]                build + sign a spend from the wallet
 //                                         to a new address; print the txid.
 //   rpcd   [port] [dir]                  RPC server daemon: load the node state
-//                                         from dir + serve JSON-RPC until stop.
+//                                         from dir, serve JSON-RPC until stop,
+//                                         then save the state back (rpc-mined
+//                                         blocks survive a restart).
 //   rpc    <method> [params...]          RPC client: call a method on the running
 //                                         server (127.0.0.1:39000); print the reply.
 
@@ -304,6 +306,7 @@ int main(int argc, char** argv)
         while (RpcRunning())
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         StopRpc();
+        SaveNodeStateDB(dir);   // persist what the rpc session changed (mined blocks)
         return 0;
     }
 
