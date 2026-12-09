@@ -179,6 +179,12 @@ int main()
         Json r = rpc_result(RpcHandle(req));
         check(r.type == Json::Arr && r.arr.size() == 2, "generatetoaddress mines 2");
     }
+    // estimatesmartfee — the wallet's fee rate
+    {
+        Json r = rpc_result(RpcHandle(R"({"method":"estimatesmartfee","id":14})"));
+        check(r.type == Json::Num && r.num == double(FEE_SAT_PER_BYTE),
+              "estimatesmartfee returns the fee rate");
+    }
 
     // socket round-trip: StartRpc + a client request / response
     {

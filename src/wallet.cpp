@@ -139,34 +139,51 @@ bool CWallet::Send(const UtxoSet& utxo, const Uint256& to_pk, int64_t amount, Tx
     r.scriptPubKey = ScriptP2PKH(Hash160(to_pk.b, 32));
     tx.vout.push_back(r);
 
-    if (int64_t(sum) > amount) {             // change back to the wallet
+    const bool have_change = int64_t(sum) > amount;
+    if (have_change) {                       // change back to the wallet (tentative)
         TxOut c;
         c.amount = uint64_t(sum) - uint64_t(amount);
         c.scriptPubKey = ScriptP2PKH(Hash160(owners[0].b, 32));
         tx.vout.push_back(c);
     }
 
-    // sign each input with its owner's sk. P2PK  -> scriptSig = <sig>
-    //   P2PKH -> <sig> <pk>
-    //   P2SH  -> <sig> <pk> <redeemScript = ScriptP2PKH(Hash160(pk))>
-    for (size_t k = 0; k < tx.vin.size(); k++) {
-        const Uint256 sh = sighash(tx, uint32_t(k), 0);
-        auto it = keys.find(owners[k]);
-        if (it == keys.end()) return false;  // owner key missing
-        std::vector<uint8_t> sig(SLHDSA_SIG_SIZE);
-        slhdsa_sign(sig.data(), it->second.sk.data(), sh.b, 32, nullptr);
-        const Uint256& owner = owners[k];
-        CScript scriptSig;
-        PushScript(scriptSig, sig.data(), sig.size());
-        if (is_p2pkh[k]) {
-            PushScript(scriptSig, owner.b, 32);
-        } else if (is_p2sh[k]) {
-            PushScript(scriptSig, owner.b, 32);
-            const std::vector<uint8_t> h = Hash160(owner.b, 32);
-            const CScript redeem = ScriptP2PKH(h);
-            PushScript(scriptSig, redeem.data(), redeem.size());
+    // sign each input. P2PK -> <sig>; P2PKH -> <sig> <pk>;
+    //                        P2SH -> <sig> <pk> <redeemScript>.
+    const auto sign_all = [&]() {
+        for (size_t k = 0; k < tx.vin.size(); k++) {
+            const Uint256 sh = sighash(tx, uint32_t(k), 0);
+            auto it = keys.find(owners[k]);
+            if (it == keys.end()) return false;  // owner key missing
+            std::vector<uint8_t> sig(SLHDSA_SIG_SIZE);
+            slhdsa_sign(sig.data(), it->second.sk.data(), sh.b, 32, nullptr);
+            const Uint256& owner = owners[k];
+            CScript scriptSig;
+            PushScript(scriptSig, sig.data(), sig.size());
+            if (is_p2pkh[k]) {
+                PushScript(scriptSig, owner.b, 32);
+            } else if (is_p2sh[k]) {
+                PushScript(scriptSig, owner.b, 32);
+                const std::vector<uint8_t> h = Hash160(owner.b, 32);
+                const CScript redeem = ScriptP2PKH(h);
+                PushScript(scriptSig, redeem.data(), redeem.size());
+            }
+            tx.vin[k].scriptSig = scriptSig;
         }
-        tx.vin[k].scriptSig = scriptSig;
+        return true;
+    };
+    if (!sign_all()) return false;
+
+    // fee = rate x tx size, deducted from the change. The change output's size
+    // is fixed (u64le amount), so the measured size still holds after the
+    // deduction; the deduction moves the change amount, hence the sighash,
+    // hence a re-sign. The miner keeps the fee (sum(in) - sum(out)).
+    const size_t tx_size = tx_serialize(tx, true).size();
+    const int64_t fee = FEE_SAT_PER_BYTE * int64_t(tx_size);
+    if (have_change) {
+        const int64_t change = int64_t(sum) - amount - fee;
+        if (change > 0) tx.vout[1].amount = uint64_t(change);
+        else tx.vout.pop_back();             // the fee ate the change
+        if (!sign_all()) return false;       // re-sign after the change moved
     }
 
     // record this spend in the wallet's history

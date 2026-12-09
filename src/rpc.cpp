@@ -440,6 +440,9 @@ std::string RpcHandle(const std::string& request)
                 for (const Uint256& h : hashes) result.add(Json::of_str(hex_of(h)));
             }
         }
+    } else if (method == "estimatesmartfee") {
+        // the wallet's fee rate (satoshi per byte) — v1: a flat rate
+        result = Json::of_num(double(FEE_SAT_PER_BYTE));
     } else {
         ok = false; err = "method not found";
     }

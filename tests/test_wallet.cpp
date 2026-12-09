@@ -81,28 +81,30 @@ int main()
         w.AddKey(k1);
         w.AddKey(k2);
         UtxoSet utxo;
-        // coins: A=100 (k1), B=50 (k1), C=30 (k2)
-        utxo.put(OutPoint{mkhash(0xA0), 0}, mkout(100, k1.pk));
-        utxo.put(OutPoint{mkhash(0xB0), 0}, mkout(50, k1.pk));
-        utxo.put(OutPoint{mkhash(0xC0), 0}, mkout(30, k2.pk));
+        // coins sized so the fee (rate x tx size) leaves a positive change
+        utxo.put(OutPoint{mkhash(0xA0), 0}, mkout(100000, k1.pk));
+        utxo.put(OutPoint{mkhash(0xB0), 0}, mkout(50000, k1.pk));
+        utxo.put(OutPoint{mkhash(0xC0), 0}, mkout(30000, k2.pk));
 
-        check(w.Balance(utxo) == 180, "Balance = all own coins");
+        check(w.Balance(utxo) == 180000, "Balance = all own coins");
 
         std::vector<OutPoint> sel;
-        check(w.SelectCoins(utxo, 120, sel) && sel.size() == 2,
+        check(w.SelectCoins(utxo, 120000, sel) && sel.size() == 2,
               "SelectCoins covers (greedy largest-first)");
-        check(!w.SelectCoins(utxo, 200, sel), "SelectCoins insufficient");
+        check(!w.SelectCoins(utxo, 200000, sel), "SelectCoins insufficient");
 
-        // spend 120 to k2 → inputs A+B (owner k1), out0=120→k2, out1=30→k1 change
+        // spend 120000 to k2 -> inputs A+B (owner k1), out0=120000->k2, out1=change->k1
         Tx tx;
-        check(w.Send(utxo, k2.pk, 120, tx), "Send builds+signs");
+        check(w.Send(utxo, k2.pk, 120000, tx), "Send builds+signs");
         check(tx.vin.size() == 2 && tx.vout.size() == 2, "Send shape");
-        check(tx.vout[0].amount == 120 && tx.vout[1].amount == 30,
-              "Send amounts (recipient + change)");
+        check(tx.vout[0].amount == 120000, "Send recipient amount");
         check(tx.vout[0].scriptPubKey == ScriptP2PKH(Hash160(k2.pk.b, 32)),
               "out0 = recipient P2PKH");
         check(tx.vout[1].scriptPubKey == ScriptP2PKH(Hash160(k1.pk.b, 32)),
               "out1 = change P2PKH");
+        // the fee is deducted from the change: 0 < change < the 30000 excess
+        check(tx.vout[1].amount > 0 && tx.vout[1].amount < 30000,
+              "change positive and reduced by the fee");
 
         std::vector<OutPoint> spent;
         check(validate_tx(tx, utxo_as_get, &utxo, spent), "Send tx validates");
@@ -119,12 +121,12 @@ int main()
         UtxoSet utxo;
         const std::vector<uint8_t> h = Hash160(k1.pk.b, 32);
         TxOut coin;
-        coin.amount = 1000;
+        coin.amount = 100000;
         coin.scriptPubKey = ScriptP2PKH(h);
         utxo.put(OutPoint{mkhash(0xD0), 0}, coin);
 
         check(w.owner_of(coin.scriptPubKey) == k1.pk, "owner_of recognises P2PKH");
-        check(w.Balance(utxo) == 1000, "P2PKH coin counts in balance");
+        check(w.Balance(utxo) == 100000, "P2PKH coin counts in balance");
 
         Tx tx;
         check(w.Send(utxo, k2.pk, 400, tx), "P2PKH spend builds");
@@ -150,12 +152,12 @@ int main()
         const std::vector<uint8_t> h = Hash160(k1.pk.b, 32);
         const CScript redeem = ScriptP2PKH(h);
         TxOut coin;
-        coin.amount = 1000;
+        coin.amount = 100000;
         coin.scriptPubKey = ScriptP2SH(Hash160(redeem.data(), redeem.size()));
         utxo.put(OutPoint{mkhash(0xE0), 0}, coin);
 
         check(w.owner_of(coin.scriptPubKey) == k1.pk, "owner_of recognises P2SH");
-        check(w.Balance(utxo) == 1000, "P2SH coin counts in balance");
+        check(w.Balance(utxo) == 100000, "P2SH coin counts in balance");
 
         Tx tx;
         check(w.Send(utxo, k2.pk, 400, tx), "P2SH spend builds");
@@ -182,7 +184,7 @@ int main()
         CWallet w;
         w.AddKey(k1);
         UtxoSet utxo;
-        utxo.put(OutPoint{mkhash(0xF0), 0}, mkout(1000, k1.pk));
+        utxo.put(OutPoint{mkhash(0xF0), 0}, mkout(100000, k1.pk));
         Tx tx;
         check(w.Send(utxo, k2.pk, 400, tx), "history: Send builds");
         check(w.history.size() == 1, "history records the spend");

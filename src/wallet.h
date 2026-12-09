@@ -20,6 +20,11 @@
 
 #include "main.h"   // Uint256 / OutPoint / TxIn / TxOut / Tx / UtxoSet / sighash
 
+// The wallet's mining-fee rate: satoshi per byte of the signed tx. The fee is
+// deducted from the change — validate_tx's sum(out) <= sum(in) leaves room for
+// it, and the miner keeps the difference.
+static constexpr int64_t FEE_SAT_PER_BYTE = 1;
+
 // One wallet key: the public key (32 B = the address) + the private key
 // (SLHDSA_SK_SIZE). The pk is the map key, so addresses stay ordered.
 struct WalletKey {
