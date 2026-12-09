@@ -63,6 +63,12 @@ bool inv_parse(CInv& inv, Reader& r);
 std::vector<uint8_t> message_serialize(const Message& m);
 bool message_parse(Message& m, Reader& r);
 
+// Header-list framing (the "headers" message): varuint count || header_serialize
+// (80 B) per header — headers-first sync carries headers before the blocks.
+struct BlockHeader;   // main.h (the ledger); forward-declared so net.h stays light
+std::vector<uint8_t> header_list_serialize(const std::vector<BlockHeader>& hs);
+bool header_list_parse(std::vector<BlockHeader>& hs, Reader& r);
+
 /* ---- P2P part 2: sockets + CNode + handshake ---- */
 
 // A peer connection: a socket fd + address + handshake state. Framed message
@@ -148,6 +154,10 @@ bool ProcessMessage(CNode& n, const Message& m);
 // ConnectNode: dial a peer (outbound), run the version/verack handshake,
 // add it to the registry.
 bool ConnectNode(const CAddress& a);
+
+// SyncFromPeer: request a peer's headers (getheaders) so the node can catch up
+// to its chain. ConnectNode calls it right after the handshake.
+bool SyncFromPeer(CNode& n);
 
 // GenerateToAddress: the node mines n coinbase blocks to pk (coinbase-only,
 // v1), connects each to the chain, adds to g_blocks + relays. Fills `hashes`

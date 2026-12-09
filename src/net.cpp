@@ -88,6 +88,29 @@ bool message_parse(Message& m, Reader& r)
     return true;
 }
 
+std::vector<uint8_t> header_list_serialize(const std::vector<BlockHeader>& hs)
+{
+    Writer w;
+    w.varuint(hs.size());
+    for (const BlockHeader& h : hs) {
+        const std::vector<uint8_t> s = header_serialize(h);
+        w.bytes(s.data(), s.size());
+    }
+    return w.buf;
+}
+
+bool header_list_parse(std::vector<BlockHeader>& hs, Reader& r)
+{
+    hs.clear();
+    const uint64_t n = r.varuint();
+    for (uint64_t i = 0; i < n; i++) {
+        BlockHeader h;
+        header_deserialize(h, r);
+        hs.push_back(h);
+    }
+    return true;
+}
+
 /* ---- P2P part 2: sockets + CNode + handshake ---- */
 
 bool connect_socket(uint32_t ip, uint16_t port, int& sock_out)
@@ -431,6 +454,28 @@ bool ProcessMessage(CNode& n, const Message& m)
         Nodes().RelayInventory(CInv{INV_BLOCK, bh});
         return true;
     }
+    if (m.command == "headers") {
+        // headers-first sync: validate the peer's header chain (links + PoW),
+        // then request the blocks we don't have — they come back as "block"
+        // and connect in order.
+        std::vector<BlockHeader> hs;
+        Reader r(m.payload);
+        if (!header_list_parse(hs, r)) return false;
+        for (size_t i = 0; i < hs.size(); i++) {
+            if (i > 0 && !hs[i].prev.equal(block_hash(hs[i - 1]))) return false;
+            if (!pow_ok(block_hash(hs[i]), hs[i].bits)) return false;
+        }
+        std::vector<CInv> want;
+        for (const BlockHeader& h : hs) {
+            const Uint256 bh = block_hash(h);
+            if (!g_blocks.count(bh)) want.push_back(CInv{INV_BLOCK, bh});
+        }
+        if (want.empty()) return true;
+        Message gd;
+        gd.command = "getdata";
+        gd.payload = inv_list_serialize(want);
+        return node_send(n, gd);
+    }
     if (m.command == "inv") {
         // peer announces inventory: request what we don't already hold
         std::vector<CInv> invs;
@@ -479,6 +524,16 @@ bool ProcessMessage(CNode& n, const Message& m)
     return true;
 }
 
+bool SyncFromPeer(CNode& n)
+{
+    Message gh;
+    gh.command = "getheaders";
+    Writer w;
+    w.varuint(0);   // 0 = the peer's default header count
+    gh.payload = w.buf;
+    return node_send(n, gh);
+}
+
 bool ConnectNode(const CAddress& a)
 {
     int sock;
@@ -506,6 +561,7 @@ bool ConnectNode(const CAddress& a)
         close_socket(sock);
         return false;
     }
+    SyncFromPeer(n);          // request the peer's headers (headers-first sync)
     Nodes().Add(std::move(n));
     return true;
 }

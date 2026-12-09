@@ -513,6 +513,103 @@ int main()
               "mc: block confirms the tx");
     }
 
+    /* ---- headers-first sync: a peer's headers pull the node up ---- */
+    {
+        g_chain = Chain{};
+        g_utxo.map.clear();
+        g_blocks.clear();
+        g_known.clear();
+        g_mempool.clear();
+        uint8_t gsk[SLHDSA_SK_SIZE], gpk[SLHDSA_PK_SIZE];
+        genesis_keygen(gsk, gpk);
+        Uint256 gpk_u;
+        std::memcpy(gpk_u.b, gpk, 32);
+        // the node's chain: genesis only
+        Tx gcb = genesis_coinbase(gpk);
+        BlockHeader gh;
+        check(genesis_header(gh, gcb, GENESIS_TIME, 0x1F00FFFFu, 1u << 20),
+              "sync: genesis header solved");
+        Block gblk;
+        gblk.header = gh;
+        gblk.txs.push_back(gcb);
+        check(g_chain.connect(gblk, Uint256(), g_utxo), "sync: connect genesis");
+        g_blocks[block_hash(gh)] = gblk;
+        // the peer's extra blocks b1, b2 (coinbase, chained off genesis)
+        auto mk = [](const Uint256& prev, uint32_t time, uint64_t height,
+                     const Uint256& pk) {
+            Block blk;
+            blk.header.version = 1;
+            blk.header.prev = prev;
+            blk.header.time = time;
+            blk.header.bits = 0x1F00FFFFu;
+            Tx cb;
+            cb.version = 1;
+            cb.locktime = uint32_t(height);
+            TxIn in;
+            in.prev = OutPoint{};
+            in.scriptSig.clear();
+            cb.vin.push_back(in);
+            TxOut o;
+            o.amount = subsidy(height);
+            o.scriptPubKey = ScriptP2PK(pk);
+            cb.vout.push_back(o);
+            blk.txs.push_back(cb);
+            blk.header.merkle = merkle_root({txid(cb)});
+            const Uint256 target = target_from_bits(blk.header.bits);
+            for (uint64_t nn = 0; nn < (1ull << 20); nn++) {
+                blk.header.nonce = uint32_t(nn);
+                if (block_hash(blk.header) <= target) break;
+            }
+            return blk;
+        };
+        const Block b1 = mk(block_hash(gh), GENESIS_TIME + 600, 1, gpk_u);
+        const Block b2 = mk(block_hash(b1.header), GENESIS_TIME + 1200, 2, gpk_u);
+
+        int fa, fb;
+        socket_pair(fa, fb);
+        CNode node{fa, 0, 0, false};
+        CNode peer{fb, 0, 0, false};
+
+        // peer sends its headers (b1, b2) to the node
+        Message hm;
+        hm.command = "headers";
+        hm.payload = header_list_serialize({b1.header, b2.header});
+        check(node_send(peer, hm), "sync: peer sends headers");
+
+        // node receives + processes -> validates the chain + getdata's b1, b2
+        Message got;
+        check(node_recv(node, got), "sync: node recv");
+        check(got.command == "headers", "sync: node got headers");
+        check(ProcessMessage(node, got), "sync: process headers");
+
+        // the node requested the missing blocks; the peer serves them
+        Message gd;
+        check(node_recv(peer, gd), "sync: peer recv getdata");
+        check(gd.command == "getdata", "sync: node requested blocks");
+        std::vector<CInv> invs;
+        Reader rr(gd.payload);
+        inv_list_parse(invs, rr);
+        check(invs.size() == 2, "sync: requested 2 blocks");
+        for (const CInv& inv : invs) {
+            Message b;
+            b.command = "block";
+            b.payload = inv.hash.equal(block_hash(b1.header))
+                            ? block_serialize(b1) : block_serialize(b2);
+            check(node_send(peer, b), "sync: peer serves block");
+        }
+
+        // node receives + connects the blocks (in order) -> caught up
+        for (int k = 0; k < 2; k++) {
+            Message bm;
+            check(node_recv(node, bm), "sync: node recv block");
+            check(ProcessMessage(node, bm), "sync: process block");
+        }
+        check(g_chain.height == 3, "sync: node caught up (height 3)");
+        check(g_chain.tip.equal(block_hash(b2.header)), "sync: tip = peer's tip");
+        close_socket(fa);
+        close_socket(fb);
+    }
+
     if (failures == 0) std::printf("test_net: ok\n");
     return failures != 0;
 }
