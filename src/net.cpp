@@ -513,9 +513,11 @@ bool ConnectNode(const CAddress& a)
 /* ---- node mining (coinbase blocks; v1 coinbase-only) ---- */
 
 namespace {
-// Build + PoW-solve a coinbase block to pk at the next chain height. The
-// coinbase pays subsidy(height) to pk; confirming mempool txs is a refinement.
-bool mine_coinbase_block(const Uint256& pk, Block& out)
+// Build + PoW-solve a block to pk: the coinbase (subsidy(height) to pk) plus
+// the mempool txs that validate against the current utxo (greedy, invalid ones
+// skipped), up to MAX_BLOCK_SIZE. The confirmed mempool txs come back in
+// `confirmed` so the caller can drop them from the pool.
+bool mine_block(const Uint256& pk, Block& out, std::vector<Tx>& confirmed)
 {
     out = Block{};
     out.header.version = 1;
@@ -534,7 +536,23 @@ bool mine_coinbase_block(const Uint256& pk, Block& out)
     o.scriptPubKey = ScriptP2PK(pk);
     cb.vout.push_back(o);
     out.txs.push_back(cb);
-    out.header.merkle = merkle_root({txid(cb)});
+
+    // greedily confirm mempool txs that validate (double-spend ledger `spent`)
+    size_t block_size = block_serialize(out).size();
+    std::vector<OutPoint> spent;
+    for (const Tx& tx : g_mempool.pool) {
+        if (block_size >= MAX_BLOCK_SIZE) break;
+        std::vector<OutPoint> probe = spent;
+        if (!validate_tx(tx, utxo_as_get, &g_utxo, probe)) continue;  // invalid -> skip
+        out.txs.push_back(tx);
+        spent.swap(probe);
+        confirmed.push_back(tx);
+        block_size += tx_serialize(tx, true).size();
+    }
+
+    std::vector<Uint256> txids;
+    for (const Tx& tx : out.txs) txids.push_back(txid(tx));
+    out.header.merkle = merkle_root(txids);
     const Uint256 target = target_from_bits(out.header.bits);
     for (uint64_t nn = 0; nn < (1ull << 24); nn++) {
         out.header.nonce = uint32_t(nn);
@@ -549,12 +567,14 @@ bool GenerateToAddress(uint64_t n, const Uint256& pk, std::vector<Uint256>& hash
     hashes.clear();
     for (uint64_t i = 0; i < n; i++) {
         Block blk;
-        if (!mine_coinbase_block(pk, blk)) return false;
+        std::vector<Tx> confirmed;
+        if (!mine_block(pk, blk, confirmed)) return false;
         if (!g_chain.connect(blk, blk.header.prev, g_utxo)) return false;
         const Uint256 bh = block_hash(blk.header);
         g_blocks[bh] = blk;
         g_known.insert(bh);
         Nodes().RelayInventory(CInv{INV_BLOCK, bh});
+        for (const Tx& tx : confirmed) g_mempool.remove(txid(tx));  // confirmed
         hashes.push_back(bh);
     }
     return true;

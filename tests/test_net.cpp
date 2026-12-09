@@ -458,6 +458,61 @@ int main()
         check(g_blocks.count(hashes[2]) == 1, "mining: block stored in g_blocks");
     }
 
+    /* ---- mempool-confirming: mining confirms a mempool tx ---- */
+    {
+        g_chain = Chain{};
+        g_utxo.map.clear();
+        g_blocks.clear();
+        g_known.clear();
+        g_mempool.clear();
+        uint8_t gsk[SLHDSA_SK_SIZE], gpk[SLHDSA_PK_SIZE];
+        genesis_keygen(gsk, gpk);
+        Uint256 gpk_u;
+        std::memcpy(gpk_u.b, gpk, 32);
+        Tx gcb = genesis_coinbase(gpk);
+        BlockHeader gh;
+        check(genesis_header(gh, gcb, GENESIS_TIME, 0x1F00FFFFu, 1u << 20),
+              "mc: genesis header solved");
+        Block gblk;
+        gblk.header = gh;
+        gblk.txs.push_back(gcb);
+        check(g_chain.connect(gblk, Uint256(), g_utxo), "mc: connect genesis");
+        g_blocks[block_hash(gh)] = gblk;
+        const Uint256 gcb_id = txid(gcb);
+
+        // a spend tx in the mempool (spends gcb.vout[0], no fee)
+        Tx tx;
+        tx.version = 1;
+        tx.locktime = 0;
+        TxIn in;
+        in.prev = OutPoint{gcb_id, 0};
+        in.scriptSig.clear();
+        tx.vin.push_back(in);
+        TxOut out;
+        out.amount = gcb.vout[0].amount;
+        out.scriptPubKey = ScriptP2PK(gpk_u);
+        tx.vout.push_back(out);
+        const Uint256 sh = sighash(tx, 0, 0);
+        std::vector<uint8_t> sig(SLHDSA_SIG_SIZE);
+        slhdsa_sign(sig.data(), gsk, sh.b, 32, nullptr);
+        CScript ss;
+        PushScript(ss, sig.data(), sig.size());
+        tx.vin[0].scriptSig = ss;
+        check(g_mempool.add(tx, g_utxo), "mc: mempool add");
+        check(g_mempool.size() == 1, "mc: mempool has 1 tx");
+
+        // mine — the mempool tx is confirmed (dropped from the pool)
+        std::vector<Uint256> hashes;
+        check(GenerateToAddress(1, gpk_u, hashes), "mc: mine 1 block");
+        check(g_mempool.empty(), "mc: tx confirmed (dropped from mempool)");
+        check(g_chain.height == 2, "mc: height 2");
+        check(g_blocks.count(hashes[0]) == 1, "mc: block stored");
+        const Block mb = g_blocks.at(hashes[0]);
+        check(mb.txs.size() == 2, "mc: block = coinbase + the tx");
+        check(mb.txs.size() == 2 && txid(mb.txs[1]).equal(txid(tx)),
+              "mc: block confirms the tx");
+    }
+
     if (failures == 0) std::printf("test_net: ok\n");
     return failures != 0;
 }
