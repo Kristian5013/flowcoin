@@ -86,13 +86,21 @@ hashing.
   locked to the same public key share one signature. The sighash commits to
   every input, every spent amount and every spent script.
 
-Implementation (`src/crypto/slhdsa.cpp`): FIPS 205, with XMSS and FORS trees
-built level by level. This gives the same output with no recursion and lines
-up independent hashes for the SIMD back ends. F, H and PRF run as many at a
-time as the Keccak back end permutes in parallel: 4 with AVX2, 8 with
-AVX-512, 1 on the scalar back ends. The WOTS+ keys of neighbouring XMSS
-leaves are generated in lock-step, FORS leaves and tree levels in batches,
-and the chains of a WOTS+ signature are spread over the ways, longest first.
+Implementation: the `flowcoin_slhdsa` library in `src/crypto/slhdsa/`, one
+file per part of FIPS 205 (parameter set, ADRS, toInt/base_2b, the hash
+functions, WOTS+, XMSS with the hypertree, FORS, and the signing and
+verification entry points). Only `slhdsa.h` is public; the rest is internal
+(`namespace detail`) and tested block by block, at every batch width, against
+reference code that follows the FIPS 205 pseudocode literally.
+
+XMSS and FORS trees are built level by level. This gives the same output with
+no recursion and lines up independent hashes for the SIMD back ends. F, H and
+PRF run as many at a time as the Keccak back end permutes in parallel: 4 with
+AVX2, 8 with AVX-512, 1 on the scalar back ends. The WOTS+ keys of
+neighbouring XMSS leaves are generated in lock-step, FORS leaves and tree
+levels in batches, and the chains of a WOTS+ signature are spread over the
+ways, longest first.
+
 Every signature is verified before it is returned, which costs about 0.1% of
 signing time. This guards against fault attacks that would otherwise leak a
 one-time key used for two messages. The implementation matches OpenSSL 4.0.3

@@ -10,7 +10,7 @@
 #include <crypto/cpu_features.h>
 #include <crypto/keccak.h>
 #include <crypto/sha3.h>
-#include <crypto/slhdsa.h>
+#include <crypto/slhdsa/slhdsa.h>
 
 #include <array>
 #include <cstdio>

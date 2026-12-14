@@ -183,6 +183,9 @@ FLOW_TEST(keccak, dispatch_entry_points)
         FLOW_CHECK(MatchesReference(KeccakF1600, 1, 50, 4));
         FLOW_CHECK(MatchesReference(KeccakF1600x4, 4, 20, 5));
         FLOW_CHECK(MatchesReference(KeccakF1600x8, 8, 10, 6));
+        // States really permuted in parallel, which callers batch by.
+        const unsigned simd_states = backend.name == "avx512" ? 8 : backend.name == "avx2" ? 4 : 1;
+        FLOW_CHECK_EQUAL(backend.simd_states, simd_states);
     }
     FLOW_CHECK(KeccakSelectBackend(default_backend.name));
 }

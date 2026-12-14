@@ -45,7 +45,6 @@ add_library(flowcoin_crypto STATIC
   src/crypto/cpu_features.cpp
   src/crypto/keccak.cpp
   src/crypto/sha3.cpp
-  src/crypto/slhdsa.cpp
 )
 target_include_directories(flowcoin_crypto PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(flowcoin_crypto PRIVATE flowcoin_warnings)
@@ -75,6 +74,21 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
 endif()
 
 # ---------------------------------------------------------------------------
+# SLH-DSA signature library (FIPS 205), on top of the Keccak back ends
+# ---------------------------------------------------------------------------
+
+add_library(flowcoin_slhdsa STATIC
+  src/crypto/slhdsa/fors.cpp
+  src/crypto/slhdsa/hasher.cpp
+  src/crypto/slhdsa/merkle.cpp
+  src/crypto/slhdsa/slhdsa.cpp
+  src/crypto/slhdsa/wots.cpp
+  src/crypto/slhdsa/xmss.cpp
+)
+target_include_directories(flowcoin_slhdsa PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(flowcoin_slhdsa PUBLIC flowcoin_crypto PRIVATE flowcoin_warnings)
+
+# ---------------------------------------------------------------------------
 # Utility library
 # ---------------------------------------------------------------------------
 
@@ -95,9 +109,10 @@ if(FLOWCOIN_BUILD_TESTS)
     src/test/main.cpp
     src/test/crypto_keccak_tests.cpp
     src/test/crypto_sha3_tests.cpp
+    src/test/crypto_slhdsa_internal_tests.cpp
     src/test/crypto_slhdsa_tests.cpp
   )
-  target_link_libraries(test_flowcoin PRIVATE flowcoin_crypto flowcoin_util flowcoin_warnings)
+  target_link_libraries(test_flowcoin PRIVATE flowcoin_slhdsa flowcoin_crypto flowcoin_util flowcoin_warnings)
 
   if(FLOWCOIN_X86_64)
     # The AVX-512 back end rebuilt with portable stand-ins for its intrinsics
@@ -123,5 +138,5 @@ if(FLOWCOIN_BUILD_BENCH)
   target_link_libraries(flowcoin_bench_util PRIVATE flowcoin_warnings)
 
   add_executable(bench_flowcoin src/bench/bench_flowcoin.cpp)
-  target_link_libraries(bench_flowcoin PRIVATE flowcoin_bench_util flowcoin_crypto flowcoin_warnings)
+  target_link_libraries(bench_flowcoin PRIVATE flowcoin_bench_util flowcoin_slhdsa flowcoin_crypto flowcoin_warnings)
 endif()

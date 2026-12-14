@@ -7,14 +7,16 @@
 // same seeds (openssl genpkey -pkeyopt hexseed:...) and signatures made with
 // the same opt_rand (-pkeyopt deterministic:1 or hextest-entropy:...).
 // Signatures are compared through their SHA3-256 digest to keep the vectors
-// short. Signing takes about 0.3 s, so the tests sign sparingly.
+// short. Signing takes 0.15 - 0.3 s, so the tests sign sparingly. Tests of
+// the individual building blocks are in crypto_slhdsa_internal_tests.cpp.
 
 #include <test/util/framework.h>
 #include <test/util/keccak_backends.h>
 
 #include <crypto/keccak.h>
 #include <crypto/sha3.h>
-#include <crypto/slhdsa.h>
+#include <crypto/slhdsa/hasher.h>
+#include <crypto/slhdsa/slhdsa.h>
 #include <util/strencodings.h>
 
 #include <array>
@@ -122,10 +124,10 @@ FLOW_TEST(slhdsa, every_batch_width_matches_openssl)
     // eight. Force each width on the default back end (x4 and x8 fall back
     // to narrower code where they must, so all three run on any CPU).
     struct RestoreWidth {
-        ~RestoreWidth() { slhdsa::SetBatchWidthForTesting(0); }
+        ~RestoreWidth() { slhdsa::detail::SetBatchWidthForTesting(0); }
     } restore;
     for (const unsigned width : {1U, 4U, 8U}) {
-        slhdsa::SetBatchWidthForTesting(width);
+        slhdsa::detail::SetBatchWidthForTesting(width);
         FLOW_CHECK_EQUAL(HexStr(KeyFromSeeds(SEEDS2).pk), std::string{PK2});
         Signature sig{};
         FLOW_CHECK(slhdsa::Sign(sig, Bytes("abc"), {}, Key1().sk, {}));

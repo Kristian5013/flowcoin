@@ -2,8 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit
 
-#ifndef FLOWCOIN_CRYPTO_SLHDSA_H
-#define FLOWCOIN_CRYPTO_SLHDSA_H
+#ifndef FLOWCOIN_CRYPTO_SLHDSA_SLHDSA_H
+#define FLOWCOIN_CRYPTO_SLHDSA_SLHDSA_H
 
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +21,10 @@
  * Key layouts (FIPS 205 figure 15):
  *   secret key = SK.seed || SK.prf || PK.seed || PK.root
  *   public key = PK.seed || PK.root
+ *
+ * This header is the library's interface. The other headers in this
+ * directory are internal (namespace detail) and used only by its sources
+ * and tests.
  */
 namespace flow::crypto::slhdsa {
 
@@ -75,14 +79,6 @@ bool SignInternal(std::span<uint8_t, SIGNATURE_SIZE> signature, std::span<const 
 bool VerifyInternal(std::span<const uint8_t> signature, std::span<const uint8_t> message,
                     std::span<const uint8_t, PUBLIC_KEY_SIZE> public_key) noexcept;
 
-/**
- * Tests and benchmarks only. Hash `width` inputs at a time (1, 4 or 8)
- * instead of as many as the active Keccak back end permutes in parallel;
- * 0 restores that default. Results never depend on the width. Every call
- * above reads the setting once when it starts.
- */
-void SetBatchWidthForTesting(unsigned width) noexcept;
-
 } // namespace flow::crypto::slhdsa
 
-#endif // FLOWCOIN_CRYPTO_SLHDSA_H
+#endif // FLOWCOIN_CRYPTO_SLHDSA_SLHDSA_H
