@@ -8,12 +8,12 @@
 // back end.
 
 #include <test/util/framework.h>
+#include <test/util/keccak_backends.h>
 
 #include <crypto/keccak.h>
 #include <crypto/sha3.h>
 #include <util/strencodings.h>
 
-#include <functional>
 #include <random>
 #include <string>
 #include <vector>
@@ -22,17 +22,6 @@ using namespace flow;
 using namespace flow::crypto;
 
 namespace {
-
-/** Run fn once per Keccak back end, then restore the default back end. */
-void ForEachBackend(const std::function<void()>& fn)
-{
-    const KeccakBackend& default_backend = KeccakActiveBackend();
-    for (const KeccakBackend& backend : KeccakAvailableBackends()) {
-        KeccakSelectBackend(backend.name);
-        fn();
-    }
-    KeccakSelectBackend(default_backend.name);
-}
 
 std::vector<uint8_t> Bytes(std::string_view s) { return {s.begin(), s.end()}; }
 
@@ -88,7 +77,7 @@ std::string ChainDigest(const std::string& kind)
 FLOW_TEST(sha3, fips202_known_answers)
 {
     const std::vector<uint8_t> a3(200, 0xA3); // NIST "1600-bit message" examples
-    ForEachBackend([&] {
+    test::ForEachKeccakBackend([&] {
         FLOW_CHECK_EQUAL(Sha3_256Hex({}), "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a");
         FLOW_CHECK_EQUAL(Sha3_256Hex(Bytes("abc")), "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532");
         FLOW_CHECK_EQUAL(Sha3_256Hex(a3), "79f38adec5c20307a98ef76e8324afbfd46cfd81b22e3973c65fa1bd9de31787");
@@ -111,14 +100,14 @@ FLOW_TEST(sha3, fips202_known_answers)
 FLOW_TEST(sha3, million_a)
 {
     const std::vector<uint8_t> msg(1'000'000, 'a');
-    ForEachBackend([&] {
+    test::ForEachKeccakBackend([&] {
         FLOW_CHECK_EQUAL(Sha3_256Hex(msg), "5c8875ae474a3634ba4fd55ec85bffd661f32aca75c6d699d0cdcb6c115891c1");
     });
 }
 
 FLOW_TEST(sha3, all_lengths_chain)
 {
-    ForEachBackend([] {
+    test::ForEachKeccakBackend([] {
         FLOW_CHECK_EQUAL(ChainDigest("sha3_256"), "32432ae23613ec3093a1971beedc739dab276ffb6a63bf417c895f29f6c71f1b");
         FLOW_CHECK_EQUAL(ChainDigest("sha3_512"), "c57fb5c50cdb96094c31c9c04abc8149185f125fd65c48596e78b8290fe90834");
         FLOW_CHECK_EQUAL(ChainDigest("shake128"), "373b4d26343d6366904d2eaad93a7d33a29e10b186d29286d0ee6a93c23b0932");
@@ -164,7 +153,7 @@ FLOW_TEST(sha3, incremental_matches_one_shot)
 
 FLOW_TEST(sha3, cshake_and_kmac)
 {
-    ForEachBackend([] {
+    test::ForEachKeccakBackend([] {
         // Empty N and S: cSHAKE256 is SHAKE256 (SP 800-185, section 3.3).
         std::vector<uint8_t> a(64), b(64);
         CSHAKE{136, {}, {}}.Write(StringBytes("abc")).Squeeze(a);

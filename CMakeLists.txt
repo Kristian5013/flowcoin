@@ -45,6 +45,7 @@ add_library(flowcoin_crypto STATIC
   src/crypto/cpu_features.cpp
   src/crypto/keccak.cpp
   src/crypto/sha3.cpp
+  src/crypto/slhdsa.cpp
 )
 target_include_directories(flowcoin_crypto PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(flowcoin_crypto PRIVATE flowcoin_warnings)
@@ -94,6 +95,7 @@ if(FLOWCOIN_BUILD_TESTS)
     src/test/main.cpp
     src/test/crypto_keccak_tests.cpp
     src/test/crypto_sha3_tests.cpp
+    src/test/crypto_slhdsa_tests.cpp
   )
   target_link_libraries(test_flowcoin PRIVATE flowcoin_crypto flowcoin_util flowcoin_warnings)
 

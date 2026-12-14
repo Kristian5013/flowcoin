@@ -23,7 +23,8 @@ Websites: [flowcoin.org](https://flowcoin.org) and
 ## Status
 
 Phase 1 is in progress: the cryptographic library (Keccak with scalar,
-BMI2, AVX2 and AVX-512 back ends, SHA-3/SHAKE/cSHAKE).
+BMI2, AVX2 and AVX-512 back ends, SHA-3/SHAKE/cSHAKE, SLH-DSA-SHAKE-128s
+signatures).
 
 ## Building
 

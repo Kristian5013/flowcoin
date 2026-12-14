@@ -10,6 +10,7 @@
 #include <crypto/cpu_features.h>
 #include <crypto/keccak.h>
 #include <crypto/sha3.h>
+#include <crypto/slhdsa.h>
 
 #include <array>
 #include <cstdio>
@@ -43,6 +44,16 @@ int main(int argc, char** argv)
 
     auto want = [&](const std::string& name) { return filter.empty() || name.find(filter) != std::string::npos; };
     const std::string default_backend{KeccakActiveBackend().name};
+
+    // SLH-DSA key for the sign / verify benchmarks (seeds 00 01 .. 2f).
+    std::array<uint8_t, slhdsa::SEED_SIZE> slh_seeds{};
+    for (size_t i = 0; i < slh_seeds.size(); ++i) slh_seeds[i] = static_cast<uint8_t>(i);
+    std::array<uint8_t, slhdsa::SECRET_KEY_SIZE> slh_sk{};
+    std::array<uint8_t, slhdsa::PUBLIC_KEY_SIZE> slh_pk{};
+    slhdsa::KeyGenFromSeeds(slh_seeds, slh_sk, slh_pk);
+    const std::array<uint8_t, 32> slh_msg{}; // a transaction sighash
+    std::array<uint8_t, slhdsa::SIGNATURE_SIZE> slh_sig{};
+    slhdsa::Sign(slh_sig, slh_msg, {}, slh_sk, {});
 
     bench::PrintTableHeader();
     for (const KeccakBackend& backend : KeccakAvailableBackends()) {
@@ -104,6 +115,40 @@ int main(int argc, char** argv)
                 bench::DoNotOptimize(hash.data());
             });
             bench::PrintRow(name, r);
+        }
+        if (const std::string name = "SLH-DSA-SHAKE-128s keygen" + tag; want(name)) {
+            std::array<uint8_t, slhdsa::SEED_SIZE> seeds = slh_seeds;
+            std::array<uint8_t, slhdsa::SECRET_KEY_SIZE> sk{};
+            std::array<uint8_t, slhdsa::PUBLIC_KEY_SIZE> pk{};
+            const auto r = bench::Measure(counter, [&](uint64_t n) {
+                for (uint64_t i = 0; i < n; ++i) {
+                    seeds[0] = static_cast<uint8_t>(i);
+                    slhdsa::KeyGenFromSeeds(seeds, sk, pk);
+                }
+                bench::DoNotOptimize(pk.data());
+            }, 1.0, 5);
+            bench::PrintRow(name, r);
+        }
+        if (const std::string name = "SLH-DSA-SHAKE-128s sign, 32-byte message" + tag; want(name)) {
+            std::array<uint8_t, slhdsa::SIGNATURE_SIZE> sig{};
+            std::array<uint8_t, slhdsa::N> addrnd{};
+            const auto r = bench::Measure(counter, [&](uint64_t n) {
+                for (uint64_t i = 0; i < n; ++i) {
+                    addrnd[0] = static_cast<uint8_t>(i);
+                    slhdsa::Sign(sig, slh_msg, {}, slh_sk, addrnd);
+                }
+                bench::DoNotOptimize(sig.data());
+            }, 1.0, 3);
+            bench::PrintRow(name, r);
+        }
+        if (const std::string name = "SLH-DSA-SHAKE-128s verify, 32-byte message" + tag; want(name)) {
+            bool ok = true;
+            const auto r = bench::Measure(counter, [&](uint64_t n) {
+                for (uint64_t i = 0; i < n; ++i) ok &= slhdsa::Verify(slh_sig, slh_msg, {}, slh_pk);
+                bench::DoNotOptimize(&ok);
+            });
+            bench::PrintRow(name, r);
+            if (!ok) std::printf("ERROR: SLH-DSA verification failed\n");
         }
     }
     KeccakSelectBackend(default_backend);

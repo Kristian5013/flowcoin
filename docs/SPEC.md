@@ -86,6 +86,21 @@ hashing.
   locked to the same public key share one signature. The sighash commits to
   every input, every spent amount and every spent script.
 
+Implementation (`src/crypto/slhdsa.cpp`): FIPS 205, with XMSS and FORS trees
+built level by level. This gives the same output with no recursion and lines
+up independent hashes for the SIMD back ends. Every signature is verified
+before it is returned, which costs about 0.1% of signing time. This guards
+against fault attacks that would otherwise leak a one-time key used for two
+messages. The implementation matches OpenSSL 4.0.3 byte for byte: on fixed
+vectors in the unit tests, and on random keys, messages and contexts through
+both the pure and the internal interface.
+
+| One core, Core Ultra 9 275HX | FlowCoin | OpenSSL 4.0.3 |
+|------------------------------|----------|---------------|
+| Key generation               | 40.2 ms  | 51.2 ms       |
+| Signing                      | 304 ms   | 392 ms        |
+| Verification                 | 0.28 ms  | 0.41 ms       |
+
 ### 2.4 Mnemonic and key derivation
 
 - 24 words (256-bit entropy), BIP-39 English word list.
