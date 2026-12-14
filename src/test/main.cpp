@@ -6,6 +6,7 @@
 
 #include <crypto/cpu_features.h>
 #include <crypto/keccak.h>
+#include <crypto/mlkem/backend.h>
 
 #include <chrono>
 #include <cstdio>
@@ -42,8 +43,14 @@ int main(int argc, char** argv)
     for (const auto& backend : crypto::KeccakAvailableBackends()) {
         std::printf(" %.*s", static_cast<int>(backend.name.size()), backend.name.data());
     }
-    std::printf(" (default: %.*s)\n\n", static_cast<int>(crypto::KeccakActiveBackend().name.size()),
+    std::printf(" (default: %.*s)\n", static_cast<int>(crypto::KeccakActiveBackend().name.size()),
                 crypto::KeccakActiveBackend().name.data());
+    std::printf("ML-KEM kernel back ends:");
+    for (const auto& backend : crypto::mlkem::detail::AvailableBackends()) {
+        std::printf(" %.*s", static_cast<int>(backend.name.size()), backend.name.data());
+    }
+    std::printf(" (default: %.*s)\n\n", static_cast<int>(crypto::mlkem::detail::ActiveBackend().name.size()),
+                crypto::mlkem::detail::ActiveBackend().name.data());
 
     int run = 0, failed = 0;
     for (const test::TestCase& tc : test::Registry()) {

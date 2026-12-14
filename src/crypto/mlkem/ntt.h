@@ -3,16 +3,14 @@
 // file LICENSE or https://opensource.org/license/mit
 
 // Internal: the number-theoretic transform and multiplication in the NTT
-// domain (FIPS 203 section 4.3).
+// domain (FIPS 203 section 4.3). The functions run on the active back end
+// (backend.h); every back end gives bit-identical results.
 
 #ifndef FLOWCOIN_CRYPTO_MLKEM_NTT_H
 #define FLOWCOIN_CRYPTO_MLKEM_NTT_H
 
 #include <crypto/mlkem/params.h>
 #include <crypto/mlkem/poly.h>
-
-#include <array>
-#include <cstdint>
 
 namespace flow::crypto::mlkem::detail {
 
@@ -29,16 +27,9 @@ void Ntt(Poly& p) noexcept;
 void InvNttMont(Poly& p) noexcept;
 
 /**
- * b[2i + 1] * gamma_i for i = 0 .. 127, the one product of BaseCaseMultiply
- * (algorithm 12) that depends on b alone. A vector that is multiplied by
- * every row of a matrix gets its cache computed once.
+ * The cache of b (poly.h), for |coefficients of b| <= (q-1)/2: the even
+ * coefficients copied, the odd ones times gamma_i with |result| < q.
  */
-struct PolyMulCache {
-    alignas(32) int16_t coeffs[DEGREE / 2];
-};
-using PolyVecMulCache = std::array<PolyMulCache, K>;
-
-/** The cache of b, for |coefficients of b| <= (q-1)/2. Output: |cache| < q. */
 void ComputeMulCache(const Poly& b, PolyMulCache& cache) noexcept;
 void ComputeMulCache(const PolyVec& b, PolyVecMulCache& cache) noexcept;
 

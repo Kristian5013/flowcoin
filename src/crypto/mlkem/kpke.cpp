@@ -21,6 +21,21 @@
 // local struct that wipes itself on the way out.
 
 namespace flow::crypto::mlkem::detail {
+namespace {
+
+/** r += a. */
+void PolyAdd(Poly& r, const Poly& a) noexcept
+{
+    for (size_t i = 0; i < DEGREE; ++i) r.coeffs[i] = static_cast<int16_t>(r.coeffs[i] + a.coeffs[i]);
+}
+
+/** r = a - b. */
+void PolySub(Poly& r, const Poly& a, const Poly& b) noexcept
+{
+    for (size_t i = 0; i < DEGREE; ++i) r.coeffs[i] = static_cast<int16_t>(a.coeffs[i] - b.coeffs[i]);
+}
+
+} // namespace
 
 void PkeKeyGen(const uint8_t d[SYM_SIZE], uint8_t ek[ENCAPSULATION_KEY_SIZE], uint8_t dk[POLYVEC_BYTES]) noexcept
 {

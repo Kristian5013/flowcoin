@@ -3,7 +3,8 @@
 // file LICENSE or https://opensource.org/license/mit
 
 // Internal: polynomials of R_q = Z_q[X] / (X^256 + 1), vectors and
-// matrices of them, and their coefficient-wise operations.
+// matrices of them. Types only, so that the SIMD kernels can include it
+// (see backend.h).
 
 #ifndef FLOWCOIN_CRYPTO_MLKEM_POLY_H
 #define FLOWCOIN_CRYPTO_MLKEM_POLY_H
@@ -28,17 +29,16 @@ using PolyVec = std::array<Poly, K>;
 /** K x K, stored by rows. */
 using PolyMatrix = std::array<PolyVec, K>;
 
-/** r += a. */
-inline void PolyAdd(Poly& r, const Poly& a) noexcept
-{
-    for (size_t i = 0; i < DEGREE; ++i) r.coeffs[i] = static_cast<int16_t>(r.coeffs[i] + a.coeffs[i]);
-}
-
-/** r = a - b. */
-inline void PolySub(Poly& r, const Poly& a, const Poly& b) noexcept
-{
-    for (size_t i = 0; i < DEGREE; ++i) r.coeffs[i] = static_cast<int16_t>(a.coeffs[i] - b.coeffs[i]);
-}
+/**
+ * A factor b of products in the NTT domain, prepared for them: b with each
+ * odd coefficient b[2i + 1] multiplied by gamma_i, the one product of
+ * BaseCaseMultiply (algorithm 12) that depends on b alone. A vector that is
+ * multiplied by every row of a matrix is prepared once. See ntt.h.
+ */
+struct PolyMulCache {
+    alignas(32) int16_t coeffs[DEGREE];
+};
+using PolyVecMulCache = std::array<PolyMulCache, K>;
 
 } // namespace flow::crypto::mlkem::detail
 

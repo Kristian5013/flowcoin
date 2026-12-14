@@ -104,6 +104,7 @@ target_link_libraries(flowcoin_slhdsa PUBLIC flowcoin_crypto PRIVATE flowcoin_wa
 # ---------------------------------------------------------------------------
 
 add_library(flowcoin_mlkem STATIC
+  src/crypto/mlkem/backend.cpp
   src/crypto/mlkem/encoding.cpp
   src/crypto/mlkem/kpke.cpp
   src/crypto/mlkem/mlkem.cpp
@@ -112,6 +113,23 @@ add_library(flowcoin_mlkem STATIC
 )
 target_include_directories(flowcoin_mlkem PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(flowcoin_mlkem PUBLIC flowcoin_crypto PRIVATE flowcoin_warnings)
+
+# The AVX2 kernels, in an object library of their own so that -mavx2
+# applies to exactly these files; backend.cpp selects them only on CPUs
+# with AVX2.
+if(FLOWCOIN_X86_64)
+  add_library(flowcoin_mlkem_avx2 OBJECT
+    src/crypto/mlkem/encoding_avx2.cpp
+    src/crypto/mlkem/ntt_avx2.cpp
+    src/crypto/mlkem/sampling_avx2.cpp
+  )
+  target_include_directories(flowcoin_mlkem_avx2 PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_compile_definitions(flowcoin_mlkem_avx2 PRIVATE FLOWCOIN_MLKEM_HAVE_AVX2)
+  target_compile_options(flowcoin_mlkem_avx2 PRIVATE -mavx2)
+  target_link_libraries(flowcoin_mlkem_avx2 PRIVATE flowcoin_warnings)
+  target_sources(flowcoin_mlkem PRIVATE $<TARGET_OBJECTS:flowcoin_mlkem_avx2>)
+  target_compile_definitions(flowcoin_mlkem PRIVATE FLOWCOIN_MLKEM_HAVE_AVX2)
+endif()
 
 # ---------------------------------------------------------------------------
 # Utility library

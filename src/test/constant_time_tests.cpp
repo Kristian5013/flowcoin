@@ -10,6 +10,7 @@
 
 #include <test/util/framework.h>
 #include <test/util/keccak_backends.h>
+#include <test/util/mlkem_backends.h>
 
 #include <crypto/ct.h>
 #include <crypto/mlkem/mlkem.h>
@@ -68,9 +69,9 @@ void CheckMlkem768()
 
 FLOW_TEST(constant_time, mlkem768)
 {
-    // Each back end at its own batch width, then every width on the
-    // default back end.
-    test::ForEachKeccakBackend(CheckMlkem768);
+    // Every kernel back end with every Keccak back end, each at its own
+    // batch width; then every width on the default back ends.
+    test::ForEachMlkemBackend([] { test::ForEachKeccakBackend(CheckMlkem768); });
     struct RestoreWidth {
         ~RestoreWidth() { mlkem::detail::SetBatchWidthForTesting(0); }
     } restore;

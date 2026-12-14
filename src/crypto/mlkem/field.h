@@ -44,11 +44,13 @@ constexpr int16_t MontgomeryMul(int16_t a, int16_t b) noexcept
     return MontgomeryReduce(int32_t{a} * b);
 }
 
+/** round(2^26 / q), the multiplier of BarrettReduce. */
+inline constexpr int32_t BARRETT_V{((1 << 26) + Q / 2) / Q};
+
 /** Barrett reduction: the representative of a mod q in [-(q-1)/2, (q-1)/2], for every int16_t a. */
 constexpr int16_t BarrettReduce(int16_t a) noexcept
 {
-    constexpr int32_t V{((1 << 26) + Q / 2) / Q}; // round(2^26 / q)
-    const int16_t t = static_cast<int16_t>((V * a + (1 << 25)) >> 26); // round(a / q)
+    const int16_t t = static_cast<int16_t>((BARRETT_V * a + (1 << 25)) >> 26); // round(a / q)
     return static_cast<int16_t>(a - t * Q);
 }
 
@@ -120,7 +122,16 @@ inline constexpr int16_t MONT_R{ToMontgomery(1 << 16)};
  */
 inline constexpr int16_t INVNTT_SCALE{ToMontgomery(ModQ(int64_t{3303} * (1 << 16)))};
 
+/**
+ * The twiddle factor of the last layer of NTT^-1 with that scaling:
+ * MontgomeryMul(x, INVNTT_LAST_ZETA) = MontgomeryMul(MontgomeryMul(x,
+ * NTT_ZETAS[1]), INVNTT_SCALE) mod q.
+ */
+inline constexpr int16_t INVNTT_LAST_ZETA{
+    ToMontgomery(ModQ(int64_t{PowModQ(ZETA, BitRev7(1))} * 3303 % Q * (1 << 16)))};
+
 static_assert(ModQ(int64_t{3303} * 128) == 1);
+static_assert(ModQ(int64_t{INVNTT_LAST_ZETA} * (1 << 16)) == ModQ(int64_t{NTT_ZETAS[1]} * INVNTT_SCALE));
 static_assert(PowModQ(ZETA, 128) == Q - 1); // zeta^128 = -1: zeta is a primitive 256-th root of unity
 // Values from the CRYSTALS-Kyber reference implementation, as a cross-check.
 static_assert(NTT_ZETAS[0] == -1044 && NTT_ZETAS[1] == -758 && MONT_R == 1353 && INVNTT_SCALE == 1441);

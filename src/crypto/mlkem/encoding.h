@@ -3,7 +3,8 @@
 // file LICENSE or https://opensource.org/license/mit
 
 // Internal: compression and byte encoding of polynomials (FIPS 203
-// section 4.2.1, algorithms 5 and 6).
+// section 4.2.1, algorithms 5 and 6). The functions on polynomials run on
+// the active back end (backend.h); every back end gives the same results.
 
 #ifndef FLOWCOIN_CRYPTO_MLKEM_ENCODING_H
 #define FLOWCOIN_CRYPTO_MLKEM_ENCODING_H

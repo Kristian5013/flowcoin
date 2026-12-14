@@ -5,6 +5,7 @@
 #include <crypto/mlkem/encoding.h>
 
 #include <crypto/ct.h>
+#include <crypto/mlkem/backend.h>
 #include <crypto/mlkem/field.h>
 
 #include <numeric>
@@ -52,14 +53,30 @@ void Unpack(const uint8_t* in, StoreFn store) noexcept
     }
 }
 
+/** ByteEncode_d(Compress_d(a)), each coefficient reduced to [0, q) first. */
+template <unsigned D>
+void CompressEncodeAny(const Poly& a, uint8_t* out) noexcept
+{
+    Pack<D>(out, [&](size_t i) { return Compress<D>(static_cast<uint16_t>(Canonical(a.coeffs[i]))); });
+}
+
+/** Decompress_d(ByteDecode_d(in)). */
+template <unsigned D>
+void DecodeDecompressAny(const uint8_t* in, Poly& a) noexcept
+{
+    Unpack<D>(in, [&](size_t i, uint16_t value) { a.coeffs[i] = static_cast<int16_t>(Decompress<D>(value)); });
+}
+
 } // namespace
 
-void EncodePoly12(const Poly& a, uint8_t out[POLY_BYTES]) noexcept
+namespace portable {
+
+void EncodePoly12(const Poly& a, uint8_t* out) noexcept
 {
     Pack<12>(out, [&](size_t i) { return static_cast<uint16_t>(Canonical(a.coeffs[i])); });
 }
 
-void DecodePoly12(const uint8_t in[POLY_BYTES], Poly& a) noexcept
+void DecodePoly12(const uint8_t* in, Poly& a) noexcept
 {
     Unpack<12>(in, [&](size_t i, uint16_t value) {
         // value < 2^12 < 2q, so one conditional subtraction of q reduces
@@ -69,31 +86,19 @@ void DecodePoly12(const uint8_t in[POLY_BYTES], Poly& a) noexcept
     });
 }
 
-bool IsReducedPoly12(const uint8_t in[POLY_BYTES]) noexcept
+bool IsReducedPoly12(const uint8_t* in) noexcept
 {
     uint32_t too_large = 0;
     Unpack<12>(in, [&](size_t, uint16_t value) { too_large |= (uint32_t{Q} - 1 - value) >> 31; });
     return too_large == 0;
 }
 
-template <unsigned D>
-void CompressEncode(const Poly& a, uint8_t out[EncodedSize(D)]) noexcept
-{
-    Pack<D>(out, [&](size_t i) { return Compress<D>(static_cast<uint16_t>(Canonical(a.coeffs[i]))); });
-}
+void CompressEncodeDu(const Poly& a, uint8_t* out) noexcept { CompressEncodeAny<DU>(a, out); }
+void CompressEncodeDv(const Poly& a, uint8_t* out) noexcept { CompressEncodeAny<DV>(a, out); }
+void DecodeDecompressDu(const uint8_t* in, Poly& a) noexcept { DecodeDecompressAny<DU>(in, a); }
+void DecodeDecompressDv(const uint8_t* in, Poly& a) noexcept { DecodeDecompressAny<DV>(in, a); }
 
-template <unsigned D>
-void DecodeDecompress(const uint8_t in[EncodedSize(D)], Poly& a) noexcept
-{
-    Unpack<D>(in, [&](size_t i, uint16_t value) { a.coeffs[i] = static_cast<int16_t>(Decompress<D>(value)); });
-}
-
-template void CompressEncode<DU>(const Poly&, uint8_t*) noexcept;
-template void CompressEncode<DV>(const Poly&, uint8_t*) noexcept;
-template void DecodeDecompress<DU>(const uint8_t*, Poly&) noexcept;
-template void DecodeDecompress<DV>(const uint8_t*, Poly&) noexcept;
-
-void MessageToPoly(const uint8_t m[SYM_SIZE], Poly& a) noexcept
+void MessageToPoly(const uint8_t* m, Poly& a) noexcept
 {
     for (size_t i = 0; i < SYM_SIZE; ++i) {
         for (unsigned j = 0; j < 8; ++j) {
@@ -105,9 +110,48 @@ void MessageToPoly(const uint8_t m[SYM_SIZE], Poly& a) noexcept
     }
 }
 
-void PolyToMessage(const Poly& a, uint8_t m[SYM_SIZE]) noexcept
+void PolyToMessage(const Poly& a, uint8_t* m) noexcept
 {
     Pack<1>(m, [&](size_t i) { return Compress<1>(static_cast<uint16_t>(Canonical(a.coeffs[i]))); });
 }
+
+} // namespace portable
+
+void EncodePoly12(const Poly& a, uint8_t out[POLY_BYTES]) noexcept { ActiveBackend().encode_poly12(a, out); }
+
+void DecodePoly12(const uint8_t in[POLY_BYTES], Poly& a) noexcept { ActiveBackend().decode_poly12(in, a); }
+
+bool IsReducedPoly12(const uint8_t in[POLY_BYTES]) noexcept { return ActiveBackend().is_reduced_poly12(in); }
+
+static_assert(DU != DV);
+
+template <unsigned D>
+void CompressEncode(const Poly& a, uint8_t out[EncodedSize(D)]) noexcept
+{
+    if constexpr (D == DU) {
+        ActiveBackend().compress_encode_du(a, out);
+    } else {
+        ActiveBackend().compress_encode_dv(a, out);
+    }
+}
+
+template <unsigned D>
+void DecodeDecompress(const uint8_t in[EncodedSize(D)], Poly& a) noexcept
+{
+    if constexpr (D == DU) {
+        ActiveBackend().decode_decompress_du(in, a);
+    } else {
+        ActiveBackend().decode_decompress_dv(in, a);
+    }
+}
+
+template void CompressEncode<DU>(const Poly&, uint8_t*) noexcept;
+template void CompressEncode<DV>(const Poly&, uint8_t*) noexcept;
+template void DecodeDecompress<DU>(const uint8_t*, Poly&) noexcept;
+template void DecodeDecompress<DV>(const uint8_t*, Poly&) noexcept;
+
+void MessageToPoly(const uint8_t m[SYM_SIZE], Poly& a) noexcept { ActiveBackend().message_to_poly(m, a); }
+
+void PolyToMessage(const Poly& a, uint8_t m[SYM_SIZE]) noexcept { ActiveBackend().poly_to_message(a, m); }
 
 } // namespace flow::crypto::mlkem::detail

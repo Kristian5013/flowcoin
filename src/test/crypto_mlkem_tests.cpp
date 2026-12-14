@@ -10,6 +10,7 @@
 #include <test/data/mlkem768_acvp.h>
 #include <test/util/framework.h>
 #include <test/util/keccak_backends.h>
+#include <test/util/mlkem_backends.h>
 
 #include <crypto/mlkem/mlkem.h>
 #include <crypto/mlkem/sampling.h>
@@ -18,6 +19,7 @@
 
 #include <array>
 #include <charconv>
+#include <functional>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -31,6 +33,12 @@ using namespace flow::crypto::mlkem;
 namespace {
 
 using Bytes = std::vector<uint8_t>;
+
+/** Run fn with every combination of Keccak and ML-KEM kernel back ends. */
+void ForEachBackend(const std::function<void()>& fn)
+{
+    test::ForEachMlkemBackend([&] { test::ForEachKeccakBackend(fn); });
+}
 
 /** One line of mlkem768_acvp.txt: the kind of case, its ACVP tcId and its hex fields. */
 struct AcvpCase {
@@ -103,7 +111,7 @@ FLOW_TEST(mlkem, acvp_vector_file)
 
 FLOW_TEST(mlkem, acvp_key_generation)
 {
-    test::ForEachKeccakBackend([] {
+    ForEachBackend([] {
         for (const AcvpCase& c : AcvpCases()) {
             if (c.kind != "keygen") continue;
             // d z H(ek) H(dk)
@@ -124,7 +132,7 @@ FLOW_TEST(mlkem, acvp_key_generation)
 
 FLOW_TEST(mlkem, acvp_encapsulation)
 {
-    test::ForEachKeccakBackend([] {
+    ForEachBackend([] {
         for (const AcvpCase& c : AcvpCases()) {
             if (c.kind != "encaps") continue;
             // ek m H(c) K
@@ -141,7 +149,7 @@ FLOW_TEST(mlkem, acvp_decapsulation)
 {
     // Half of the ciphertexts are modified; their expected key is the
     // implicit rejection key.
-    test::ForEachKeccakBackend([] {
+    ForEachBackend([] {
         for (const AcvpCase& c : AcvpCases()) {
             if (c.kind != "decaps") continue;
             // dk c K
@@ -154,24 +162,26 @@ FLOW_TEST(mlkem, acvp_decapsulation)
 
 FLOW_TEST(mlkem, acvp_key_checks)
 {
-    for (const AcvpCase& c : AcvpCases()) {
-        if (c.kind == "ekcheck") {
-            // ek valid
-            const bool valid = c.fields[1] == Bytes{1};
-            FLOW_CHECK_EQUAL(CheckEncapsulationKey(Fixed<ENCAPSULATION_KEY_SIZE>(c.fields[0])), valid);
-            std::array<uint8_t, ENCAPSULATION_SEED_SIZE> m{};
-            std::array<uint8_t, CIPHERTEXT_SIZE> ct;
-            std::array<uint8_t, SHARED_SECRET_SIZE> key;
-            FLOW_CHECK_EQUAL(Encapsulate(Fixed<ENCAPSULATION_KEY_SIZE>(c.fields[0]), m, ct, key), valid);
-        } else if (c.kind == "dkcheck") {
-            // dk valid
-            const bool valid = c.fields[1] == Bytes{1};
-            FLOW_CHECK_EQUAL(CheckDecapsulationKey(Fixed<DECAPSULATION_KEY_SIZE>(c.fields[0])), valid);
-            std::array<uint8_t, CIPHERTEXT_SIZE> ct{};
-            std::array<uint8_t, SHARED_SECRET_SIZE> key;
-            FLOW_CHECK_EQUAL(Decapsulate(Fixed<DECAPSULATION_KEY_SIZE>(c.fields[0]), ct, key), valid);
+    test::ForEachMlkemBackend([] {
+        for (const AcvpCase& c : AcvpCases()) {
+            if (c.kind == "ekcheck") {
+                // ek valid
+                const bool valid = c.fields[1] == Bytes{1};
+                FLOW_CHECK_EQUAL(CheckEncapsulationKey(Fixed<ENCAPSULATION_KEY_SIZE>(c.fields[0])), valid);
+                std::array<uint8_t, ENCAPSULATION_SEED_SIZE> m{};
+                std::array<uint8_t, CIPHERTEXT_SIZE> ct;
+                std::array<uint8_t, SHARED_SECRET_SIZE> key;
+                FLOW_CHECK_EQUAL(Encapsulate(Fixed<ENCAPSULATION_KEY_SIZE>(c.fields[0]), m, ct, key), valid);
+            } else if (c.kind == "dkcheck") {
+                // dk valid
+                const bool valid = c.fields[1] == Bytes{1};
+                FLOW_CHECK_EQUAL(CheckDecapsulationKey(Fixed<DECAPSULATION_KEY_SIZE>(c.fields[0])), valid);
+                std::array<uint8_t, CIPHERTEXT_SIZE> ct{};
+                std::array<uint8_t, SHARED_SECRET_SIZE> key;
+                FLOW_CHECK_EQUAL(Decapsulate(Fixed<DECAPSULATION_KEY_SIZE>(c.fields[0]), ct, key), valid);
+            }
         }
-    }
+    });
 }
 
 namespace {
@@ -215,6 +225,12 @@ constexpr std::string_view CHAINED_DIGEST{"ca6dab9b7c1e511af907103430c8462902390
 FLOW_TEST(mlkem, chained_operations_match_openssl)
 {
     FLOW_CHECK_EQUAL(ChainedDigest(), std::string{CHAINED_DIGEST});
+}
+
+FLOW_TEST(mlkem, every_backend_matches_openssl)
+{
+    // Every kernel back end with every Keccak back end.
+    ForEachBackend([] { FLOW_CHECK_EQUAL(ChainedDigest(), std::string{CHAINED_DIGEST}); });
 }
 
 FLOW_TEST(mlkem, every_batch_width_matches_openssl)
@@ -262,78 +278,84 @@ void SetValue12(std::span<uint8_t> encoding, size_t index, uint32_t value)
 
 FLOW_TEST(mlkem, encapsulation_key_check)
 {
-    // Every value of t must be below q; rho is not constrained.
-    const TestKeys keys = MakeTestKeys();
-    FLOW_CHECK(CheckEncapsulationKey(keys.ek));
-    const std::array<uint8_t, ENCAPSULATION_SEED_SIZE> m{};
-    for (const size_t index : {0, 1, 2, 255, 256, 257, 511, 512, 766, 767}) {
-        for (const uint32_t value : {3328u, 3329u, 3330u, 4095u}) {
-            auto ek = keys.ek;
-            SetValue12(ek, index, value);
-            const bool valid = value < 3329;
-            FLOW_CHECK_EQUAL(CheckEncapsulationKey(ek), valid);
-            std::array<uint8_t, CIPHERTEXT_SIZE> ct;
-            std::array<uint8_t, SHARED_SECRET_SIZE> key;
-            ct.fill(0xAA);
-            key.fill(0xAA);
-            FLOW_CHECK_EQUAL(Encapsulate(ek, m, ct, key), valid);
-            if (!valid) FLOW_CHECK(ct == decltype(ct){} && key == decltype(key){}); // zeroed
+    test::ForEachMlkemBackend([] {
+        // Every value of t must be below q; rho is not constrained.
+        const TestKeys keys = MakeTestKeys();
+        FLOW_CHECK(CheckEncapsulationKey(keys.ek));
+        const std::array<uint8_t, ENCAPSULATION_SEED_SIZE> m{};
+        for (const size_t index : {0, 1, 2, 255, 256, 257, 511, 512, 766, 767}) {
+            for (const uint32_t value : {3328u, 3329u, 3330u, 4095u}) {
+                auto ek = keys.ek;
+                SetValue12(ek, index, value);
+                const bool valid = value < 3329;
+                FLOW_CHECK_EQUAL(CheckEncapsulationKey(ek), valid);
+                std::array<uint8_t, CIPHERTEXT_SIZE> ct;
+                std::array<uint8_t, SHARED_SECRET_SIZE> key;
+                ct.fill(0xAA);
+                key.fill(0xAA);
+                FLOW_CHECK_EQUAL(Encapsulate(ek, m, ct, key), valid);
+                if (!valid) FLOW_CHECK(ct == decltype(ct){} && key == decltype(key){}); // zeroed
+            }
         }
-    }
-    auto ek = keys.ek;
-    ek[ENCAPSULATION_KEY_SIZE - 1] ^= 0xFF; // in rho
-    FLOW_CHECK(CheckEncapsulationKey(ek));
+        auto ek = keys.ek;
+        ek[ENCAPSULATION_KEY_SIZE - 1] ^= 0xFF; // in rho
+        FLOW_CHECK(CheckEncapsulationKey(ek));
+    });
 }
 
 FLOW_TEST(mlkem, decapsulation_key_check)
 {
-    // The check covers the encapsulation key held in dk and its hash, not s or z.
-    const TestKeys keys = MakeTestKeys();
-    FLOW_CHECK(CheckDecapsulationKey(keys.dk));
-    std::array<uint8_t, CIPHERTEXT_SIZE> ct;
-    std::array<uint8_t, SHARED_SECRET_SIZE> key;
-    FLOW_CHECK(Encapsulate(keys.ek, std::array<uint8_t, ENCAPSULATION_SEED_SIZE>{}, ct, key));
+    test::ForEachMlkemBackend([] {
+        // The check covers the encapsulation key held in dk and its hash, not s or z.
+        const TestKeys keys = MakeTestKeys();
+        FLOW_CHECK(CheckDecapsulationKey(keys.dk));
+        std::array<uint8_t, CIPHERTEXT_SIZE> ct;
+        std::array<uint8_t, SHARED_SECRET_SIZE> key;
+        FLOW_CHECK(Encapsulate(keys.ek, std::array<uint8_t, ENCAPSULATION_SEED_SIZE>{}, ct, key));
 
-    constexpr size_t EK_START{1152}, HASH_START{1152 + 1184}, Z_START{1152 + 1184 + 32};
-    for (const size_t pos : {EK_START, EK_START + 600, HASH_START - 1, HASH_START, Z_START - 1}) {
-        auto dk = keys.dk;
-        dk[pos] ^= 0x01;
-        FLOW_CHECK(!CheckDecapsulationKey(dk));
-        std::array<uint8_t, SHARED_SECRET_SIZE> out;
-        out.fill(0xAA);
-        FLOW_CHECK(!Decapsulate(dk, ct, out));
-        FLOW_CHECK(out == decltype(out){});
-    }
-    // A changed s no longer decrypts the ciphertext, so decapsulation
-    // returns the rejection key; a changed z only changes rejection keys.
-    for (const size_t pos : {size_t{0}, EK_START - 1, Z_START, DECAPSULATION_KEY_SIZE - 1}) {
-        auto dk = keys.dk;
-        dk[pos] ^= 0x01;
-        FLOW_CHECK(CheckDecapsulationKey(dk));
-        std::array<uint8_t, SHARED_SECRET_SIZE> out;
-        FLOW_CHECK(Decapsulate(dk, ct, out));
-        FLOW_CHECK_EQUAL(out == key, pos >= Z_START);
-    }
+        constexpr size_t EK_START{1152}, HASH_START{1152 + 1184}, Z_START{1152 + 1184 + 32};
+        for (const size_t pos : {EK_START, EK_START + 600, HASH_START - 1, HASH_START, Z_START - 1}) {
+            auto dk = keys.dk;
+            dk[pos] ^= 0x01;
+            FLOW_CHECK(!CheckDecapsulationKey(dk));
+            std::array<uint8_t, SHARED_SECRET_SIZE> out;
+            out.fill(0xAA);
+            FLOW_CHECK(!Decapsulate(dk, ct, out));
+            FLOW_CHECK(out == decltype(out){});
+        }
+        // A changed s no longer decrypts the ciphertext, so decapsulation
+        // returns the rejection key; a changed z only changes rejection keys.
+        for (const size_t pos : {size_t{0}, EK_START - 1, Z_START, DECAPSULATION_KEY_SIZE - 1}) {
+            auto dk = keys.dk;
+            dk[pos] ^= 0x01;
+            FLOW_CHECK(CheckDecapsulationKey(dk));
+            std::array<uint8_t, SHARED_SECRET_SIZE> out;
+            FLOW_CHECK(Decapsulate(dk, ct, out));
+            FLOW_CHECK_EQUAL(out == key, pos >= Z_START);
+        }
+    });
 }
 
 FLOW_TEST(mlkem, implicit_rejection)
 {
-    // Any change to a ciphertext gives K-bar = J(z || c) instead of the key.
-    const TestKeys keys = MakeTestKeys();
-    std::array<uint8_t, CIPHERTEXT_SIZE> ct;
-    std::array<uint8_t, SHARED_SECRET_SIZE> sent, received;
-    FLOW_CHECK(Encapsulate(keys.ek, std::array<uint8_t, ENCAPSULATION_SEED_SIZE>{1, 2, 3}, ct, sent));
-    FLOW_CHECK(Decapsulate(keys.dk, ct, received) && received == sent);
+    test::ForEachMlkemBackend([] {
+        // Any change to a ciphertext gives K-bar = J(z || c) instead of the key.
+        const TestKeys keys = MakeTestKeys();
+        std::array<uint8_t, CIPHERTEXT_SIZE> ct;
+        std::array<uint8_t, SHARED_SECRET_SIZE> sent, received;
+        FLOW_CHECK(Encapsulate(keys.ek, std::array<uint8_t, ENCAPSULATION_SEED_SIZE>{1, 2, 3}, ct, sent));
+        FLOW_CHECK(Decapsulate(keys.dk, ct, received) && received == sent);
 
-    const std::span<const uint8_t> z = std::span{keys.dk}.last(32);
-    for (const size_t pos : {size_t{0}, size_t{1}, size_t{479}, size_t{959}, size_t{960}, CIPHERTEXT_SIZE - 1}) {
-        for (const uint8_t flip : {0x01, 0x80}) {
-            auto forged = ct;
-            forged[pos] ^= flip;
-            FLOW_CHECK(Decapsulate(keys.dk, forged, received));
-            std::array<uint8_t, SHARED_SECRET_SIZE> expected;
-            SHAKE256{}.Write(z).Write(forged).Squeeze(expected);
-            FLOW_CHECK(received == expected);
+        const std::span<const uint8_t> z = std::span{keys.dk}.last(32);
+        for (const size_t pos : {size_t{0}, size_t{1}, size_t{479}, size_t{959}, size_t{960}, CIPHERTEXT_SIZE - 1}) {
+            for (const uint8_t flip : {0x01, 0x80}) {
+                auto forged = ct;
+                forged[pos] ^= flip;
+                FLOW_CHECK(Decapsulate(keys.dk, forged, received));
+                std::array<uint8_t, SHARED_SECRET_SIZE> expected;
+                SHAKE256{}.Write(z).Write(forged).Squeeze(expected);
+                FLOW_CHECK(received == expected);
+            }
         }
-    }
+    });
 }

@@ -7,6 +7,7 @@
 #include <crypto/cleanse.h>
 #include <crypto/common.h>
 #include <crypto/keccak.h>
+#include <crypto/mlkem/backend.h>
 #include <crypto/sha3.h>
 
 #include <algorithm>
@@ -14,6 +15,55 @@
 #include <atomic>
 
 namespace flow::crypto::mlkem::detail {
+
+namespace portable {
+
+size_t RejectionSample(const uint8_t* buf, size_t len, Poly& a, size_t count) noexcept
+{
+    // The XOF output is public (it depends on rho alone), so the running
+    // time may depend on it. The comparisons are unpredictable, though (19%
+    // of the values are rejected), so the main loop does not branch on
+    // them: it stores every value and advances the count past the ones
+    // below q. Both stores of a group stay inside the polynomial as long as
+    // the count is at most 254 when the group starts.
+    size_t pos = 0;
+    for (; pos + 3 <= len && count <= DEGREE - 2; pos += 3) {
+        const auto d1 = static_cast<uint16_t>(buf[pos] | (buf[pos + 1] & 0x0F) << 8);
+        const auto d2 = static_cast<uint16_t>(buf[pos + 1] >> 4 | buf[pos + 2] << 4);
+        a.coeffs[count] = static_cast<int16_t>(d1);
+        count += d1 < Q;
+        a.coeffs[count] = static_cast<int16_t>(d2);
+        count += d2 < Q;
+    }
+    // The last coefficient, as algorithm 7 writes it.
+    for (; pos + 3 <= len && count < DEGREE; pos += 3) {
+        const auto d1 = static_cast<uint16_t>(buf[pos] | (buf[pos + 1] & 0x0F) << 8);
+        const auto d2 = static_cast<uint16_t>(buf[pos + 1] >> 4 | buf[pos + 2] << 4);
+        if (d1 < Q) a.coeffs[count++] = static_cast<int16_t>(d1);
+        if (d2 < Q && count < DEGREE) a.coeffs[count++] = static_cast<int16_t>(d2);
+    }
+    return count;
+}
+
+void SamplePolyCbd2(const uint8_t* in, Poly& a) noexcept
+{
+    // Coefficient i is (b[4i] + b[4i+1]) - (b[4i+2] + b[4i+3]) for the bits
+    // b of the input, least significant first. Sixteen coefficients per
+    // 64-bit word: first add the bits of each pair.
+    constexpr uint64_t EVEN_BITS{0x5555555555555555};
+    for (size_t w = 0; w < DEGREE / 16; ++w) {
+        const uint64_t t = ReadLE64(in + 8 * w);
+        const uint64_t pair_sums = (t & EVEN_BITS) + ((t >> 1) & EVEN_BITS);
+        for (unsigned j = 0; j < 16; ++j) {
+            const auto x = static_cast<int16_t>((pair_sums >> (4 * j)) & 3);
+            const auto y = static_cast<int16_t>((pair_sums >> (4 * j + 2)) & 3);
+            a.coeffs[16 * w + j] = static_cast<int16_t>(x - y);
+        }
+    }
+}
+
+} // namespace portable
+
 namespace {
 
 std::atomic<unsigned> g_width_for_testing{0};
@@ -75,6 +125,7 @@ void SampleNttWays(const uint8_t rho[SYM_SIZE], const uint16_t* index, Poly* con
     for (unsigned w = 0; w < WAYS; ++w) st[WAYS * INDEX_LANE + w] = index[w] | uint64_t{0x1F} << 16;
 
     const KeccakPermutationFn permute = Permutation<WAYS>();
+    const auto reject = ActiveBackend().rejection_sample;
     std::array<size_t, WAYS> count{};
     uint8_t block[SHAKE128::RATE];
     for (bool incomplete = true; incomplete;) {
@@ -83,7 +134,7 @@ void SampleNttWays(const uint8_t rho[SYM_SIZE], const uint16_t* index, Poly* con
         for (unsigned w = 0; w < WAYS; ++w) {
             if (count[w] == DEGREE) continue;
             Extract<WAYS>(st, w, block, RATE_LANES);
-            count[w] = RejectionSample(block, sizeof(block), *out[w], count[w]);
+            count[w] = reject(block, sizeof(block), *out[w], count[w]);
             incomplete |= count[w] < DEGREE;
         }
     }
@@ -102,10 +153,11 @@ void SampleNoiseWays(const uint8_t sigma[SYM_SIZE], size_t first, Poly* const* o
     AbsorbSeed<WAYS>(st, sigma, SHAKE256::RATE);
     for (unsigned w = 0; w < WAYS; ++w) st[WAYS * INDEX_LANE + w] = static_cast<uint8_t>(first + w) | uint64_t{0x1F} << 8;
     Permutation<WAYS>()(st);
+    const auto cbd = ActiveBackend().sample_poly_cbd2;
     uint8_t buf[PRF_SIZE];
     for (unsigned w = 0; w < count; ++w) {
         Extract<WAYS>(st, w, buf, PRF_SIZE / 8);
-        SamplePolyCbd2(buf, *out[w]);
+        cbd(buf, *out[w]);
     }
     MemoryCleanse(st, sizeof(st));
     MemoryCleanse(buf, sizeof(buf));
@@ -127,29 +179,7 @@ void SetBatchWidthForTesting(unsigned width) noexcept
 
 size_t RejectionSample(const uint8_t* buf, size_t len, Poly& a, size_t count) noexcept
 {
-    // The XOF output is public (it depends on rho alone), so the running
-    // time may depend on it. The comparisons are unpredictable, though (19%
-    // of the values are rejected), so the main loop does not branch on
-    // them: it stores every value and advances the count past the ones
-    // below q. Both stores of a group stay inside the polynomial as long as
-    // the count is at most 254 when the group starts.
-    size_t pos = 0;
-    for (; pos + 3 <= len && count <= DEGREE - 2; pos += 3) {
-        const auto d1 = static_cast<uint16_t>(buf[pos] | (buf[pos + 1] & 0x0F) << 8);
-        const auto d2 = static_cast<uint16_t>(buf[pos + 1] >> 4 | buf[pos + 2] << 4);
-        a.coeffs[count] = static_cast<int16_t>(d1);
-        count += d1 < Q;
-        a.coeffs[count] = static_cast<int16_t>(d2);
-        count += d2 < Q;
-    }
-    // The last coefficient, as algorithm 7 writes it.
-    for (; pos + 3 <= len && count < DEGREE; pos += 3) {
-        const auto d1 = static_cast<uint16_t>(buf[pos] | (buf[pos + 1] & 0x0F) << 8);
-        const auto d2 = static_cast<uint16_t>(buf[pos + 1] >> 4 | buf[pos + 2] << 4);
-        if (d1 < Q) a.coeffs[count++] = static_cast<int16_t>(d1);
-        if (d2 < Q && count < DEGREE) a.coeffs[count++] = static_cast<int16_t>(d2);
-    }
-    return count;
+    return ActiveBackend().rejection_sample(buf, len, a, count);
 }
 
 void SampleNtt(const uint8_t rho[SYM_SIZE], uint8_t j, uint8_t i, Poly& a) noexcept
@@ -186,22 +216,7 @@ void SampleMatrix(const uint8_t rho[SYM_SIZE], bool transposed, PolyMatrix& a) n
     for (; done < ENTRIES; ++done) SampleNttWays<1>(rho, &index[done], &out[done]);
 }
 
-void SamplePolyCbd2(const uint8_t in[PRF_SIZE], Poly& a) noexcept
-{
-    // Coefficient i is (b[4i] + b[4i+1]) - (b[4i+2] + b[4i+3]) for the bits
-    // b of the input, least significant first. Sixteen coefficients per
-    // 64-bit word: first add the bits of each pair.
-    constexpr uint64_t EVEN_BITS{0x5555555555555555};
-    for (size_t w = 0; w < DEGREE / 16; ++w) {
-        const uint64_t t = ReadLE64(in + 8 * w);
-        const uint64_t pair_sums = (t & EVEN_BITS) + ((t >> 1) & EVEN_BITS);
-        for (unsigned j = 0; j < 16; ++j) {
-            const auto x = static_cast<int16_t>((pair_sums >> (4 * j)) & 3);
-            const auto y = static_cast<int16_t>((pair_sums >> (4 * j + 2)) & 3);
-            a.coeffs[16 * w + j] = static_cast<int16_t>(x - y);
-        }
-    }
-}
+void SamplePolyCbd2(const uint8_t in[PRF_SIZE], Poly& a) noexcept { ActiveBackend().sample_poly_cbd2(in, a); }
 
 void SampleNoise(const uint8_t sigma[SYM_SIZE], std::span<Poly* const> out) noexcept
 {

@@ -11,8 +11,11 @@
 
 #include <test/util/framework.h>
 #include <test/util/keccak_backends.h>
+#include <test/util/mlkem_backends.h>
 
+#include <crypto/cpu_features.h>
 #include <crypto/keccak.h>
+#include <crypto/mlkem/backend.h>
 #include <crypto/mlkem/encoding.h>
 #include <crypto/mlkem/field.h>
 #include <crypto/mlkem/kpke.h>
@@ -676,22 +679,24 @@ FLOW_TEST(mlkem_internal, byte_encode_and_decode_match_fips_pseudocode)
 
 FLOW_TEST(mlkem_internal, sample_ntt_matches_fips_pseudocode)
 {
-    // About 1% of polynomials need more than three blocks of SHAKE128
-    // output; the test makes sure some of those are among its inputs.
-    TestRng rng("FlowCoin ML-KEM test: SampleNTT");
-    int beyond_three_blocks = 0;
-    for (int round = 0; round < 1000; ++round) {
-        const Bytes rho = rng.Next(SYM_SIZE);
-        const auto j = static_cast<uint8_t>(round % 3);
-        const auto i = static_cast<uint8_t>(round / 3 % 3);
-        size_t xof_bytes = 0;
-        const RefPoly expected = RefSampleNtt(Seed34(rho, j, i), &xof_bytes);
-        Poly a;
-        SampleNtt(rho.data(), j, i, a);
-        FLOW_CHECK(ToRef(a) == expected && InRange(a, 0, Q - 1));
-        beyond_three_blocks += xof_bytes > 3 * SHAKE128::RATE;
-    }
-    FLOW_CHECK(beyond_three_blocks >= 3);
+    test::ForEachMlkemBackend([] {
+        // About 1% of polynomials need more than three blocks of SHAKE128
+        // output; the test makes sure some of those are among its inputs.
+        TestRng rng("FlowCoin ML-KEM test: SampleNTT");
+        int beyond_three_blocks = 0;
+        for (int round = 0; round < 1000; ++round) {
+            const Bytes rho = rng.Next(SYM_SIZE);
+            const auto j = static_cast<uint8_t>(round % 3);
+            const auto i = static_cast<uint8_t>(round / 3 % 3);
+            size_t xof_bytes = 0;
+            const RefPoly expected = RefSampleNtt(Seed34(rho, j, i), &xof_bytes);
+            Poly a;
+            SampleNtt(rho.data(), j, i, a);
+            FLOW_CHECK(ToRef(a) == expected && InRange(a, 0, Q - 1));
+            beyond_three_blocks += xof_bytes > 3 * SHAKE128::RATE;
+        }
+        FLOW_CHECK(beyond_three_blocks >= 3);
+    });
 }
 
 FLOW_TEST(mlkem_internal, sample_poly_cbd_matches_fips_pseudocode)
@@ -790,85 +795,296 @@ FLOW_TEST(mlkem_internal, noise_matches_fips_pseudocode_at_every_width)
 }
 
 // ---------------------------------------------------------------------------
+// Back ends
+// ---------------------------------------------------------------------------
+//
+// The portable kernels are checked against the FIPS 203 pseudocode above;
+// every other back end must give bit-identical results, which is checked
+// here, exhaustively where the inputs allow it. Outputs are buffers of the
+// exact size, so that the sanitizer builds catch any write past them.
+
+namespace {
+
+/** Run check(backend) for every back end other than the portable one. */
+template <typename Check>
+void ForEachOptimizedBackend(Check check)
+{
+    const std::span<const Backend> backends = AvailableBackends();
+    for (size_t i = 1; i < backends.size(); ++i) check(backends[i]);
+}
+
+const Backend& PortableBackend()
+{
+    return AvailableBackends().front();
+}
+
+bool Same(const Poly& a, const Poly& b)
+{
+    return std::equal(std::begin(a.coeffs), std::end(a.coeffs), std::begin(b.coeffs));
+}
+
+/** Whether encode(backend, out) writes the same n bytes as on the portable back end. */
+template <typename Encode>
+bool SameEncoding(const Backend& backend, size_t n, Encode encode)
+{
+    Bytes expected(n), actual(n);
+    encode(PortableBackend(), expected.data());
+    encode(backend, actual.data());
+    return expected == actual;
+}
+
+/** Whether decode(backend, in, out) gives the same polynomial as on the portable back end, for exactly the bytes in. */
+template <typename Decode>
+bool SameDecoding(const Backend& backend, const Bytes& in, Decode decode)
+{
+    const Bytes exact(in);
+    Poly expected, actual;
+    decode(PortableBackend(), exact.data(), expected);
+    decode(backend, exact.data(), actual);
+    return Same(expected, actual);
+}
+
+/** 256 polynomials whose coefficients take every int16_t value once. */
+std::vector<Poly> EveryInt16()
+{
+    std::vector<Poly> polys(256);
+    for (size_t i = 0; i < polys.size(); ++i) {
+        for (size_t j = 0; j < DEGREE; ++j) polys[i].coeffs[j] = static_cast<int16_t>(int32_t(256 * i + j) - 32768);
+    }
+    return polys;
+}
+
+/** ByteEncode_d of the values first, first + 1, ... (mod 2^d), the inputs of a decoder. */
+Bytes Counting(unsigned d, uint32_t first)
+{
+    RefPoly values;
+    for (size_t j = 0; j < DEGREE; ++j) values[j] = static_cast<int32_t>((first + j) & ((1u << d) - 1));
+    return RefByteEncode(d, values);
+}
+
+} // namespace
+
+FLOW_TEST(mlkem_internal, backends_are_listed_and_selected)
+{
+    const std::span<const Backend> backends = AvailableBackends();
+    FLOW_CHECK(!backends.empty() && backends.front().name == "portable");
+    for (const Backend& backend : backends.subspan(1)) {
+        FLOW_CHECK(backend.name == "avx2" && GetCpuFeatures().avx2);
+    }
+    FLOW_CHECK(&ActiveBackend() == &backends.back()); // the fastest by default
+    FLOW_CHECK(!SelectBackend("unknown"));
+    test::ForEachMlkemBackend([] {
+        const std::string name{ActiveBackend().name};
+        FLOW_CHECK(SelectBackend(name) && ActiveBackend().name == name);
+    });
+    FLOW_CHECK(&ActiveBackend() == &backends.back());
+}
+
+FLOW_TEST(mlkem_internal, backends_match_portable_ntt_and_products)
+{
+    // The extremes of the documented input bounds come first; for the inner
+    // products a and the cache then have opposite signs, then the same.
+    TestRng rng("FlowCoin ML-KEM test: back ends, NTT");
+    ForEachOptimizedBackend([&](const Backend& backend) {
+        for (int round = 0; round < 300; ++round) {
+            const Poly x = TestPoly(rng, round, -(Q - 1), Q - 1);
+            Poly expected = x, actual = x;
+            PortableBackend().ntt(expected);
+            backend.ntt(actual);
+            FLOW_CHECK(Same(expected, actual));
+            expected = x;
+            actual = x;
+            PortableBackend().inv_ntt_mont(expected);
+            backend.inv_ntt_mont(actual);
+            FLOW_CHECK(Same(expected, actual));
+
+            PolyVec a, b;
+            PolyVecMulCache cache, cache_actual;
+            for (size_t j = 0; j < K; ++j) {
+                a[j] = TestPoly(rng, round, -(Q - 1), Q - 1);
+                b[j] = TestPoly(rng, round, -(Q - 1) / 2, (Q - 1) / 2);
+                PortableBackend().compute_mul_cache(b[j], cache[j]);
+                backend.compute_mul_cache(b[j], cache_actual[j]);
+                FLOW_CHECK(std::equal(std::begin(cache[j].coeffs), std::end(cache[j].coeffs), std::begin(cache_actual[j].coeffs)));
+                if (round == 2 || round == 3) {
+                    // The cache bound itself, |gamma products| < q, at its ends.
+                    for (size_t i = 1; i < DEGREE; i += 2) cache[j].coeffs[i] = static_cast<int16_t>(round == 2 ? -(Q - 1) : Q - 1);
+                    for (int16_t& c : a[j].coeffs) c = Q - 1;
+                }
+            }
+            PortableBackend().inner_product_ntt(a.data(), b.data(), cache.data(), expected);
+            backend.inner_product_ntt(a.data(), b.data(), cache.data(), actual);
+            FLOW_CHECK(Same(expected, actual));
+        }
+    });
+}
+
+FLOW_TEST(mlkem_internal, backends_match_portable_sampling)
+{
+    TestRng rng("FlowCoin ML-KEM test: back ends, sampling");
+    ForEachOptimizedBackend([&](const Backend& backend) {
+        // Rejection sampling from every length of buffer up to three blocks
+        // and every starting count, on random bytes, on bytes that are
+        // all rejected (0xFF) or all accepted (0x00), and on bytes whose
+        // even values are rejected and odd ones accepted.
+        for (size_t len = 0; len <= 3 * 168; len += 3) {
+            for (const size_t start : {size_t{0}, size_t{1}, size_t{100}, size_t{200}, size_t{233}, size_t{240},
+                                       size_t{241}, size_t{248}, size_t{255}, size_t{256}}) {
+                for (int kind = 0; kind < 4; ++kind) {
+                    Bytes buf = rng.Next(len);
+                    for (size_t i = 0; i < len && kind > 0; ++i) {
+                        buf[i] = kind == 1 ? 0xFF : kind == 2 ? 0x00 : (i % 3 == 2 ? 0x00 : 0xFF);
+                    }
+                    Poly expected = TestPoly(rng, 2, 0, Q - 1), actual = expected;
+                    const size_t n_expected = PortableBackend().rejection_sample(buf.data(), len, expected, start);
+                    const size_t n_actual = backend.rejection_sample(buf.data(), len, actual, start);
+                    FLOW_CHECK_EQUAL(n_actual, n_expected);
+                    FLOW_CHECK(std::equal(expected.coeffs, expected.coeffs + n_expected, actual.coeffs));
+                }
+            }
+        }
+        // Binomial sampling: random bytes and the extremes.
+        for (int round = 0; round < 200; ++round) {
+            Bytes in = rng.Next(PRF_SIZE);
+            if (round < 6) in.assign(PRF_SIZE, std::array<uint8_t, 6>{0x00, 0xFF, 0x0F, 0xF0, 0x55, 0x33}[round]);
+            Poly expected, actual;
+            PortableBackend().sample_poly_cbd2(in.data(), expected);
+            backend.sample_poly_cbd2(in.data(), actual);
+            FLOW_CHECK(Same(expected, actual));
+        }
+    });
+}
+
+FLOW_TEST(mlkem_internal, backends_match_portable_encoding)
+{
+    const std::vector<Poly> every_int16 = EveryInt16();
+    TestRng rng("FlowCoin ML-KEM test: back ends, encoding");
+    ForEachOptimizedBackend([&](const Backend& backend) {
+        // Encoders and compression: every int16_t coefficient value.
+        for (const Poly& p : every_int16) {
+            FLOW_CHECK(SameEncoding(backend, POLY_BYTES, [&](const Backend& b, uint8_t* out) { b.encode_poly12(p, out); }));
+            FLOW_CHECK(SameEncoding(backend, EncodedSize(DU), [&](const Backend& b, uint8_t* out) { b.compress_encode_du(p, out); }));
+            FLOW_CHECK(SameEncoding(backend, EncodedSize(DV), [&](const Backend& b, uint8_t* out) { b.compress_encode_dv(p, out); }));
+            FLOW_CHECK(SameEncoding(backend, SYM_SIZE, [&](const Backend& b, uint8_t* out) { b.poly_to_message(p, out); }));
+        }
+        // Decoders: every value of each width, then random bytes.
+        const auto decode12 = [](const Backend& b, const uint8_t* in, Poly& a) { b.decode_poly12(in, a); };
+        const auto decode_du = [](const Backend& b, const uint8_t* in, Poly& a) { b.decode_decompress_du(in, a); };
+        const auto decode_dv = [](const Backend& b, const uint8_t* in, Poly& a) { b.decode_decompress_dv(in, a); };
+        const auto message = [](const Backend& b, const uint8_t* in, Poly& a) { b.message_to_poly(in, a); };
+        for (uint32_t first = 0; first < 4096; first += DEGREE) FLOW_CHECK(SameDecoding(backend, Counting(12, first), decode12));
+        for (uint32_t first = 0; first < 1024; first += DEGREE) FLOW_CHECK(SameDecoding(backend, Counting(DU, first), decode_du));
+        FLOW_CHECK(SameDecoding(backend, Counting(DV, 0), decode_dv));
+        for (int round = 0; round < 100; ++round) {
+            FLOW_CHECK(SameDecoding(backend, rng.Next(POLY_BYTES), decode12));
+            FLOW_CHECK(SameDecoding(backend, rng.Next(EncodedSize(DU)), decode_du));
+            FLOW_CHECK(SameDecoding(backend, rng.Next(EncodedSize(DV)), decode_dv));
+            FLOW_CHECK(SameDecoding(backend, rng.Next(SYM_SIZE), message));
+        }
+        // The modulus check: one value of q - 1, q or 4095 at every position
+        // of an encoding of zeros, and every 12-bit value in turn.
+        for (size_t pos = 0; pos < DEGREE; ++pos) {
+            for (const int32_t value : {Q - 1, int32_t{Q}, 4095}) {
+                RefPoly values{};
+                values[pos] = value;
+                const Bytes exact = RefByteEncode(12, values);
+                FLOW_CHECK_EQUAL(backend.is_reduced_poly12(exact.data()), value < Q);
+                FLOW_CHECK_EQUAL(PortableBackend().is_reduced_poly12(exact.data()), value < Q);
+            }
+        }
+        for (uint32_t first = 0; first < 4096; first += DEGREE) {
+            const Bytes exact = Counting(12, first);
+            FLOW_CHECK_EQUAL(backend.is_reduced_poly12(exact.data()), PortableBackend().is_reduced_poly12(exact.data()));
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
 // K-PKE and the KEM
 // ---------------------------------------------------------------------------
 
 FLOW_TEST(mlkem_internal, kpke_matches_fips_pseudocode)
 {
-    TestRng rng("FlowCoin ML-KEM test: K-PKE");
-    for (int round = 0; round < 10; ++round) {
-        const Bytes d = rng.Next(SYM_SIZE), m = rng.Next(SYM_SIZE), r = rng.Next(SYM_SIZE);
-        const auto [ref_ek, ref_dk] = RefPkeKeyGen(d);
-        Bytes ek(ENCAPSULATION_KEY_SIZE), dk(POLYVEC_BYTES);
-        PkeKeyGen(d.data(), ek.data(), dk.data());
-        FLOW_CHECK(ek == ref_ek && dk == ref_dk);
+    test::ForEachMlkemBackend([] {
+        TestRng rng("FlowCoin ML-KEM test: K-PKE");
+        for (int round = 0; round < 10; ++round) {
+            const Bytes d = rng.Next(SYM_SIZE), m = rng.Next(SYM_SIZE), r = rng.Next(SYM_SIZE);
+            const auto [ref_ek, ref_dk] = RefPkeKeyGen(d);
+            Bytes ek(ENCAPSULATION_KEY_SIZE), dk(POLYVEC_BYTES);
+            PkeKeyGen(d.data(), ek.data(), dk.data());
+            FLOW_CHECK(ek == ref_ek && dk == ref_dk);
 
-        const Bytes ref_c = RefPkeEncrypt(ref_ek, m, r);
-        Bytes c(CIPHERTEXT_SIZE);
-        PkeEncrypt(ek.data(), m.data(), r.data(), c.data());
-        FLOW_CHECK(c == ref_c);
+            const Bytes ref_c = RefPkeEncrypt(ref_ek, m, r);
+            Bytes c(CIPHERTEXT_SIZE);
+            PkeEncrypt(ek.data(), m.data(), r.data(), c.data());
+            FLOW_CHECK(c == ref_c);
 
-        Bytes decrypted(SYM_SIZE);
-        PkeDecrypt(dk.data(), c.data(), decrypted.data());
-        FLOW_CHECK(decrypted == m && RefPkeDecrypt(ref_dk, ref_c) == m);
+            Bytes decrypted(SYM_SIZE);
+            PkeDecrypt(dk.data(), c.data(), decrypted.data());
+            FLOW_CHECK(decrypted == m && RefPkeDecrypt(ref_dk, ref_c) == m);
 
-        // Decryption of arbitrary bytes, as decapsulation does for a forged ciphertext.
-        const Bytes noise = rng.Next(CIPHERTEXT_SIZE);
-        PkeDecrypt(dk.data(), noise.data(), decrypted.data());
-        FLOW_CHECK(decrypted == RefPkeDecrypt(ref_dk, noise));
-    }
+            // Decryption of arbitrary bytes, as decapsulation does for a forged ciphertext.
+            const Bytes noise = rng.Next(CIPHERTEXT_SIZE);
+            PkeDecrypt(dk.data(), noise.data(), decrypted.data());
+            FLOW_CHECK(decrypted == RefPkeDecrypt(ref_dk, noise));
+        }
+    });
 }
 
 FLOW_TEST(mlkem_internal, kem_matches_fips_pseudocode)
 {
-    TestRng rng("FlowCoin ML-KEM test: KEM");
-    for (int round = 0; round < 10; ++round) {
-        const Bytes seed = rng.Next(SEED_SIZE), m = rng.Next(SYM_SIZE);
-        const auto [ref_ek, ref_dk] = RefKeyGen(std::span{seed}.first(32), std::span{seed}.last(32));
-        std::array<uint8_t, ENCAPSULATION_KEY_SIZE> ek;
-        std::array<uint8_t, DECAPSULATION_KEY_SIZE> dk;
-        KeyGenFromSeed(std::span<const uint8_t, SEED_SIZE>{seed}, ek, dk);
-        FLOW_CHECK(Bytes(ek.begin(), ek.end()) == ref_ek && Bytes(dk.begin(), dk.end()) == ref_dk);
+    test::ForEachMlkemBackend([] {
+        TestRng rng("FlowCoin ML-KEM test: KEM");
+        for (int round = 0; round < 10; ++round) {
+            const Bytes seed = rng.Next(SEED_SIZE), m = rng.Next(SYM_SIZE);
+            const auto [ref_ek, ref_dk] = RefKeyGen(std::span{seed}.first(32), std::span{seed}.last(32));
+            std::array<uint8_t, ENCAPSULATION_KEY_SIZE> ek;
+            std::array<uint8_t, DECAPSULATION_KEY_SIZE> dk;
+            KeyGenFromSeed(std::span<const uint8_t, SEED_SIZE>{seed}, ek, dk);
+            FLOW_CHECK(Bytes(ek.begin(), ek.end()) == ref_ek && Bytes(dk.begin(), dk.end()) == ref_dk);
 
-        const auto [ref_key, ref_c] = RefEncaps(ref_ek, m);
-        std::array<uint8_t, CIPHERTEXT_SIZE> c;
-        std::array<uint8_t, SHARED_SECRET_SIZE> key;
-        FLOW_CHECK(Encapsulate(ek, std::span<const uint8_t, SYM_SIZE>{m}, c, key));
-        FLOW_CHECK(Bytes(c.begin(), c.end()) == ref_c && Bytes(key.begin(), key.end()) == ref_key);
+            const auto [ref_key, ref_c] = RefEncaps(ref_ek, m);
+            std::array<uint8_t, CIPHERTEXT_SIZE> c;
+            std::array<uint8_t, SHARED_SECRET_SIZE> key;
+            FLOW_CHECK(Encapsulate(ek, std::span<const uint8_t, SYM_SIZE>{m}, c, key));
+            FLOW_CHECK(Bytes(c.begin(), c.end()) == ref_c && Bytes(key.begin(), key.end()) == ref_key);
 
-        // A valid ciphertext, then one with a changed byte (implicit rejection).
-        for (const bool modify : {false, true}) {
-            if (modify) {
-                c[static_cast<size_t>(rng.Between(0, int32_t{CIPHERTEXT_SIZE} - 1))] ^= static_cast<uint8_t>(rng.Between(1, 255));
+            // A valid ciphertext, then one with a changed byte (implicit rejection).
+            for (const bool modify : {false, true}) {
+                if (modify) {
+                    c[static_cast<size_t>(rng.Between(0, int32_t{CIPHERTEXT_SIZE} - 1))] ^= static_cast<uint8_t>(rng.Between(1, 255));
+                }
+                FLOW_CHECK(Decapsulate(dk, c, key));
+                FLOW_CHECK(Bytes(key.begin(), key.end()) == RefDecaps(ref_dk, c));
+                FLOW_CHECK_EQUAL(Bytes(key.begin(), key.end()) == ref_key, !modify);
             }
-            FLOW_CHECK(Decapsulate(dk, c, key));
-            FLOW_CHECK(Bytes(key.begin(), key.end()) == RefDecaps(ref_dk, c));
-            FLOW_CHECK_EQUAL(Bytes(key.begin(), key.end()) == ref_key, !modify);
         }
-    }
+    });
 }
 
 FLOW_TEST(mlkem_internal, decapsulation_reduces_unreduced_key_values)
 {
-    // FIPS 203 decodes keys mod q (ByteDecode_12). Decapsulation, which does
-    // not check that the keys it holds are reduced, must do the same: set
-    // values of q and above in both halves of a decapsulation key, fix up
-    // H(ek), and compare with the reference.
-    TestRng rng("FlowCoin ML-KEM test: unreduced keys");
-    const Bytes seed = rng.Next(SEED_SIZE);
-    std::array<uint8_t, ENCAPSULATION_KEY_SIZE> ek;
-    std::array<uint8_t, DECAPSULATION_KEY_SIZE> dk;
-    KeyGenFromSeed(std::span<const uint8_t, SEED_SIZE>{seed}, ek, dk);
-    for (const size_t offset : {size_t{0}, POLY_BYTES + 3, DK_EK_OFFSET, DK_EK_OFFSET + 2 * POLY_BYTES + 6}) {
-        Bytes modified(dk.begin(), dk.end());
-        // Coefficient values 0xFFF (from bytes FF and the low nibble of the next).
-        modified[offset] = 0xFF;
-        modified[offset + 1] |= 0x0F;
-        const Bytes h = RefH(std::span{modified}.subspan(DK_EK_OFFSET, ENCAPSULATION_KEY_SIZE));
-        std::copy(h.begin(), h.end(), modified.begin() + DK_HASH_OFFSET);
-        const Bytes c = rng.Next(CIPHERTEXT_SIZE);
-        std::array<uint8_t, SHARED_SECRET_SIZE> key;
-        FLOW_CHECK(Decapsulate(std::span<const uint8_t, DECAPSULATION_KEY_SIZE>{modified}, std::span<const uint8_t, CIPHERTEXT_SIZE>{c}, key));
-        FLOW_CHECK(Bytes(key.begin(), key.end()) == RefDecaps(modified, c));
-    }
+    test::ForEachMlkemBackend([] {
+        // FIPS 203 decodes keys mod q (ByteDecode_12). Decapsulation, which does
+        // not check that the keys it holds are reduced, must do the same: set
+        // values of q and above in both halves of a decapsulation key, fix up
+        // H(ek), and compare with the reference.
+        TestRng rng("FlowCoin ML-KEM test: unreduced keys");
+        const Bytes seed = rng.Next(SEED_SIZE);
+        std::array<uint8_t, ENCAPSULATION_KEY_SIZE> ek;
+        std::array<uint8_t, DECAPSULATION_KEY_SIZE> dk;
+        KeyGenFromSeed(std::span<const uint8_t, SEED_SIZE>{seed}, ek, dk);
+        for (const size_t offset : {size_t{0}, POLY_BYTES + 3, DK_EK_OFFSET, DK_EK_OFFSET + 2 * POLY_BYTES + 6}) {
+            Bytes modified(dk.begin(), dk.end());
+            // Coefficient values 0xFFF (from bytes FF and the low nibble of the next).
+            modified[offset] = 0xFF;
+            modified[offset + 1] |= 0x0F;
+            const Bytes h = RefH(std::span{modified}.subspan(DK_EK_OFFSET, ENCAPSULATION_KEY_SIZE));
+            std::copy(h.begin(), h.end(), modified.begin() + DK_HASH_OFFSET);
+            const Bytes c = rng.Next(CIPHERTEXT_SIZE);
+            std::array<uint8_t, SHARED_SECRET_SIZE> key;
+            FLOW_CHECK(Decapsulate(std::span<const uint8_t, DECAPSULATION_KEY_SIZE>{modified}, std::span<const uint8_t, CIPHERTEXT_SIZE>{c}, key));
+            FLOW_CHECK(Bytes(key.begin(), key.end()) == RefDecaps(modified, c));
+        }
+    });
 }

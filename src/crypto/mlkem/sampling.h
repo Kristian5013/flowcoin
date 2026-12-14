@@ -11,6 +11,8 @@
 // run in batches as wide as the active Keccak back end permutes in
 // parallel (KeccakBackend::simd_states): 4 with AVX2, 8 with AVX-512 and
 // 1 for the scalar back ends. Every width gives the same results.
+// RejectionSample and SamplePolyCbd2 run on the active back end
+// (backend.h).
 
 #ifndef FLOWCOIN_CRYPTO_MLKEM_SAMPLING_H
 #define FLOWCOIN_CRYPTO_MLKEM_SAMPLING_H

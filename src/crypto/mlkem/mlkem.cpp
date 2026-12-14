@@ -15,6 +15,14 @@
 //   hash.h              H, J and G (section 4.1)
 //   kpke.h, .cpp        K-PKE (section 5)
 //
+// The kernels of ntt, encoding and sampling have one implementation per
+// back end, all with the same results; the active one is chosen at run
+// time from the CPU features:
+//
+//   backend.h, .cpp     the back ends and their selection
+//   avx2.h              AVX2 helpers, for the *_avx2.cpp files only
+//   *_avx2.cpp          the AVX2 kernels, the only files built with -mavx2
+//
 // Secret data is handled in constant time: no branch and no memory address
 // depends on it. The unit tests check this under valgrind, see ct.h.
 

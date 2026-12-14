@@ -139,6 +139,32 @@ and reduced once. Compression divides by q with a multiplication and a
 shift; the object code contains no division instruction (KyberSlash).
 Intermediate values are wiped, as FIPS 203 section 3.3 requires.
 
+The kernels (NTT and its inverse, products in the NTT domain, rejection
+sampling, the binomial noise, compression and the byte encodings) have two
+back ends, chosen at run time from the CPU features like the Keccak back
+ends: portable C++, and AVX2 in the `*_avx2.cpp` files, the only ones built
+with `-mavx2`. Both give bit-identical results. The AVX2 code computes the
+portable arithmetic sixteen lanes at a time, with the same Montgomery and
+Barrett roundings and the same reduction schedule. Coefficients are in
+standard order at every interface, so no other code depends on the back
+end.
+
+- NTT layers with a distance of 16 or more pair whole registers. For the
+  last three, two registers exchange their 128-, 64- and 32-bit halves
+  before the butterflies and exchange them back after, so the result needs
+  no reordering pass.
+- Products in the NTT domain use VPMADDWD, which multiplies 16-bit lanes
+  and adds each pair into 32 bits. The cache of b holds b0 and γ·b1 side
+  by side, so one instruction gives a0·b0 + a1·γ·b1 for eight pairs.
+- Compression multiplies by ⌈2^(16+d)/q⌉ and corrects the estimate once.
+- Rejection sampling turns 24 bytes into 16 candidates and moves the
+  accepted ones together with a shuffle from a 256-entry table. The table
+  index depends only on the matrix seed ρ, which is public.
+
+On the reference machine the AVX2 kernels take the NTT from 1,905 to 271
+cycles, its inverse from 2,174 to 272, and the inner product of two
+vectors from 947 to 110.
+
 Most of the Keccak work is sampling: the matrix takes nine SHAKE128
 expansions of about three blocks each, the noise six or seven SHAKE256
 calls of one block each. They run as many at a time as the Keccak back end
@@ -150,33 +176,48 @@ bit becomes a mask, a value barrier keeps the compiler from turning the
 selection back into a branch ("clangover"). Configuring with
 `-DFLOWCOIN_CT_VALGRIND=ON` makes the code mark its secrets for valgrind;
 `ctest` then runs key generation, encapsulation and decapsulation (of a
-valid and of a forged ciphertext) under memcheck, on every Keccak back end
-and at every batch width, and fails on any branch or memory access that
-depends on a secret.
+valid and of a forged ciphertext) under memcheck, on every pair of Keccak
+and kernel back ends and at every batch width, and fails on any branch or
+memory access that depends on a secret.
 
 Tests: all ML-KEM-768 vectors of the NIST ACVP server (key generation,
 encapsulation, decapsulation with modified ciphertexts, both key checks),
 pinned to a server commit and extracted by
-`contrib/testgen/gen_mlkem_acvp_vectors.py`; a chain of 1,000 key
-generations, encapsulations and decapsulations whose digest matches OpenSSL
-4.0.3 at every batch width; and every building block against reference code
-that follows the FIPS 203 pseudocode literally, the reductions and
-compression exhaustively. Typical slips (a wrong rounding constant, a
-missing reduction, a swapped matrix index, a wrong noise counter, a batch
-that stops before all of its ways are done) were introduced one at a time
-and each was caught. Several are invisible to the end-to-end vectors,
+`contrib/testgen/gen_mlkem_acvp_vectors.py`, on every back end; a chain of
+1,000 key generations, encapsulations and decapsulations whose digest
+matches OpenSSL 4.0.3 on every pair of back ends and at every batch width;
+every building block against reference code that follows the FIPS 203
+pseudocode literally, the reductions and compression exhaustively; and
+every AVX2 kernel against the portable one. That last group covers the
+encoders and compression on every 16-bit coefficient value, the decoders
+on every value of each width and on random bytes, the modulus check with
+an out-of-range value at every position, the NTT and the products on
+random inputs and at the bounds of the reduction schedule, and rejection
+sampling for buffer lengths up to 504 bytes and partly filled polynomials.
+The tests give the kernels buffers of exactly the size they need, so
+AddressSanitizer reports any access past the end.
+
+Typical slips were introduced one at a time and each was caught: a wrong
+rounding constant, a missing reduction, a swapped matrix index, a wrong
+noise counter, a batch that stops before all of its ways are done. In the
+AVX2 code they included a wrong twiddle factor, a wrong lane exchange, a
+skipped Barrett reduction, a wrong byte order, an off-by-one bound and a
+32-byte load past the end of the input (the last caught by
+AddressSanitizer). Several are invisible to the end-to-end vectors,
 because decryption tolerates small errors.
 
 | One core, Core Ultra 9 275HX | FlowCoin, AVX2 | FlowCoin, scalar | OpenSSL 4.0.3 |
 |------------------------------|----------------|------------------|---------------|
-| Key generation               | 9.4 µs         | 11.6 µs          | 24 µs         |
-| Encapsulation                | 11.5 µs        | 13.7 µs          | 15 µs         |
-| Decapsulation                | 15.2 µs        | 17.4 µs          | 24 µs         |
+| Key generation               | 5.2 µs         | 11.5 µs          | 24 µs         |
+| Encapsulation                | 5.3 µs         | 13.6 µs          | 15 µs         |
+| Decapsulation                | 7.0 µs         | 17.2 µs          | 24 µs         |
 
-The columns differ only in the Keccak back end (the scalar one is BMI2);
-the arithmetic mod q is portable C++ in both. FlowCoin's times include the
-key checks of every call: the hash of the encapsulation key alone takes
-1.2 µs of each decapsulation.
+The AVX2 column uses the AVX2 back ends for both Keccak and the kernels.
+The scalar column uses the BMI2 Keccak and the portable kernels.
+FlowCoin's times include the key checks of every call: the hash of the
+encapsulation key alone takes 1.2 µs of each decapsulation. With the AVX2
+kernels, most of the remaining time goes to Keccak: that hash and the
+expansion of the matrix take 70% of an encapsulation.
 
 ### 2.5 Mnemonic and key derivation
 

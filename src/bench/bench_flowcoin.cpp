@@ -9,6 +9,7 @@
 
 #include <crypto/cpu_features.h>
 #include <crypto/keccak.h>
+#include <crypto/mlkem/backend.h>
 #include <crypto/mlkem/mlkem.h>
 #include <crypto/sha3.h>
 #include <crypto/slhdsa/slhdsa.h>
@@ -45,6 +46,7 @@ int main(int argc, char** argv)
 
     auto want = [&](const std::string& name) { return filter.empty() || name.find(filter) != std::string::npos; };
     const std::string default_backend{KeccakActiveBackend().name};
+    const std::string default_kernels{mlkem::detail::ActiveBackend().name};
 
     // SLH-DSA key for the sign / verify benchmarks (seeds 00 01 .. 2f).
     std::array<uint8_t, slhdsa::SEED_SIZE> slh_seeds{};
@@ -128,44 +130,50 @@ int main(int argc, char** argv)
             });
             bench::PrintRow(name, r);
         }
-        if (const std::string name = "ML-KEM-768 keygen" + tag; want(name)) {
-            std::array<uint8_t, mlkem::SEED_SIZE> seed = kem_seed;
-            std::array<uint8_t, mlkem::ENCAPSULATION_KEY_SIZE> ek{};
-            std::array<uint8_t, mlkem::DECAPSULATION_KEY_SIZE> dk{};
-            const auto r = bench::Measure(counter, [&](uint64_t n) {
-                for (uint64_t i = 0; i < n; ++i) {
-                    seed[0] = static_cast<uint8_t>(i);
-                    mlkem::KeyGenFromSeed(seed, ek, dk);
-                }
-                bench::DoNotOptimize(dk.data());
-            });
-            bench::PrintRow(name, r);
+        // ML-KEM on each kernel back end (NTT, sampling, encoding) with this Keccak.
+        for (const mlkem::detail::Backend& kernels : mlkem::detail::AvailableBackends()) {
+            mlkem::detail::SelectBackend(kernels.name);
+            const std::string kem_tag = " [" + std::string{backend.name} + ", kernels " + std::string{kernels.name} + "]";
+            if (const std::string name = "ML-KEM-768 keygen" + kem_tag; want(name)) {
+                std::array<uint8_t, mlkem::SEED_SIZE> seed = kem_seed;
+                std::array<uint8_t, mlkem::ENCAPSULATION_KEY_SIZE> ek{};
+                std::array<uint8_t, mlkem::DECAPSULATION_KEY_SIZE> dk{};
+                const auto r = bench::Measure(counter, [&](uint64_t n) {
+                    for (uint64_t i = 0; i < n; ++i) {
+                        seed[0] = static_cast<uint8_t>(i);
+                        mlkem::KeyGenFromSeed(seed, ek, dk);
+                    }
+                    bench::DoNotOptimize(dk.data());
+                });
+                bench::PrintRow(name, r);
+            }
+            if (const std::string name = "ML-KEM-768 encapsulate" + kem_tag; want(name)) {
+                std::array<uint8_t, mlkem::ENCAPSULATION_SEED_SIZE> m{};
+                std::array<uint8_t, mlkem::CIPHERTEXT_SIZE> ct{};
+                std::array<uint8_t, mlkem::SHARED_SECRET_SIZE> ss{};
+                bool ok = true;
+                const auto r = bench::Measure(counter, [&](uint64_t n) {
+                    for (uint64_t i = 0; i < n; ++i) {
+                        m[0] = static_cast<uint8_t>(i);
+                        ok &= mlkem::Encapsulate(kem_ek, m, ct, ss);
+                    }
+                    bench::DoNotOptimize(ss.data());
+                });
+                bench::PrintRow(name, r);
+                if (!ok) std::printf("ERROR: ML-KEM encapsulation failed\n");
+            }
+            if (const std::string name = "ML-KEM-768 decapsulate" + kem_tag; want(name)) {
+                std::array<uint8_t, mlkem::SHARED_SECRET_SIZE> ss{};
+                bool ok = true;
+                const auto r = bench::Measure(counter, [&](uint64_t n) {
+                    for (uint64_t i = 0; i < n; ++i) ok &= mlkem::Decapsulate(kem_dk, kem_ct, ss);
+                    bench::DoNotOptimize(ss.data());
+                });
+                bench::PrintRow(name, r);
+                if (!ok || ss != kem_ss) std::printf("ERROR: ML-KEM decapsulation failed\n");
+            }
         }
-        if (const std::string name = "ML-KEM-768 encapsulate" + tag; want(name)) {
-            std::array<uint8_t, mlkem::ENCAPSULATION_SEED_SIZE> m{};
-            std::array<uint8_t, mlkem::CIPHERTEXT_SIZE> ct{};
-            std::array<uint8_t, mlkem::SHARED_SECRET_SIZE> ss{};
-            bool ok = true;
-            const auto r = bench::Measure(counter, [&](uint64_t n) {
-                for (uint64_t i = 0; i < n; ++i) {
-                    m[0] = static_cast<uint8_t>(i);
-                    ok &= mlkem::Encapsulate(kem_ek, m, ct, ss);
-                }
-                bench::DoNotOptimize(ss.data());
-            });
-            bench::PrintRow(name, r);
-            if (!ok) std::printf("ERROR: ML-KEM encapsulation failed\n");
-        }
-        if (const std::string name = "ML-KEM-768 decapsulate" + tag; want(name)) {
-            std::array<uint8_t, mlkem::SHARED_SECRET_SIZE> ss{};
-            bool ok = true;
-            const auto r = bench::Measure(counter, [&](uint64_t n) {
-                for (uint64_t i = 0; i < n; ++i) ok &= mlkem::Decapsulate(kem_dk, kem_ct, ss);
-                bench::DoNotOptimize(ss.data());
-            });
-            bench::PrintRow(name, r);
-            if (!ok || ss != kem_ss) std::printf("ERROR: ML-KEM decapsulation failed\n");
-        }
+        mlkem::detail::SelectBackend(default_kernels);
         if (const std::string name = "SLH-DSA-SHAKE-128s keygen" + tag; want(name)) {
             std::array<uint8_t, slhdsa::SEED_SIZE> seeds = slh_seeds;
             std::array<uint8_t, slhdsa::SECRET_KEY_SIZE> sk{};
