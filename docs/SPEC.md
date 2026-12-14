@@ -118,7 +118,54 @@ The scalar column is the BMI2 back end. The 8-way AVX-512 path is tested
 (by forcing 8 ways onto the other back ends, and through the emulated
 AVX-512 permutation) but not yet measured on AVX-512 hardware.
 
-### 2.4 Mnemonic and key derivation
+### 2.4 Key encapsulation
+
+- ML-KEM-768: encapsulation key 1,184 bytes, ciphertext 1,088 bytes, shared
+  secret 32 bytes. NIST security category 3. Used only for the P2P
+  handshake (section 5), with a fresh key pair per connection.
+- The functions take their randomness as input (the 64-byte seed d || z,
+  the 32-byte m) and are otherwise deterministic. Encapsulation checks the
+  encapsulation key (FIPS 203 section 7.2) and decapsulation checks the
+  decapsulation key (section 7.3) on every call. A ciphertext is never
+  rejected: when it fails the re-encryption check, the result is the
+  implicit rejection key J(z || c).
+
+Implementation: the `flowcoin_mlkem` library in `src/crypto/mlkem/`, one file
+per part of FIPS 203 (parameter set, arithmetic mod q, NTT, compression and
+encoding, sampling, the hash functions, K-PKE, and the KEM). Only `mlkem.h`
+is public. Coefficients are signed 16-bit values with lazy Montgomery and
+Barrett reduction. The K products of an inner product are summed in 32 bits
+and reduced once. Compression divides by q with a multiplication and a
+shift; the object code contains no division instruction (KyberSlash).
+Intermediate values are wiped, as FIPS 203 section 3.3 requires.
+
+Secret data never decides a branch or a memory address. Where a secret
+bit becomes a mask, a value barrier keeps the compiler from turning the
+selection back into a branch ("clangover"). Configuring with
+`-DFLOWCOIN_CT_VALGRIND=ON` makes the code mark its secrets for valgrind;
+`ctest` then runs key generation, encapsulation and decapsulation (of a
+valid and of a forged ciphertext) under memcheck, on every Keccak back end,
+and fails on any branch or memory access that depends on a secret.
+
+Tests: all ML-KEM-768 vectors of the NIST ACVP server (key generation,
+encapsulation, decapsulation with modified ciphertexts, both key checks),
+pinned to a server commit and extracted by
+`contrib/testgen/gen_mlkem_acvp_vectors.py`; a chain of 1,000 key
+generations, encapsulations and decapsulations whose digest matches
+OpenSSL 4.0.3; and every building block against reference code that
+follows the FIPS 203 pseudocode literally, the reductions and compression
+exhaustively. Typical slips (a wrong rounding constant, a missing
+reduction, a swapped matrix index, a wrong noise counter) were introduced
+one at a time and each was caught. Several are invisible to the
+end-to-end vectors, because decryption tolerates small errors.
+
+| One core, Core Ultra 9 275HX | FlowCoin, portable | OpenSSL 4.0.3 |
+|------------------------------|--------------------|---------------|
+| Key generation               | 11.8 µs            | 24 µs         |
+| Encapsulation                | 13.9 µs            | 15 µs         |
+| Decapsulation                | 17.7 µs            | 24 µs         |
+
+### 2.5 Mnemonic and key derivation
 
 - 24 words (256-bit entropy), BIP-39 English word list.
 - Checksum: the first 8 bits of SHA3-256(entropy).
