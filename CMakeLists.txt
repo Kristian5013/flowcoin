@@ -52,9 +52,12 @@ target_compile_options(flowcoin_warnings INTERFACE
 # ---------------------------------------------------------------------------
 
 add_library(flowcoin_crypto STATIC
+  src/crypto/chacha20.cpp
+  src/crypto/chacha20poly1305.cpp
   src/crypto/cleanse.cpp
   src/crypto/cpu_features.cpp
   src/crypto/keccak.cpp
+  src/crypto/poly1305.cpp
   src/crypto/sha3.cpp
 )
 target_include_directories(flowcoin_crypto PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -62,15 +65,18 @@ target_link_libraries(flowcoin_crypto PRIVATE flowcoin_warnings)
 
 # x86-64 SIMD back ends. Each one is its own object library so that its
 # instruction-set flags apply to exactly that translation unit; the runtime
-# dispatcher in keccak.cpp only calls them on CPUs that support them.
+# dispatchers (keccak.cpp, chacha20.cpp, poly1305.cpp) only call them on
+# CPUs that support them.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
   set(FLOWCOIN_X86_64 ON)
+  set(FLOWCOIN_CRYPTO_SIMD_DEFINITIONS
+    FLOWCOIN_KECCAK_HAVE_BMI2 FLOWCOIN_KECCAK_HAVE_AVX2 FLOWCOIN_KECCAK_HAVE_AVX512
+    FLOWCOIN_CHACHA20_HAVE_AVX2 FLOWCOIN_POLY1305_HAVE_AVX2)
 
   function(flowcoin_simd_object name source)
     add_library(${name} OBJECT ${source})
     target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR}/src)
-    target_compile_definitions(${name} PRIVATE
-      FLOWCOIN_KECCAK_HAVE_BMI2 FLOWCOIN_KECCAK_HAVE_AVX2 FLOWCOIN_KECCAK_HAVE_AVX512)
+    target_compile_definitions(${name} PRIVATE ${FLOWCOIN_CRYPTO_SIMD_DEFINITIONS})
     target_compile_options(${name} PRIVATE ${ARGN})
     target_link_libraries(${name} PRIVATE flowcoin_warnings)
     target_sources(flowcoin_crypto PRIVATE $<TARGET_OBJECTS:${name}>)
@@ -79,9 +85,10 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
   flowcoin_simd_object(flowcoin_crypto_bmi2 src/crypto/keccak_bmi2.cpp -mbmi -mbmi2)
   flowcoin_simd_object(flowcoin_crypto_avx2 src/crypto/keccak_avx2.cpp -mavx2)
   flowcoin_simd_object(flowcoin_crypto_avx512 src/crypto/keccak_avx512.cpp -mavx512f -mavx512vl)
+  flowcoin_simd_object(flowcoin_chacha20_avx2 src/crypto/chacha20_avx2.cpp -mavx2)
+  flowcoin_simd_object(flowcoin_poly1305_avx2 src/crypto/poly1305_avx2.cpp -mavx2)
 
-  target_compile_definitions(flowcoin_crypto PUBLIC
-    FLOWCOIN_KECCAK_HAVE_BMI2 FLOWCOIN_KECCAK_HAVE_AVX2 FLOWCOIN_KECCAK_HAVE_AVX512)
+  target_compile_definitions(flowcoin_crypto PUBLIC ${FLOWCOIN_CRYPTO_SIMD_DEFINITIONS})
 endif()
 
 # ---------------------------------------------------------------------------
@@ -151,9 +158,12 @@ if(FLOWCOIN_BUILD_TESTS)
   add_executable(test_flowcoin
     src/test/main.cpp
     src/test/constant_time_tests.cpp
+    src/test/crypto_chacha20_tests.cpp
+    src/test/crypto_chacha20poly1305_tests.cpp
     src/test/crypto_keccak_tests.cpp
     src/test/crypto_mlkem_internal_tests.cpp
     src/test/crypto_mlkem_tests.cpp
+    src/test/crypto_poly1305_tests.cpp
     src/test/crypto_sha3_tests.cpp
     src/test/crypto_slhdsa_internal_tests.cpp
     src/test/crypto_slhdsa_tests.cpp
@@ -164,7 +174,7 @@ if(FLOWCOIN_BUILD_TESTS)
   # Test data files are compiled into the binary: src/test/data/NAME.EXT
   # becomes the header <test/data/NAME.h>, which defines
   # flow::test::data::NAME, a std::span over the file's bytes.
-  foreach(data_file IN ITEMS mlkem768_acvp.txt)
+  foreach(data_file IN ITEMS bip324_packets.txt mlkem768_acvp.txt)
     cmake_path(GET data_file STEM data_name)
     set(data_header ${CMAKE_CURRENT_BINARY_DIR}/src/test/data/${data_name}.h)
     add_custom_command(

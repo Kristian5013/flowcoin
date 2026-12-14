@@ -7,10 +7,13 @@
 
 #include <bench/bench.h>
 
+#include <crypto/chacha20.h>
+#include <crypto/chacha20poly1305.h>
 #include <crypto/cpu_features.h>
 #include <crypto/keccak.h>
 #include <crypto/mlkem/backend.h>
 #include <crypto/mlkem/mlkem.h>
+#include <crypto/poly1305.h>
 #include <crypto/sha3.h>
 #include <crypto/slhdsa/slhdsa.h>
 
@@ -210,5 +213,68 @@ int main(int argc, char** argv)
         }
     }
     KeccakSelectBackend(default_backend);
+
+    // ChaCha20, Poly1305 and the AEAD on each of their back ends, at the
+    // sizes of a small P2P message, a transaction, and block data. The AEAD
+    // pairs the ChaCha20 and Poly1305 back ends of the same name.
+    const std::string default_chacha20{ChaCha20ActiveBackend().name};
+    const std::string default_poly1305{Poly1305ActiveBackend().name};
+    const std::array<uint8_t, 32> aead_key{0x42};
+    const ChaCha20Nonce aead_nonce = MakeChaCha20Nonce(1, 2);
+    std::vector<uint8_t> text((size_t{1} << 20) + ChaCha20Poly1305::EXPANSION, 0x5a);
+    for (const ChaCha20Backend& chacha20 : ChaCha20AvailableBackends()) {
+        ChaCha20SelectBackend(chacha20.name);
+        const std::string poly1305 =
+            Poly1305SelectBackend(chacha20.name) ? std::string{chacha20.name} : default_poly1305;
+        Poly1305SelectBackend(poly1305);
+        for (const size_t len : {size_t{64}, size_t{256}, size_t{1024}, size_t{16384}, size_t{1} << 20}) {
+            const std::span<uint8_t> data = std::span{text}.first(len);
+            const std::string size =
+                ", " + (len < 1024 ? std::to_string(len) + " B" : std::to_string(len / 1024) + " KiB");
+            if (const std::string name = "ChaCha20" + size + " [" + std::string{chacha20.name} + "]"; want(name)) {
+                ChaCha20 cipher{aead_key};
+                const auto r = bench::Measure(counter, [&](uint64_t n) {
+                    for (uint64_t i = 0; i < n; ++i) {
+                        cipher.Seek(aead_nonce, 0);
+                        cipher.Crypt(data, data);
+                    }
+                    bench::DoNotOptimize(data.data());
+                });
+                bench::PrintRow(name, r, static_cast<double>(len));
+            }
+            if (const std::string name = "Poly1305" + size + " [" + poly1305 + "]"; want(name)) {
+                std::array<uint8_t, POLY1305_TAG_SIZE> tag{};
+                const auto r = bench::Measure(counter, [&](uint64_t n) {
+                    for (uint64_t i = 0; i < n; ++i) Poly1305{aead_key}.Update(data).Finalize(tag);
+                    bench::DoNotOptimize(tag.data());
+                });
+                bench::PrintRow(name, r, static_cast<double>(len));
+            }
+            const std::string aead_tag = " [" + std::string{chacha20.name} + ", " + poly1305 + "]";
+            const std::span<uint8_t> sealed = std::span{text}.first(len + ChaCha20Poly1305::EXPANSION);
+            if (const std::string name = "ChaCha20-Poly1305 encrypt" + size + aead_tag; want(name)) {
+                ChaCha20Poly1305 aead{aead_key};
+                const auto r = bench::Measure(counter, [&](uint64_t n) {
+                    for (uint64_t i = 0; i < n; ++i) aead.Encrypt(data, {}, aead_nonce, sealed);
+                    bench::DoNotOptimize(sealed.data());
+                });
+                bench::PrintRow(name, r, static_cast<double>(len));
+            }
+            if (const std::string name = "ChaCha20-Poly1305 decrypt" + size + aead_tag; want(name)) {
+                ChaCha20Poly1305 aead{aead_key};
+                std::vector<uint8_t> plain(len);
+                aead.Encrypt(plain, {}, aead_nonce, sealed);
+                bool ok = true;
+                const auto r = bench::Measure(counter, [&](uint64_t n) {
+                    for (uint64_t i = 0; i < n; ++i) ok &= aead.Decrypt(sealed, {}, aead_nonce, plain);
+                    bench::DoNotOptimize(plain.data());
+                });
+                bench::PrintRow(name, r, static_cast<double>(len));
+                if (!ok) std::printf("ERROR: ChaCha20-Poly1305 decryption failed\n");
+            }
+        }
+    }
+    ChaCha20SelectBackend(default_chacha20);
+    Poly1305SelectBackend(default_poly1305);
     return 0;
 }

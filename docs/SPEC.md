@@ -219,7 +219,89 @@ encapsulation key alone takes 1.2 µs of each decapsulation. With the AVX2
 kernels, most of the remaining time goes to Keccak: that hash and the
 expansion of the matrix take 70% of an encapsulation.
 
-### 2.5 Mnemonic and key derivation
+### 2.5 Authenticated encryption
+
+- AEAD_CHACHA20_POLY1305 of RFC 8439: 256-bit key, 96-bit nonce, 16-byte
+  tag. Used only for P2P traffic (section 5).
+- On top of it, the packet layer of BIP 324. FSChaCha20Poly1305 encrypts
+  packet i under the nonce LE32(i mod 224) || LE64(i / 224) and replaces
+  its key after every 224 packets with the first 32 bytes of keystream
+  under the nonce LE32(0xffffffff) || LE64(number of rekeyings). FSChaCha20
+  encrypts the 3-byte packet lengths as one stream and is rekeyed on the
+  same schedule with the next 32 bytes of that stream. A packet that fails
+  to decrypt still counts.
+- Past block 2^32 - 1 the ChaCha20 block counter carries into the first
+  nonce word, as in Bitcoin Core and OpenSSL.
+- Decryption compares the tags in constant time and zeroes the plaintext
+  of a forged packet. Each part of the plaintext may be the same memory as
+  its place in the ciphertext.
+
+Implementation: `src/crypto/chacha20`, `poly1305` and `chacha20poly1305`
+(`.h` and `.cpp`), next to Keccak. The AEAD encrypts and authenticates
+4 KiB at a time, so each piece is authenticated while it is still in the
+L1 cache. Keystream, one-time keys and replaced keys are wiped.
+
+ChaCha20 and Poly1305 each have two back ends, chosen at run time like the
+others: portable C++, and AVX2 in the `*_avx2.cpp` files. Both give
+bit-identical results.
+
+- ChaCha20 with AVX2 computes eight blocks at a time, one state word of
+  all eight per register. Rotations by 16 and 8 bits are byte shuffles.
+  Three stages of unpacks and lane permutes turn the words into blocks. A
+  single block goes to the scalar code, which computes it in the time of
+  two of the eight; that covers the one-time key of every packet.
+- Poly1305 is computed in radix 2^64 by the portable code, with 128-bit
+  products. The AVX2 code uses radix 2^26 (Goll and Gueron). Four lanes
+  run Horner's rule with r^4, and the last step multiplies them by r^4,
+  r^3, r^2 and r. Carries are lazy. Interval arithmetic over the loop keeps
+  every operand of a multiplication below 2^28 and every sum of products
+  below 2^58. The powers of r are computed once per key. Below 16 blocks
+  the scalar code runs.
+
+Tests:
+- Vectors: RFC 8439, and Bitcoin Core's further vectors (among them the
+  counter carry into the nonce, poly1305-donna, FSChaCha20 and
+  FSChaCha20Poly1305).
+- The BIP 324 packet vectors, pinned to a commit of the BIPs repository
+  and extracted by `contrib/testgen/gen_bip324_vectors.py`. They cover
+  packets 0 to 1,024 across four rekeyings, and contents of up to
+  2^24 - 1 bytes.
+- All of the above on every combination of back ends.
+- Every back end against a reference that follows the RFC 8439
+  pseudocode, with Poly1305 in plain big-number arithmetic. This covers
+  every length up to 33 blocks, random splits into pieces, and streams
+  that start just before the counter wraps.
+- The kernels on their own, with guard bytes around their output.
+- Poly1305 at the largest accumulator, r and s.
+- Tampering: every bit of short ciphertexts, the associated data, the
+  nonce and the key.
+- 30,000 random cases matched OpenSSL 4.0.3 on every back end: ChaCha20
+  across the counter carry, Poly1305, and the AEAD in both directions,
+  forgeries included.
+- Under memcheck, the constant-time test runs the BIP 324 packet layer
+  with secret keys and plaintext, including a forged packet, on every
+  combination of back ends.
+- 43 typical slips were introduced one at a time. 40 were caught. The
+  other three change no result: a piece size that is not a multiple of 16
+  bytes; sending a single trailing block through the eight-way code; and
+  a mask in the full reduction. That mask matters only when a power of r
+  falls between p and 2^130, which a random key does with probability
+  about 2^-125.
+
+| One core, Core Ultra 9 275HX, 1 MiB | FlowCoin, AVX2 | FlowCoin, scalar | OpenSSL 4.0.3 |
+|-------------------------------------|----------------|------------------|---------------|
+| ChaCha20                            | 1.13 cycles/B  | 5.12 cycles/B    | 0.95 cycles/B |
+| Poly1305                            | 0.52 cycles/B  | 1.25 cycles/B    | 0.45 cycles/B |
+| ChaCha20-Poly1305                   | 1.66 cycles/B  | 6.38 cycles/B    | 1.40 cycles/B |
+
+At 5.2 GHz the AEAD runs at 3.1 GB/s and OpenSSL at 3.7 GB/s. A 64-byte
+packet takes 0.81k cycles on either FlowCoin back end and about 0.36k
+cycles with OpenSSL, whose single-block code is faster. In initial sync
+each input brings about 7.9 KB, mostly its signature, whose check takes
+741k cycles. Decrypting those bytes takes 13k cycles; OpenSSL would save
+2k of them, about 0.3% of the checking time.
+
+### 2.6 Mnemonic and key derivation
 
 - 24 words (256-bit entropy), BIP-39 English word list.
 - Checksum: the first 8 bits of SHA3-256(entropy).
@@ -286,10 +368,12 @@ full block, or about 28 tx/s. At full capacity an archive node grows by up to
 
 - Transport: ML-KEM-768 handshake (initiator sends the encapsulation key,
   responder answers with the ciphertext). Session keys come from SHAKE256 over
-  the shared secret and the handshake transcript. Traffic uses ChaCha20-Poly1305
-  with a separate key per direction and periodic rekeying. Peers are not
-  authenticated, as in BIP-324: the transport protects against passive
-  observers. Pure post-quantum, no X25519.
+  the shared secret and the handshake transcript. Traffic uses the packet
+  layer of BIP-324 (section 2.5): each direction has a key for the 3-byte
+  lengths (FSChaCha20) and one for the packets (FSChaCha20Poly1305), and
+  both are rekeyed every 224 packets. Peers are not authenticated, as in
+  BIP-324: the transport protects against passive observers. Pure
+  post-quantum, no X25519.
 - Headers-first sync, compact block relay (required at 128 MB blocks),
   parallel signature verification with a signature cache.
 - Ports **[open]**: mainnet 7333 (P2P) / 7332 (RPC); testnet 17333 / 17332;

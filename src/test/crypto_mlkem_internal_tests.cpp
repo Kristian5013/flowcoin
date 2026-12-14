@@ -12,6 +12,7 @@
 #include <test/util/framework.h>
 #include <test/util/keccak_backends.h>
 #include <test/util/mlkem_backends.h>
+#include <test/util/random.h>
 
 #include <crypto/cpu_features.h>
 #include <crypto/keccak.h>
@@ -47,30 +48,7 @@ namespace {
 
 using Bytes = std::vector<uint8_t>;
 
-/** A deterministic stream of test bytes: SHAKE128(label). */
-class TestRng
-{
-public:
-    explicit TestRng(std::string_view label) { m_xof.Write(StringBytes(label)); }
-
-    Bytes Next(size_t len)
-    {
-        Bytes out(len);
-        m_xof.Squeeze(out);
-        return out;
-    }
-    /** A value in [low, high]; the bias of the reduction does not matter here. */
-    int32_t Between(int32_t low, int32_t high)
-    {
-        uint8_t b[4];
-        m_xof.Squeeze(b);
-        const uint32_t span = static_cast<uint32_t>(high - low) + 1;
-        return low + static_cast<int32_t>((uint32_t{b[0]} | b[1] << 8 | b[2] << 16 | uint32_t{b[3]} << 24) % span);
-    }
-
-private:
-    SHAKE128 m_xof;
-};
+using test::TestRng;
 
 Bytes Concat(std::span<const uint8_t> a, std::span<const uint8_t> b)
 {

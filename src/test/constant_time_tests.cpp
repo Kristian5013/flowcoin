@@ -8,18 +8,24 @@
 // then reports every branch and memory access that depends on a secret. In
 // other builds they only check that the operations work.
 
+#include <test/util/chacha20poly1305_backends.h>
 #include <test/util/framework.h>
 #include <test/util/keccak_backends.h>
 #include <test/util/mlkem_backends.h>
 
+#include <crypto/chacha20.h>
+#include <crypto/chacha20poly1305.h>
 #include <crypto/ct.h>
 #include <crypto/mlkem/mlkem.h>
 #include <crypto/mlkem/sampling.h>
 #include <crypto/sha3.h>
 #include <util/strencodings.h>
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <span>
 
 using namespace flow;
 using namespace flow::crypto;
@@ -65,6 +71,59 @@ void CheckMlkem768()
     FLOW_CHECK(rejected != sent);
 }
 
+/**
+ * The packet layer of BIP 324 with the keys and the plaintext secret:
+ * FSChaCha20 on the lengths, FSChaCha20Poly1305 on the packets, both
+ * rekeyed after two packets, and decryption of a valid and a forged packet.
+ * The packets are long enough for the vector kernels to run.
+ */
+void CheckChaCha20Poly1305()
+{
+    constexpr size_t PLAIN_SIZE{1000};
+    std::array<uint8_t, 32> length_key, packet_key;
+    std::array<uint8_t, PLAIN_SIZE> plain;
+    std::array<uint8_t, 13> aad;
+    Shake256(length_key, StringBytes("FlowCoin constant-time test: length key"));
+    Shake256(packet_key, StringBytes("FlowCoin constant-time test: packet key"));
+    Shake256(plain, StringBytes("FlowCoin constant-time test: plaintext"));
+    Shake256(aad, StringBytes("FlowCoin constant-time test: aad"));
+    const std::array<uint8_t, PLAIN_SIZE> expected = plain; // a public copy to compare with
+    Classify(length_key.data(), length_key.size());
+    Classify(packet_key.data(), packet_key.size());
+    Classify(plain.data(), plain.size());
+
+    FSChaCha20 send_length{length_key, 2}, recv_length{length_key, 2};
+    FSChaCha20Poly1305 sender{packet_key, 2}, receiver{packet_key, 2};
+    const std::span<const uint8_t> header = std::span{plain}.first(1), contents = std::span{plain}.subspan(1);
+    bool all_valid = true;
+    for (int packet = 0; packet < 5; ++packet) {
+        std::array<uint8_t, 3> length, decrypted_length;
+        std::array<uint8_t, PLAIN_SIZE + FSChaCha20Poly1305::EXPANSION> cipher;
+        send_length.Crypt(std::span{plain}.first(3), length);
+        sender.Encrypt(header, contents, aad, cipher);
+        // What goes over the wire is public.
+        Declassify(length.data(), length.size());
+        Declassify(cipher.data(), cipher.size());
+        recv_length.Crypt(length, decrypted_length);
+
+        std::array<uint8_t, PLAIN_SIZE> decrypted;
+        if (packet == 3) cipher[500] ^= 1;
+        const std::span<uint8_t> out{decrypted};
+        const bool valid = receiver.Decrypt(cipher, aad, out.first(1), out.subspan(1));
+        Declassify(decrypted.data(), decrypted.size());
+        Declassify(decrypted_length.data(), decrypted_length.size());
+        if (packet == 3) {
+            FLOW_CHECK(!valid);
+            FLOW_CHECK(std::all_of(decrypted.begin(), decrypted.end(), [](uint8_t b) { return b == 0; }));
+        } else {
+            all_valid = all_valid && valid;
+            FLOW_CHECK(decrypted == expected);
+        }
+        FLOW_CHECK(std::equal(decrypted_length.begin(), decrypted_length.end(), expected.begin()));
+    }
+    FLOW_CHECK(all_valid);
+}
+
 } // namespace
 
 FLOW_TEST(constant_time, mlkem768)
@@ -79,4 +138,9 @@ FLOW_TEST(constant_time, mlkem768)
         mlkem::detail::SetBatchWidthForTesting(width);
         CheckMlkem768();
     }
+}
+
+FLOW_TEST(constant_time, chacha20poly1305)
+{
+    test::ForEachChaCha20Poly1305Backend(CheckChaCha20Poly1305);
 }

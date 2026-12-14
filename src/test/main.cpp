@@ -4,9 +4,11 @@
 
 #include <test/util/framework.h>
 
+#include <crypto/chacha20.h>
 #include <crypto/cpu_features.h>
 #include <crypto/keccak.h>
 #include <crypto/mlkem/backend.h>
+#include <crypto/poly1305.h>
 
 #include <chrono>
 #include <cstdio>
@@ -49,8 +51,20 @@ int main(int argc, char** argv)
     for (const auto& backend : crypto::mlkem::detail::AvailableBackends()) {
         std::printf(" %.*s", static_cast<int>(backend.name.size()), backend.name.data());
     }
-    std::printf(" (default: %.*s)\n\n", static_cast<int>(crypto::mlkem::detail::ActiveBackend().name.size()),
+    std::printf(" (default: %.*s)\n", static_cast<int>(crypto::mlkem::detail::ActiveBackend().name.size()),
                 crypto::mlkem::detail::ActiveBackend().name.data());
+    std::printf("ChaCha20 back ends:");
+    for (const auto& backend : crypto::ChaCha20AvailableBackends()) {
+        std::printf(" %.*s", static_cast<int>(backend.name.size()), backend.name.data());
+    }
+    std::printf(" (default: %.*s)\n", static_cast<int>(crypto::ChaCha20ActiveBackend().name.size()),
+                crypto::ChaCha20ActiveBackend().name.data());
+    std::printf("Poly1305 back ends:");
+    for (const auto& backend : crypto::Poly1305AvailableBackends()) {
+        std::printf(" %.*s", static_cast<int>(backend.name.size()), backend.name.data());
+    }
+    std::printf(" (default: %.*s)\n\n", static_cast<int>(crypto::Poly1305ActiveBackend().name.size()),
+                crypto::Poly1305ActiveBackend().name.data());
 
     int run = 0, failed = 0;
     for (const test::TestCase& tc : test::Registry()) {
