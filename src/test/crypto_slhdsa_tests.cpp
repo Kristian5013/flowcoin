@@ -116,6 +116,26 @@ FLOW_TEST(slhdsa, deterministic_signature_matches_openssl_on_every_backend)
     });
 }
 
+FLOW_TEST(slhdsa, every_batch_width_matches_openssl)
+{
+    // The scalar back ends hash one input at a time, AVX2 four and AVX-512
+    // eight. Force each width on the default back end (x4 and x8 fall back
+    // to narrower code where they must, so all three run on any CPU).
+    struct RestoreWidth {
+        ~RestoreWidth() { slhdsa::SetBatchWidthForTesting(0); }
+    } restore;
+    for (const unsigned width : {1U, 4U, 8U}) {
+        slhdsa::SetBatchWidthForTesting(width);
+        FLOW_CHECK_EQUAL(HexStr(KeyFromSeeds(SEEDS2).pk), std::string{PK2});
+        Signature sig{};
+        FLOW_CHECK(slhdsa::Sign(sig, Bytes("abc"), {}, Key1().sk, {}));
+        FLOW_CHECK_EQUAL(Digest(sig), std::string{SIG1_SHA3});
+        FLOW_CHECK(slhdsa::Verify(sig, Bytes("abc"), {}, Key1().pk));
+        sig[16 + 2912 + 100] ^= 0x01; // a WOTS+ chain value in hypertree layer 0
+        FLOW_CHECK(!slhdsa::Verify(sig, Bytes("abc"), {}, Key1().pk));
+    }
+}
+
 FLOW_TEST(slhdsa, signatures_match_openssl)
 {
     // Vector 2: key 1, Message200(), context "FLC/tx/v1", addrnd f0 f1 .. ff.

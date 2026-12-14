@@ -75,6 +75,14 @@ bool SignInternal(std::span<uint8_t, SIGNATURE_SIZE> signature, std::span<const 
 bool VerifyInternal(std::span<const uint8_t> signature, std::span<const uint8_t> message,
                     std::span<const uint8_t, PUBLIC_KEY_SIZE> public_key) noexcept;
 
+/**
+ * Tests and benchmarks only. Hash `width` inputs at a time (1, 4 or 8)
+ * instead of as many as the active Keccak back end permutes in parallel;
+ * 0 restores that default. Results never depend on the width. Every call
+ * above reads the setting once when it starts.
+ */
+void SetBatchWidthForTesting(unsigned width) noexcept;
+
 } // namespace flow::crypto::slhdsa
 
 #endif // FLOWCOIN_CRYPTO_SLHDSA_H

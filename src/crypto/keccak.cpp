@@ -60,18 +60,18 @@ struct BackendTable {
 BackendTable BuildBackendTable() noexcept
 {
     BackendTable table;
-    table.Add({"generic", F1600Generic, F1600x4Generic, F1600x8Generic, AbsorbGeneric});
+    table.Add({"generic", F1600Generic, F1600x4Generic, F1600x8Generic, AbsorbGeneric, 1});
 
     [[maybe_unused]] const CpuFeatures& cpu = GetCpuFeatures();
 #ifdef FLOWCOIN_KECCAK_HAVE_BMI2
     const bool bmi = cpu.bmi1 && cpu.bmi2;
-    if (bmi) table.Add({"bmi2", F1600Bmi2, F1600x4Bmi2, F1600x8Bmi2, AbsorbBmi2});
+    if (bmi) table.Add({"bmi2", F1600Bmi2, F1600x4Bmi2, F1600x8Bmi2, AbsorbBmi2, 1});
 #ifdef FLOWCOIN_KECCAK_HAVE_AVX2
-    if (bmi && cpu.avx2) table.Add({"avx2", F1600Bmi2, F1600x4Avx2, F1600x8Avx2, AbsorbBmi2});
+    if (bmi && cpu.avx2) table.Add({"avx2", F1600Bmi2, F1600x4Avx2, F1600x8Avx2, AbsorbBmi2, 4});
 #endif
 #ifdef FLOWCOIN_KECCAK_HAVE_AVX512
     if (bmi && cpu.avx2 && cpu.avx512f && cpu.avx512vl) {
-        table.Add({"avx512", F1600Avx512, F1600x4Avx512, F1600x8Avx512, AbsorbAvx512});
+        table.Add({"avx512", F1600Avx512, F1600x4Avx512, F1600x8Avx512, AbsorbAvx512, 8});
     }
 #endif
 #endif

@@ -88,18 +88,27 @@ hashing.
 
 Implementation (`src/crypto/slhdsa.cpp`): FIPS 205, with XMSS and FORS trees
 built level by level. This gives the same output with no recursion and lines
-up independent hashes for the SIMD back ends. Every signature is verified
-before it is returned, which costs about 0.1% of signing time. This guards
-against fault attacks that would otherwise leak a one-time key used for two
-messages. The implementation matches OpenSSL 4.0.3 byte for byte: on fixed
-vectors in the unit tests, and on random keys, messages and contexts through
-both the pure and the internal interface.
+up independent hashes for the SIMD back ends. F, H and PRF run as many at a
+time as the Keccak back end permutes in parallel: 4 with AVX2, 8 with
+AVX-512, 1 on the scalar back ends. The WOTS+ keys of neighbouring XMSS
+leaves are generated in lock-step, FORS leaves and tree levels in batches,
+and the chains of a WOTS+ signature are spread over the ways, longest first.
+Every signature is verified before it is returned, which costs about 0.1% of
+signing time. This guards against fault attacks that would otherwise leak a
+one-time key used for two messages. The implementation matches OpenSSL 4.0.3
+byte for byte, at every batch width: on fixed vectors in the unit tests, and
+on random keys, messages and contexts through both the pure and the internal
+interface.
 
-| One core, Core Ultra 9 275HX | FlowCoin | OpenSSL 4.0.3 |
-|------------------------------|----------|---------------|
-| Key generation               | 40.2 ms  | 51.2 ms       |
-| Signing                      | 304 ms   | 392 ms        |
-| Verification                 | 0.28 ms  | 0.41 ms       |
+| One core, Core Ultra 9 275HX | FlowCoin, AVX2 | FlowCoin, scalar | OpenSSL 4.0.3 |
+|------------------------------|----------------|------------------|---------------|
+| Key generation               | 19.8 ms        | 40.3 ms          | 51.2 ms       |
+| Signing                      | 150 ms         | 304 ms           | 392 ms        |
+| Verification                 | 0.15 ms        | 0.29 ms          | 0.41 ms       |
+
+The scalar column is the BMI2 back end. The 8-way AVX-512 path is tested
+(by forcing 8 ways onto the other back ends, and through the emulated
+AVX-512 permutation) but not yet measured on AVX-512 hardware.
 
 ### 2.4 Mnemonic and key derivation
 

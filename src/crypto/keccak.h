@@ -56,6 +56,13 @@ struct KeccakBackend {
     KeccakPermutationFn x4{nullptr};
     KeccakPermutationFn x8{nullptr};
     KeccakAbsorbFn absorb{nullptr};
+    /**
+     * Number of states the back end really permutes in parallel: 4 with
+     * AVX2, 8 with AVX-512, 1 for the scalar back ends, whose x4 and x8 only
+     * loop over x1. Callers with many independent permutations to do group
+     * them in batches of this size.
+     */
+    unsigned simd_states{1};
 };
 
 /**
