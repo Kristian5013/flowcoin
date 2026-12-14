@@ -13,6 +13,7 @@
 #include <crypto/mlkem/poly.h>
 #include <crypto/mlkem/sampling.h>
 
+#include <array>
 #include <cstring>
 
 // FIPS 203 section 3.3 requires intermediate values to be destroyed when
@@ -42,8 +43,13 @@ void PkeKeyGen(const uint8_t d[SYM_SIZE], uint8_t ek[ENCAPSULATION_KEY_SIZE], ui
     Declassify(rho, SYM_SIZE);
 
     SampleMatrix(rho, /*transposed=*/false, work.a);
-    SampleNoise(sigma, 0, work.s.data(), K);
-    SampleNoise(sigma, K, work.e.data(), K);
+    // The noise counter N runs over s, then e.
+    std::array<Poly*, 2 * K> noise;
+    for (size_t i = 0; i < K; ++i) {
+        noise[i] = &work.s[i];
+        noise[K + i] = &work.e[i];
+    }
+    SampleNoise(sigma, noise);
     for (Poly& p : work.s) Ntt(p);
     for (Poly& p : work.e) Ntt(p);
     ComputeMulCache(work.s, work.s_cache);
@@ -80,9 +86,14 @@ void PkeEncrypt(const uint8_t ek[ENCAPSULATION_KEY_SIZE], const uint8_t m[SYM_SI
 
     for (size_t i = 0; i < K; ++i) DecodePoly12(ek + i * POLY_BYTES, work.t[i]);
     SampleMatrix(ek + EK_RHO_OFFSET, /*transposed=*/true, work.a_transposed);
-    SampleNoise(r, 0, work.y.data(), K);
-    SampleNoise(r, K, work.e1.data(), K);
-    SampleNoise(r, 2 * K, &work.e2, 1);
+    // The noise counter N runs over y, then e1, then e2.
+    std::array<Poly*, 2 * K + 1> noise;
+    for (size_t i = 0; i < K; ++i) {
+        noise[i] = &work.y[i];
+        noise[K + i] = &work.e1[i];
+    }
+    noise[2 * K] = &work.e2;
+    SampleNoise(r, noise);
     for (Poly& p : work.y) Ntt(p);
     ComputeMulCache(work.y, work.y_cache);
 

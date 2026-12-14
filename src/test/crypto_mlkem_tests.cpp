@@ -12,6 +12,7 @@
 #include <test/util/keccak_backends.h>
 
 #include <crypto/mlkem/mlkem.h>
+#include <crypto/mlkem/sampling.h>
 #include <crypto/sha3.h>
 #include <util/strencodings.h>
 
@@ -173,15 +174,18 @@ FLOW_TEST(mlkem, acvp_key_checks)
     }
 }
 
-FLOW_TEST(mlkem, chained_operations_match_openssl)
+namespace {
+
+/**
+ * 1000 rounds of: draw a seed, m and a forged ciphertext from a SHAKE128
+ * stream; generate keys, encapsulate, decapsulate the ciphertext and the
+ * forged one; absorb ek || dk || ct || K || K_forged into another SHAKE128.
+ * Returns the first 32 bytes of the digest in hex.
+ */
+std::string ChainedDigest()
 {
-    // 1000 rounds of: draw a seed, m and a forged ciphertext from a SHAKE128
-    // stream; generate keys, encapsulate, decapsulate the ciphertext and the
-    // forged one; absorb ek || dk || ct || K || K_forged into another
-    // SHAKE128. The expected digest was computed with OpenSSL 4.0.3.
     SHAKE128 rng, digest;
     rng.Write(StringBytes("FlowCoin ML-KEM-768 chained test"));
-    bool round_trips = true;
     for (int round = 0; round < 1000; ++round) {
         std::array<uint8_t, SEED_SIZE> seed;
         std::array<uint8_t, ENCAPSULATION_SEED_SIZE> m;
@@ -193,15 +197,39 @@ FLOW_TEST(mlkem, chained_operations_match_openssl)
         std::array<uint8_t, DECAPSULATION_KEY_SIZE> dk;
         std::array<uint8_t, SHARED_SECRET_SIZE> sent, received, rejected;
         KeyGenFromSeed(seed, ek, dk);
-        round_trips &= Encapsulate(ek, m, ct, sent);
-        round_trips &= Decapsulate(dk, ct, received) && received == sent;
-        round_trips &= Decapsulate(dk, forged, rejected) && rejected != sent;
+        if (!Encapsulate(ek, m, ct, sent)) return "encapsulation failed";
+        if (!Decapsulate(dk, ct, received) || received != sent) return "round trip failed";
+        if (!Decapsulate(dk, forged, rejected) || rejected == sent) return "forged ciphertext accepted";
         digest.Write(ek).Write(dk).Write(ct).Write(sent).Write(rejected);
     }
     std::array<uint8_t, 32> result;
     digest.Squeeze(result);
-    FLOW_CHECK(round_trips);
-    FLOW_CHECK_EQUAL(HexStr(result), "ca6dab9b7c1e511af907103430c84629023901d98cbb1bf4a0fa2f7bfd7878d1");
+    return HexStr(result);
+}
+
+/** ChainedDigest as computed with OpenSSL 4.0.3. */
+constexpr std::string_view CHAINED_DIGEST{"ca6dab9b7c1e511af907103430c84629023901d98cbb1bf4a0fa2f7bfd7878d1"};
+
+} // namespace
+
+FLOW_TEST(mlkem, chained_operations_match_openssl)
+{
+    FLOW_CHECK_EQUAL(ChainedDigest(), std::string{CHAINED_DIGEST});
+}
+
+FLOW_TEST(mlkem, every_batch_width_matches_openssl)
+{
+    // The scalar back ends sample one polynomial at a time, AVX2 four and
+    // AVX-512 eight. Force each width on the default back end (x4 and x8
+    // fall back to narrower code where they must, so all three run on any
+    // CPU).
+    struct RestoreWidth {
+        ~RestoreWidth() { mlkem::detail::SetBatchWidthForTesting(0); }
+    } restore;
+    for (const unsigned width : {1U, 4U, 8U}) {
+        mlkem::detail::SetBatchWidthForTesting(width);
+        FLOW_CHECK_EQUAL(ChainedDigest(), std::string{CHAINED_DIGEST});
+    }
 }
 
 namespace {

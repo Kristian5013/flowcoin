@@ -13,6 +13,7 @@
 
 #include <crypto/ct.h>
 #include <crypto/mlkem/mlkem.h>
+#include <crypto/mlkem/sampling.h>
 #include <crypto/sha3.h>
 #include <util/strencodings.h>
 
@@ -22,42 +23,59 @@
 using namespace flow;
 using namespace flow::crypto;
 
-FLOW_TEST(constant_time, mlkem768)
+namespace {
+
+/** Key generation, encapsulation and decapsulation of a valid and a forged ciphertext. */
+void CheckMlkem768()
 {
     using namespace flow::crypto::mlkem;
-    test::ForEachKeccakBackend([] {
-        std::array<uint8_t, SEED_SIZE> seed;
-        std::array<uint8_t, ENCAPSULATION_SEED_SIZE> m;
-        Shake256(seed, StringBytes("FlowCoin constant-time test: ML-KEM seed"));
-        Shake256(m, StringBytes("FlowCoin constant-time test: ML-KEM m"));
+    std::array<uint8_t, SEED_SIZE> seed;
+    std::array<uint8_t, ENCAPSULATION_SEED_SIZE> m;
+    Shake256(seed, StringBytes("FlowCoin constant-time test: ML-KEM seed"));
+    Shake256(m, StringBytes("FlowCoin constant-time test: ML-KEM m"));
 
-        // Key generation: the seed is secret. The encapsulation key comes out public.
-        std::array<uint8_t, ENCAPSULATION_KEY_SIZE> ek;
-        std::array<uint8_t, DECAPSULATION_KEY_SIZE> dk;
-        Classify(seed.data(), seed.size());
-        KeyGenFromSeed(seed, ek, dk);
+    // Key generation: the seed is secret. The encapsulation key comes out public.
+    std::array<uint8_t, ENCAPSULATION_KEY_SIZE> ek;
+    std::array<uint8_t, DECAPSULATION_KEY_SIZE> dk;
+    Classify(seed.data(), seed.size());
+    KeyGenFromSeed(seed, ek, dk);
 
-        // Encapsulation: m is secret, the ciphertext comes out public.
-        std::array<uint8_t, CIPHERTEXT_SIZE> ct;
-        std::array<uint8_t, SHARED_SECRET_SIZE> sent;
-        Classify(m.data(), m.size());
-        const bool encapsulated = Encapsulate(ek, m, ct, sent);
+    // Encapsulation: m is secret, the ciphertext comes out public.
+    std::array<uint8_t, CIPHERTEXT_SIZE> ct;
+    std::array<uint8_t, SHARED_SECRET_SIZE> sent;
+    Classify(m.data(), m.size());
+    const bool encapsulated = Encapsulate(ek, m, ct, sent);
 
-        // Decapsulation of the ciphertext and of a forged one: all of dk is
-        // treated as secret, and the results must not reveal which
-        // ciphertext was valid.
-        std::array<uint8_t, CIPHERTEXT_SIZE> forged = ct;
-        forged[100] ^= 1;
-        std::array<uint8_t, SHARED_SECRET_SIZE> received, rejected;
-        Classify(dk.data(), dk.size());
-        const bool decapsulated = Decapsulate(dk, ct, received);
-        const bool decapsulated_forged = Decapsulate(dk, forged, rejected);
+    // Decapsulation of the ciphertext and of a forged one: all of dk is
+    // treated as secret, and the results must not reveal which ciphertext
+    // was valid.
+    std::array<uint8_t, CIPHERTEXT_SIZE> forged = ct;
+    forged[100] ^= 1;
+    std::array<uint8_t, SHARED_SECRET_SIZE> received, rejected;
+    Classify(dk.data(), dk.size());
+    const bool decapsulated = Decapsulate(dk, ct, received);
+    const bool decapsulated_forged = Decapsulate(dk, forged, rejected);
 
-        Declassify(sent.data(), sent.size());
-        Declassify(received.data(), received.size());
-        Declassify(rejected.data(), rejected.size());
-        FLOW_CHECK(encapsulated && decapsulated && decapsulated_forged);
-        FLOW_CHECK(received == sent);
-        FLOW_CHECK(rejected != sent);
-    });
+    Declassify(sent.data(), sent.size());
+    Declassify(received.data(), received.size());
+    Declassify(rejected.data(), rejected.size());
+    FLOW_CHECK(encapsulated && decapsulated && decapsulated_forged);
+    FLOW_CHECK(received == sent);
+    FLOW_CHECK(rejected != sent);
+}
+
+} // namespace
+
+FLOW_TEST(constant_time, mlkem768)
+{
+    // Each back end at its own batch width, then every width on the
+    // default back end.
+    test::ForEachKeccakBackend(CheckMlkem768);
+    struct RestoreWidth {
+        ~RestoreWidth() { mlkem::detail::SetBatchWidthForTesting(0); }
+    } restore;
+    for (const unsigned width : {1U, 4U, 8U}) {
+        mlkem::detail::SetBatchWidthForTesting(width);
+        CheckMlkem768();
+    }
 }

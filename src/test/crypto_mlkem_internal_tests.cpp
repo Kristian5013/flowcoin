@@ -10,7 +10,9 @@
 // NIST and OpenSSL vectors are in crypto_mlkem_tests.cpp.
 
 #include <test/util/framework.h>
+#include <test/util/keccak_backends.h>
 
+#include <crypto/keccak.h>
 #include <crypto/mlkem/encoding.h>
 #include <crypto/mlkem/field.h>
 #include <crypto/mlkem/kpke.h>
@@ -487,6 +489,13 @@ bool CompressMatchesReference()
     return true;
 }
 
+/** Undo a forced batch width when a test ends. */
+struct RestoreWidth {
+    ~RestoreWidth() { SetBatchWidthForTesting(0); }
+};
+
+constexpr unsigned BATCH_WIDTHS[]{1, 4, 8};
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -697,28 +706,85 @@ FLOW_TEST(mlkem_internal, sample_poly_cbd_matches_fips_pseudocode)
     }
 }
 
-FLOW_TEST(mlkem_internal, matrix_and_noise_match_fips_pseudocode)
+FLOW_TEST(mlkem_internal, batch_width_follows_the_keccak_backend)
 {
-    TestRng rng("FlowCoin ML-KEM test: matrix and noise");
-    for (int round = 0; round < 10; ++round) {
+    test::ForEachKeccakBackend([] {
+        const unsigned simd_states = KeccakActiveBackend().simd_states;
+        FLOW_CHECK_EQUAL(BatchWidth(), simd_states >= 8 ? 8U : simd_states >= 4 ? 4U : 1U);
+    });
+    const unsigned default_width = BatchWidth();
+    {
+        RestoreWidth restore;
+        constexpr std::pair<unsigned, unsigned> FORCED[]{{1, 1}, {2, 1}, {4, 4}, {7, 4}, {8, 8}, {64, 8}};
+        for (const auto& [forced, width] : FORCED) {
+            SetBatchWidthForTesting(forced);
+            FLOW_CHECK_EQUAL(BatchWidth(), width);
+        }
+    }
+    FLOW_CHECK_EQUAL(BatchWidth(), default_width);
+}
+
+FLOW_TEST(mlkem_internal, matrix_matches_fips_pseudocode_at_every_width)
+{
+    // The ways of a batch need different numbers of blocks: about 0.7% of
+    // the polynomials need a fourth one. The test makes sure that some of
+    // its matrices have such an entry.
+    TestRng rng("FlowCoin ML-KEM test: matrix");
+    RestoreWidth restore;
+    int beyond_three_blocks = 0;
+    for (int round = 0; round < 200; ++round) {
         const Bytes rho = rng.Next(SYM_SIZE);
-        PolyMatrix a, a_transposed;
-        SampleMatrix(rho.data(), false, a);
-        SampleMatrix(rho.data(), true, a_transposed);
+        std::array<std::array<RefPoly, K>, K> expected;
+        bool beyond = false;
         for (size_t i = 0; i < K; ++i) {
             for (size_t j = 0; j < K; ++j) {
-                FLOW_CHECK(ToRef(a[i][j]) == RefSampleNtt(Seed34(rho, j, i)));
-                FLOW_CHECK(ToRef(a_transposed[i][j]) == RefSampleNtt(Seed34(rho, i, j)));
+                size_t xof_bytes = 0;
+                expected[i][j] = RefSampleNtt(Seed34(rho, j, i), &xof_bytes);
+                beyond |= xof_bytes > 3 * SHAKE128::RATE;
             }
         }
+        beyond_three_blocks += beyond;
+        for (const unsigned width : BATCH_WIDTHS) {
+            SetBatchWidthForTesting(width);
+            PolyMatrix a, a_transposed;
+            SampleMatrix(rho.data(), false, a);
+            SampleMatrix(rho.data(), true, a_transposed);
+            for (size_t i = 0; i < K; ++i) {
+                for (size_t j = 0; j < K; ++j) {
+                    FLOW_CHECK(ToRef(a[i][j]) == expected[i][j] && InRange(a[i][j], 0, Q - 1));
+                    FLOW_CHECK(ToRef(a_transposed[i][j]) == expected[j][i]);
+                }
+            }
+        }
+    }
+    FLOW_CHECK(beyond_three_blocks >= 3);
+}
 
+FLOW_TEST(mlkem_internal, noise_matches_fips_pseudocode_at_every_width)
+{
+    // Every count up to two full batches of 8 and a partial one, and the
+    // whole range of the counter N. The outputs are written through the
+    // pointers, here in reverse memory order.
+    TestRng rng("FlowCoin ML-KEM test: noise");
+    RestoreWidth restore;
+    std::vector<size_t> counts;
+    for (size_t count = 1; count <= 17; ++count) counts.push_back(count);
+    counts.push_back(256);
+    for (const size_t count : counts) {
         const Bytes sigma = rng.Next(SYM_SIZE);
-        const auto first = static_cast<size_t>(rng.Between(0, 250));
-        const auto count = static_cast<size_t>(rng.Between(1, 5));
-        std::vector<Poly> noise(count);
-        SampleNoise(sigma.data(), first, noise.data(), count);
-        for (size_t i = 0; i < count; ++i) {
-            FLOW_CHECK(ToRef(noise[i]) == RefSamplePolyCbd(2, RefPrf(2, sigma, static_cast<uint8_t>(first + i))));
+        std::vector<RefPoly> expected(count);
+        for (size_t n = 0; n < count; ++n) {
+            expected[n] = RefSamplePolyCbd(2, RefPrf(2, sigma, static_cast<uint8_t>(n)));
+        }
+        for (const unsigned width : BATCH_WIDTHS) {
+            SetBatchWidthForTesting(width);
+            std::vector<Poly> noise(count);
+            std::vector<Poly*> out(count);
+            for (size_t n = 0; n < count; ++n) out[n] = &noise[count - 1 - n];
+            SampleNoise(sigma.data(), out);
+            for (size_t n = 0; n < count; ++n) {
+                FLOW_CHECK(ToRef(*out[n]) == expected[n] && InRange(*out[n], -2, 2));
+            }
         }
     }
 }

@@ -3,7 +3,14 @@
 // file LICENSE or https://opensource.org/license/mit
 
 // Internal: sampling of the matrix and the noise (FIPS 203 section 4.2.2)
-// with the XOF and PRF of section 4.1.
+// with the XOF and PRF of section 4.1, several polynomials at a time.
+//
+// Most of the Keccak work of ML-KEM is here: the matrix takes 9 SHAKE128
+// expansions of about three blocks each, the noise 6 or 7 SHAKE256 calls
+// of one block each, and all of them are independent of each other. They
+// run in batches as wide as the active Keccak back end permutes in
+// parallel (KeccakBackend::simd_states): 4 with AVX2, 8 with AVX-512 and
+// 1 for the scalar back ends. Every width gives the same results.
 
 #ifndef FLOWCOIN_CRYPTO_MLKEM_SAMPLING_H
 #define FLOWCOIN_CRYPTO_MLKEM_SAMPLING_H
@@ -13,8 +20,22 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace flow::crypto::mlkem::detail {
+
+/**
+ * How many polynomials to sample at a time: as many states as the active
+ * Keccak back end permutes in parallel, rounded down to 1, 4 or 8, unless
+ * a test forced a width.
+ */
+unsigned BatchWidth() noexcept;
+
+/**
+ * Tests and benchmarks only: use `width` instead of the back end's width
+ * (rounded down to 1, 4 or 8), or the back end's width again for 0.
+ */
+void SetBatchWidthForTesting(unsigned width) noexcept;
 
 /**
  * The loop of SampleNTT (algorithm 7) on len bytes of XOF output, len a
@@ -37,10 +58,11 @@ void SampleMatrix(const uint8_t rho[SYM_SIZE], bool transposed, PolyMatrix& a) n
 void SamplePolyCbd2(const uint8_t in[PRF_SIZE], Poly& a) noexcept;
 
 /**
- * a[i] = SamplePolyCBD_2(PRF_2(sigma, first + i)) for i < count: the noise
- * of algorithms 13 and 14. Coefficients in [-2, 2].
+ * *out[n] = SamplePolyCBD_2(PRF_2(sigma, n)) for n < out.size() <= 256:
+ * the noise of algorithms 13 and 14, whose counter N runs over all their
+ * noise polynomials in order. Coefficients in [-2, 2].
  */
-void SampleNoise(const uint8_t sigma[SYM_SIZE], size_t first, Poly* a, size_t count) noexcept;
+void SampleNoise(const uint8_t sigma[SYM_SIZE], std::span<Poly* const> out) noexcept;
 
 } // namespace flow::crypto::mlkem::detail
 

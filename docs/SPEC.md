@@ -139,31 +139,44 @@ and reduced once. Compression divides by q with a multiplication and a
 shift; the object code contains no division instruction (KyberSlash).
 Intermediate values are wiped, as FIPS 203 section 3.3 requires.
 
+Most of the Keccak work is sampling: the matrix takes nine SHAKE128
+expansions of about three blocks each, the noise six or seven SHAKE256
+calls of one block each. They run as many at a time as the Keccak back end
+permutes in parallel: 4 with AVX2, 8 with AVX-512, 1 on the scalar back
+ends. Every width gives the same bytes.
+
 Secret data never decides a branch or a memory address. Where a secret
 bit becomes a mask, a value barrier keeps the compiler from turning the
 selection back into a branch ("clangover"). Configuring with
 `-DFLOWCOIN_CT_VALGRIND=ON` makes the code mark its secrets for valgrind;
 `ctest` then runs key generation, encapsulation and decapsulation (of a
-valid and of a forged ciphertext) under memcheck, on every Keccak back end,
-and fails on any branch or memory access that depends on a secret.
+valid and of a forged ciphertext) under memcheck, on every Keccak back end
+and at every batch width, and fails on any branch or memory access that
+depends on a secret.
 
 Tests: all ML-KEM-768 vectors of the NIST ACVP server (key generation,
 encapsulation, decapsulation with modified ciphertexts, both key checks),
 pinned to a server commit and extracted by
 `contrib/testgen/gen_mlkem_acvp_vectors.py`; a chain of 1,000 key
-generations, encapsulations and decapsulations whose digest matches
-OpenSSL 4.0.3; and every building block against reference code that
-follows the FIPS 203 pseudocode literally, the reductions and compression
-exhaustively. Typical slips (a wrong rounding constant, a missing
-reduction, a swapped matrix index, a wrong noise counter) were introduced
-one at a time and each was caught. Several are invisible to the
-end-to-end vectors, because decryption tolerates small errors.
+generations, encapsulations and decapsulations whose digest matches OpenSSL
+4.0.3 at every batch width; and every building block against reference code
+that follows the FIPS 203 pseudocode literally, the reductions and
+compression exhaustively. Typical slips (a wrong rounding constant, a
+missing reduction, a swapped matrix index, a wrong noise counter, a batch
+that stops before all of its ways are done) were introduced one at a time
+and each was caught. Several are invisible to the end-to-end vectors,
+because decryption tolerates small errors.
 
-| One core, Core Ultra 9 275HX | FlowCoin, portable | OpenSSL 4.0.3 |
-|------------------------------|--------------------|---------------|
-| Key generation               | 11.8 µs            | 24 µs         |
-| Encapsulation                | 13.9 µs            | 15 µs         |
-| Decapsulation                | 17.7 µs            | 24 µs         |
+| One core, Core Ultra 9 275HX | FlowCoin, AVX2 | FlowCoin, scalar | OpenSSL 4.0.3 |
+|------------------------------|----------------|------------------|---------------|
+| Key generation               | 9.4 µs         | 11.6 µs          | 24 µs         |
+| Encapsulation                | 11.5 µs        | 13.7 µs          | 15 µs         |
+| Decapsulation                | 15.2 µs        | 17.4 µs          | 24 µs         |
+
+The columns differ only in the Keccak back end (the scalar one is BMI2);
+the arithmetic mod q is portable C++ in both. FlowCoin's times include the
+key checks of every call: the hash of the encapsulation key alone takes
+1.2 µs of each decapsulation.
 
 ### 2.5 Mnemonic and key derivation
 
