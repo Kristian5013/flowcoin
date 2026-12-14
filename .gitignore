@@ -1,0 +1,17 @@
+# Build trees
+/build/
+/build-*/
+/out/
+
+# Compiler / tooling artifacts
+*.o
+*.a
+*.so
+compile_commands.json
+.cache/
+CMakeUserPresets.json
+
+# Editors
+.vscode/
+.idea/
+*.swp

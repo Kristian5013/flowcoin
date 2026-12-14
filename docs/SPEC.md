@@ -1,0 +1,183 @@
+# FlowCoin (FLC) — Design Specification
+
+Status: draft v0.1 (2026-12-14). Items marked **[open]** are proposals that
+still need a final decision.
+
+## 1. Goals
+
+- A Bitcoin-like UTXO proof-of-work currency that stays secure against both
+  classical and quantum adversaries.
+- A from-scratch C++23 implementation at the scale of Bitcoin Core: full node,
+  wallet, JSON-RPC, CLI, GUI, and unit, functional, fuzz and benchmark suites.
+- Every cryptographic primitive lives in this repository, is pinned with the
+  consensus code, and is verified against official test vectors. No consensus
+  rule depends on a system library.
+
+## 2. Cryptographic primitives
+
+| Purpose                  | Primitive                               | Standard        |
+|--------------------------|-----------------------------------------|-----------------|
+| General hashing, PoW     | SHAKE256 / cSHAKE256, 256-bit output    | FIPS 202, SP 800-185 |
+| Transaction signatures   | SLH-DSA-SHAKE-128s                      | FIPS 205        |
+| Mnemonic checksum / seed | SHA3-256, PBKDF2-HMAC-SHA3-512          | FIPS 202, SP 800-132 |
+| P2P key encapsulation    | ML-KEM-768                              | FIPS 203        |
+| P2P AEAD                 | ChaCha20-Poly1305                       | RFC 8439        |
+
+### 2.1 Keccak
+
+One Keccak-p[1600,24] core with runtime CPU dispatch. All back ends must give
+bit-identical results; the test suite checks this.
+
+| Back end | Single state                                  | Multi-state                              | Sponge absorb             |
+|----------|-----------------------------------------------|------------------------------------------|---------------------------|
+| generic  | lane complementing, four-round loop body      | 4×/8× scalar loop                        | state kept in registers   |
+| bmi2     | all 24 rounds expanded, ANDN + RORX           | 4×/8× scalar loop                        | state kept in registers   |
+| avx2     | bmi2                                          | 4-way AVX2, four-round loop body; 8 = 2×4 | bmi2                      |
+| avx512   | AVX-512, one row per zmm register             | 4-way AVX-512VL, 8-way AVX-512F          | rows kept in zmm registers |
+
+The sponge absorb fast path takes whole blocks for the rates of SHA3-256 and
+SHAKE256 (17 lanes) and SHAKE128 (21 lanes). The lanes stay in registers from
+one block to the next; other rates go through the plain permutation.
+
+Round layout (all rounds expanded or a loop) is chosen by measurement, not by
+habit. On the reference machine, expanding all 24 rounds is fastest for the
+BMI2 code. For the generic code (no RORX, so every rotation costs a register
+copy), the fully expanded version overflows the decoded-instruction cache, and
+a four-round loop body is about 30% faster. The same holds, to a smaller
+degree, for the 4-way AVX2 code.
+
+Measured against XKCP at commit `79847d2` with `contrib/bench/xkcp/run.sh`.
+Setup: Intel Core Ultra 9 275HX, one P-core pinned, core cycles from
+perf_event, GCC 16.2. Each FlowCoin row is compared with the fastest XKCP
+build for this CPU.
+
+| Operation                         | FlowCoin       | XKCP                                   |
+|-----------------------------------|----------------|----------------------------------------|
+| Keccak-f[1600], BMI2              | 707 cycles     | 709 (`generic64`, `-march=native`)     |
+| Keccak-f[1600], generic           | 766 cycles     | 1074 (`generic64lc`)                   |
+| Keccak-f[1600] ×4, per permutation | 323 cycles     | 325 (`AVX2`)                           |
+| SHAKE256, 1 MiB message           | 5.22 cycles/B  | 5.20 (`generic64`, `-march=native`)    |
+| SHA3-256, 32-byte message         | 754 cycles     | 759 (`generic64`, `-march=native`)     |
+
+Before every run the script checks that XKCP and every FlowCoin back end give
+identical permutation and SHAKE256 output. The AVX-512 back end has so far
+been checked only through its portable emulation build (`avx512_logic_emulated`
+test). It still needs a run on AVX-512 hardware or under Intel SDE, and its
+round layout has not been tuned.
+
+### 2.2 Domain-separated hashing
+
+Consensus hashes use cSHAKE256 with a fixed customization string per purpose
+(for example `"FLC/txid"`, `"FLC/merkle"`, `"FLC/pow"`). The customization block
+is absorbed once and cached, so the separation costs nothing per hash. SHA-3
+family hashes are not vulnerable to length extension, so there is no double
+hashing.
+
+### 2.3 Signatures
+
+- SLH-DSA-SHAKE-128s: public key 32 bytes, secret key 64 bytes, signature
+  7,856 bytes. NIST security category 1 (128-bit classical and quantum).
+  It is stateless, so reusing a key is safe.
+- Pure SLH-DSA with context string `"FLC/tx/v1"`. The signed message is the
+  transaction's 32-byte sighash.
+- Signing is hedged (randomized) by default. Verification does not depend on
+  this choice.
+- **Signature deduplication:** all inputs of a transaction that spend outputs
+  locked to the same public key share one signature. The sighash commits to
+  every input, every spent amount and every spent script.
+
+### 2.4 Mnemonic and key derivation
+
+- 24 words (256-bit entropy), BIP-39 English word list.
+- Checksum: the first 8 bits of SHA3-256(entropy).
+- Seed: PBKDF2-HMAC-SHA3-512(mnemonic, `"flowcoin-mnemonic" || passphrase`);
+  iteration count **[open]** (BIP-39 uses 2048).
+- SLH-DSA has no algebraic structure, so there are no public (non-hardened)
+  derivations and no xpub. Child key seeds come from
+  `cSHAKE256(seed || path, S = "FLC/hd")` → (SK.seed, SK.prf, PK.seed).
+  Watch-only wallets import lists of addresses.
+
+## 3. Consensus
+
+| Parameter                  | Value                                         |
+|----------------------------|-----------------------------------------------|
+| Proof of work              | cSHAKE256(header, S = "FLC/pow") ≤ target     |
+| Target block interval      | 600 s                                         |
+| Difficulty adjustment      | ASERT, every block; half-life **[open]**, proposed 2 days |
+| Maximum block size         | 128 MB (128,000,000 bytes), signatures included |
+| Initial subsidy            | 50 FLC                                        |
+| Halving interval           | 210,000 blocks (~4 years)                     |
+| Maximum supply             | < 21,000,000 FLC                              |
+| Smallest unit              | 1 FLC = 10^8 base units (unit name **[open]**) |
+| Premine                    | none (fair launch); genesis output unspendable |
+| Coinbase maturity          | 100 blocks                                    |
+| Timestamp rules            | > median of last 11; ≤ network time + 2 h     |
+
+### 3.1 Block header (88 bytes, one Keccak block)
+
+| Field        | Size | Notes                                   |
+|--------------|------|-----------------------------------------|
+| version      | 4    |                                         |
+| prev_hash    | 32   |                                         |
+| merkle_root  | 32   | cSHAKE256 Merkle tree of txids          |
+| time         | 8    | 64-bit Unix time (no year-2106 problem) |
+| bits         | 4    | compact target                          |
+| nonce        | 8    | 64-bit nonce, less extranonce rolling   |
+
+The header fits into one SHAKE256 block (rate 136 bytes), so each nonce
+attempt costs exactly one Keccak-f[1600] permutation. Miners can try 4 or 8
+nonces at a time with the SIMD back ends.
+
+### 3.2 Transactions and outputs
+
+- UTXO model. Signatures are kept apart from the transaction body (witness),
+  so a txid does not cover them and nodes can prune old signatures.
+- Output programs (versioned, bech32m-encoded):
+  - v0: 32-byte SLH-DSA public key (pay-to-public-key; the key is only 32 bytes).
+  - v1: 32-byte script hash for multisig and timelocks (script language **[open]**).
+- Addresses: bech32m with HRP `flc` (mainnet), `tflc` (testnet), `rflc` (regtest).
+
+### 3.3 Throughput and storage
+
+A typical one-input, two-output transaction is about 8 KB, about 16,000 per
+full block, or about 28 tx/s. At full capacity an archive node grows by up to
+~18 GB/day. Without old signatures (witness pruning) it grows ~40× slower.
+
+## 4. Storage
+
+- Raw blocks in append-only files `blocks/blkNNNNN.dat`, undo data in `revNNNNN.dat`.
+- Block index and UTXO set (chainstate) in LevelDB, vendored and pinned in the
+  repository. In-memory UTXO cache with batched flushes.
+
+## 5. P2P network
+
+- Transport: ML-KEM-768 handshake (initiator sends the encapsulation key,
+  responder answers with the ciphertext). Session keys come from SHAKE256 over
+  the shared secret and the handshake transcript. Traffic uses ChaCha20-Poly1305
+  with a separate key per direction and periodic rekeying. Peers are not
+  authenticated, as in BIP-324: the transport protects against passive
+  observers. Pure post-quantum, no X25519.
+- Headers-first sync, compact block relay (required at 128 MB blocks),
+  parallel signature verification with a signature cache.
+- Ports **[open]**: mainnet 7333 (P2P) / 7332 (RPC); testnet 17333 / 17332;
+  regtest 17444 / 17443.
+- DNS seeds on `flowprotocol.net` **[open]**; website on `flowcoin.org`.
+
+## 6. Software components
+
+`flowcoind` (node), `flowcoin-cli`, `flowcoin-qt` (Qt 6 GUI), `flowcoin-wallet`,
+`flowcoin-tx`; JSON-RPC, REST and ZMQ notifications; unit tests, Python
+functional tests, fuzz targets, benchmarks.
+
+## 7. Roadmap
+
+1. **Crypto:** Keccak back ends, SHA-3/SHAKE/cSHAKE, SLH-DSA-SHAKE-128s,
+   ML-KEM-768, ChaCha20-Poly1305, PBKDF2-HMAC-SHA3, CSPRNG; NIST ACVP vectors;
+   benchmarks against XKCP and OpenSSL.
+2. **Primitives:** serialization, transactions, blocks, Merkle trees,
+   consensus rules, script/witness.
+3. **Chainstate:** block storage, LevelDB, UTXO cache, validation, reorgs.
+4. **Network:** encrypted transport, address manager, sync, compact blocks, mempool.
+5. **Wallet and RPC:** mnemonic, keys, coin selection, signing, CLI.
+6. **Mining and testnet:** block templates, SIMD miner, public testnet.
+7. **GUI, explorer, website, external audit, mainnet.**
