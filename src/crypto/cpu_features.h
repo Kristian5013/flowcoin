@@ -11,7 +11,8 @@ namespace flow::crypto {
 
 /**
  * Instruction set extensions that are both reported by the CPU and enabled by
- * the operating system (XSAVE state for YMM/ZMM registers is checked).
+ * the operating system (XSAVE state for YMM/ZMM registers is checked), and
+ * the hardware random number generator (RDRAND, RDSEED).
  */
 struct CpuFeatures {
     bool sse2{false};
@@ -26,6 +27,8 @@ struct CpuFeatures {
     bool avx512vl{false};
     bool avx512bw{false};
     bool avx512dq{false};
+    bool rdrand{false};
+    bool rdseed{false};
 };
 
 /** Features of the running CPU, detected once on first use. */

@@ -22,6 +22,7 @@ still need a final decision.
 | Mnemonic checksum / seed | SHA3-256, PBKDF2-HMAC-SHA3-512          | FIPS 202, FIPS 198-1, SP 800-132 |
 | P2P key encapsulation    | ML-KEM-768                              | FIPS 203        |
 | P2P AEAD                 | ChaCha20-Poly1305                       | RFC 8439        |
+| Random numbers           | cSHAKE256 pool, ChaCha20 (section 2.7)  | SP 800-185, RFC 8439 |
 
 ### 2.1 Keccak
 
@@ -354,6 +355,108 @@ Tests:
 | PBKDF2-HMAC-SHA3-512, per iteration     | 1,453 cycles | 1,897 cycles  |
 | Seed from a mnemonic (2^18 iterations)  | 72 ms        | 95 ms         |
 | HMAC-SHA3-512, new key, 64-byte message | 2,993 cycles | 5,187 cycles  |
+
+### 2.7 Random numbers
+
+The RNG follows the design of Bitcoin Core's `random.h`.
+
+- One global 256-bit state serves all randomness that matters. Each call
+  hashes new entropy, the state and a counter with cSHAKE256 (S =
+  `"FLC/rng"`) and squeezes the requested bytes, then the next state.
+  The old state cannot be computed from the new one, so a state that
+  leaks reveals no earlier output. A call may ask for any number of
+  bytes; Bitcoin Core's give at most 32.
+- `GetRandBytes` seeds fast: the stack pointer, 64 bits from RDRAND and
+  the cycle counter. They guard against a virtual machine whose memory
+  was restored or cloned.
+- `GetStrongRandBytes`, for keys, adds 32 bytes from `getrandom` (the
+  process aborts if they cannot be read), the event pool and a second
+  timestamp.
+- `RandAddPeriodic`, which the node calls once a minute, adds
+  environment data that changes (clocks, resource usage, kernel
+  statistics) and strengthens for 10 ms.
+- The first use in a process seeds from everything: 256 bits from RDSEED
+  (or RDRAND, each word the XOR of 1,024 results), all of the above, and
+  environment data that rarely changes (CPU, operating system, network
+  interfaces, environment variables, system files, the 16 random bytes
+  the kernel gives each process), then strengthens for 100 ms.
+  `RandomInit` does this at startup.
+- Strengthening hashes a value drawn from the state with SHA3-512 over
+  and over for the given time, mixing in the cycle counter after every
+  thousand hashes: about 690,000 hashes in 100 ms on the reference
+  machine. Whoever guesses a weakly seeded state must redo that work for
+  each guess.
+- `RandAddEvent` adds 32 bits of event data, such as a hash of a network
+  message, and the low 32 bits of the cycle counter to a pool of its own
+  (cSHAKE256, S = `"FLC/rng/events"`). The pool enters the state at the
+  next slow seeding.
+- fork(), which OpenBSD's arc4random also guards against: handlers
+  registered with `pthread_atfork` hold the RNG's locks across the call
+  and advance a generation counter in the child. The child's first use
+  seeds from everything again, and each FastRandomContext seeded from
+  the RNG reseeds itself.
+- The state has memory pages of its own, locked into RAM (again in the
+  child of a fork, which does not inherit locks) and left out of core
+  dumps.
+- `FastRandomContext` serves values that must be unpredictable but need
+  not stay secret for long: salts, nonces, shuffles, timers. It is
+  ChaCha20 with fast key erasure: 512 bytes of keystream at a time, of
+  which the first 32 are the next key and the other 480 are handed out
+  in order and wiped as they go. Its memory never holds output it has
+  returned or an earlier key; Bitcoin Core's keeps one key for its
+  lifetime. It seeds itself from `GetRandBytes` on first use. `RandBits`
+  takes up to 32 bits from a buffered 64-bit value, `RandRange` rejects
+  draws out of range, and the class is a UniformRandomBitGenerator for
+  `std::shuffle` and `<random>`.
+- For tests, `MakeRandDeterministicDANGEROUS` makes everything except
+  `GetStrongRandBytes` return the ChaCha20 keystream under a fixed seed.
+
+Implementation: `src/random` and `src/randomenv` (`.h` and `.cpp`), in the
+utility library. `src/crypto/cpu_features` detects RDRAND and RDSEED.
+
+Tests:
+- The operating system's RNG overwrites all of its output. Outputs of the
+  global RNG differ, at lengths from 0 to 10,000 bytes and across eight
+  threads.
+- Deterministic mode gives exactly the ChaCha20 keystream, and strong
+  randomness stays real.
+- A seeded FastRandomContext matches a reference built on the RFC 8439
+  block function: pieces of 0 to 700 bytes, Rand64, RandBits, Rand32 and
+  RandBool across refills, and Reseed.
+- The memory of a FastRandomContext holds none of the output it has
+  returned and none of its earlier keys.
+- RandRange, RandBool and `std::shuffle` pass chi-squared tests.
+- After fork(), parent and child get different output from the global
+  RNG and from a context seeded before the fork. The child spends at
+  least 100 ms seeding, and its page is locked again.
+- The page of the state is locked and left out of core dumps, by the
+  flags in `/proc/self/smaps`.
+- 35 typical slips (a fork that goes unnoticed, a key or output left in
+  memory, a wrong bit mask, an off-by-one in RandRange, deterministic
+  output for keys, no strengthening) were introduced one at a time, and
+  each was caught. Nine more change only what goes into the state, which
+  no test can see from outside because the output looks random either
+  way: no entropy from the operating system, no events, no RDRAND in
+  fast seeding, no static environment data, one RDSEED word instead of
+  four, the state not hashed or not replaced, the counter not advanced,
+  and a context that reseeds at every call after a fork (slower, no less
+  random).
+
+| One core, Core Ultra 9 275HX         | Time             |
+|--------------------------------------|------------------|
+| `GetRandBytes`, 32 bytes             | 482 ns           |
+| `GetStrongRandBytes`, 32 bytes       | 962 ns           |
+| `getrandom`, 32 bytes                | 150 ns           |
+| RDRAND or RDSEED, 64 bits            | 284 ns           |
+| `RandAddEvent`                       | 20 ns            |
+| `FastRandomContext::Rand64`          | 3.3 ns           |
+| `FastRandomContext::RandRange(1000)` | 1.7 ns           |
+| `FastRandomContext`, 1 MiB           | 1.35 cycles/byte |
+
+RDRAND takes 284 of the 482 ns of `GetRandBytes`, a cost Bitcoin Core
+accepts too. Code that needs many random values takes them from a
+FastRandomContext, which needs no lock or system call after seeding
+itself once.
 
 ## 3. Consensus
 

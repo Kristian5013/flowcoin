@@ -30,6 +30,8 @@ if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   message(FATAL_ERROR "FlowCoin currently supports GCC and Clang only.")
 endif()
 
+find_package(Threads REQUIRED)
+
 # Constant-time check (see src/crypto/ct.h): the secret-marking hooks become
 # valgrind client requests, and ctest runs the constant_time tests under
 # valgrind's memcheck. Use an optimized build; that is the code that ships.
@@ -140,14 +142,16 @@ if(FLOWCOIN_X86_64)
 endif()
 
 # ---------------------------------------------------------------------------
-# Utility library
+# Utility library: the RNG (random.h) and string helpers
 # ---------------------------------------------------------------------------
 
 add_library(flowcoin_util STATIC
+  src/random.cpp
+  src/randomenv.cpp
   src/util/strencodings.cpp
 )
 target_include_directories(flowcoin_util PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(flowcoin_util PRIVATE flowcoin_warnings)
+target_link_libraries(flowcoin_util PUBLIC flowcoin_crypto Threads::Threads PRIVATE flowcoin_warnings)
 
 # ---------------------------------------------------------------------------
 # Unit tests
@@ -169,6 +173,7 @@ if(FLOWCOIN_BUILD_TESTS)
     src/test/crypto_sha3_tests.cpp
     src/test/crypto_slhdsa_internal_tests.cpp
     src/test/crypto_slhdsa_tests.cpp
+    src/test/random_tests.cpp
   )
   target_link_libraries(test_flowcoin PRIVATE
     flowcoin_mlkem flowcoin_slhdsa flowcoin_crypto flowcoin_util flowcoin_warnings)
@@ -224,5 +229,5 @@ if(FLOWCOIN_BUILD_BENCH)
 
   add_executable(bench_flowcoin src/bench/bench_flowcoin.cpp)
   target_link_libraries(bench_flowcoin PRIVATE
-    flowcoin_bench_util flowcoin_mlkem flowcoin_slhdsa flowcoin_crypto flowcoin_warnings)
+    flowcoin_bench_util flowcoin_mlkem flowcoin_slhdsa flowcoin_util flowcoin_crypto flowcoin_warnings)
 endif()

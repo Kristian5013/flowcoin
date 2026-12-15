@@ -56,6 +56,7 @@ CpuFeatures Detect()
     f.sse41 = (c >> 19) & 1;
     const bool osxsave = (c >> 27) & 1;
     const bool cpu_avx = (c >> 28) & 1;
+    f.rdrand = (c >> 30) & 1;
 
     // XCR0 bits: 1 = SSE, 2 = AVX (upper YMM), 5..7 = AVX-512 opmask/ZMM state.
     const uint64_t xcr0 = osxsave ? ReadXcr0() : 0;
@@ -68,6 +69,7 @@ CpuFeatures Detect()
         f.bmi1 = (b >> 3) & 1;
         f.bmi2 = (b >> 8) & 1;
         f.sha_ni = (b >> 29) & 1;
+        f.rdseed = (b >> 18) & 1;
         f.avx2 = f.avx && ((b >> 5) & 1);
         f.avx512f = os_avx512 && ((b >> 16) & 1);
         f.avx512dq = f.avx512f && ((b >> 17) & 1);
@@ -111,6 +113,8 @@ std::string CpuFeaturesToString(const CpuFeatures& f)
     add(f.avx512dq, "avx512dq");
     add(f.avx512bw, "avx512bw");
     add(f.avx512vl, "avx512vl");
+    add(f.rdrand, "rdrand");
+    add(f.rdseed, "rdseed");
     return s.empty() ? std::string{"none"} : s;
 }
 

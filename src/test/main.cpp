@@ -9,6 +9,7 @@
 #include <crypto/keccak.h>
 #include <crypto/mlkem/backend.h>
 #include <crypto/poly1305.h>
+#include <random.h>
 
 #include <chrono>
 #include <cstdio>
@@ -63,8 +64,9 @@ int main(int argc, char** argv)
     for (const auto& backend : crypto::Poly1305AvailableBackends()) {
         std::printf(" %.*s", static_cast<int>(backend.name.size()), backend.name.data());
     }
-    std::printf(" (default: %.*s)\n\n", static_cast<int>(crypto::Poly1305ActiveBackend().name.size()),
+    std::printf(" (default: %.*s)\n", static_cast<int>(crypto::Poly1305ActiveBackend().name.size()),
                 crypto::Poly1305ActiveBackend().name.data());
+    std::printf("RNG sources: %s\n\n", RandomSourcesToString().c_str());
 
     int run = 0, failed = 0;
     for (const test::TestCase& tc : test::Registry()) {

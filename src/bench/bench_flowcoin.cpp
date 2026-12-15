@@ -17,6 +17,7 @@
 #include <crypto/poly1305.h>
 #include <crypto/sha3.h>
 #include <crypto/slhdsa/slhdsa.h>
+#include <random.h>
 
 #include <array>
 #include <cstdio>
@@ -75,6 +76,65 @@ int main(int argc, char** argv)
     mlkem::Encapsulate(kem_ek, kem_m, kem_ct, kem_ss);
 
     bench::PrintTableHeader();
+    // The RNG (random.h). Seed it first: the first use takes about 100 ms.
+    RandomInit();
+    if (const std::string name = "RNG: GetRandBytes, 32 bytes"; want(name)) {
+        std::array<uint8_t, 32> out{};
+        const auto r = bench::Measure(counter, [&](uint64_t n) {
+            for (uint64_t i = 0; i < n; ++i) GetRandBytes(out);
+            bench::DoNotOptimize(out.data());
+        });
+        bench::PrintRow(name, r);
+    }
+    if (const std::string name = "RNG: GetStrongRandBytes, 32 bytes"; want(name)) {
+        std::array<uint8_t, 32> out{};
+        const auto r = bench::Measure(counter, [&](uint64_t n) {
+            for (uint64_t i = 0; i < n; ++i) GetStrongRandBytes(out);
+            bench::DoNotOptimize(out.data());
+        });
+        bench::PrintRow(name, r);
+    }
+    if (const std::string name = "RNG: GetOSRand (getentropy), 32 bytes"; want(name)) {
+        std::array<uint8_t, 32> out{};
+        const auto r = bench::Measure(counter, [&](uint64_t n) {
+            for (uint64_t i = 0; i < n; ++i) GetOSRand(out);
+            bench::DoNotOptimize(out.data());
+        });
+        bench::PrintRow(name, r);
+    }
+    if (const std::string name = "RNG: RandAddEvent"; want(name)) {
+        const auto r = bench::Measure(counter, [&](uint64_t n) {
+            for (uint64_t i = 0; i < n; ++i) RandAddEvent(static_cast<uint32_t>(i));
+        });
+        bench::PrintRow(name, r);
+    }
+    if (const std::string name = "RNG: FastRandomContext::Rand64"; want(name)) {
+        FastRandomContext ctx;
+        uint64_t acc = 0;
+        const auto r = bench::Measure(counter, [&](uint64_t n) {
+            for (uint64_t i = 0; i < n; ++i) acc += ctx.Rand64();
+            bench::DoNotOptimize(&acc);
+        });
+        bench::PrintRow(name, r);
+    }
+    if (const std::string name = "RNG: FastRandomContext::RandRange(1000)"; want(name)) {
+        FastRandomContext ctx;
+        uint64_t acc = 0;
+        const auto r = bench::Measure(counter, [&](uint64_t n) {
+            for (uint64_t i = 0; i < n; ++i) acc += ctx.RandRange(1000);
+            bench::DoNotOptimize(&acc);
+        });
+        bench::PrintRow(name, r);
+    }
+    if (const std::string name = "RNG: FastRandomContext::FillRand, 1 MiB"; want(name)) {
+        FastRandomContext ctx;
+        std::vector<uint8_t> out(1 << 20);
+        const auto r = bench::Measure(counter, [&](uint64_t n) {
+            for (uint64_t i = 0; i < n; ++i) ctx.FillRand(out);
+            bench::DoNotOptimize(out.data());
+        }, 1.0, 5);
+        bench::PrintRow(name, r, static_cast<double>(out.size()));
+    }
     for (const KeccakBackend& backend : KeccakAvailableBackends()) {
         const std::string tag = " [" + std::string{backend.name} + "]";
 
