@@ -5,17 +5,18 @@ under test. These scripts write the files in `src/test/data`, which the
 build compiles into `test_flowcoin`. Each file starts with a comment that
 names its source, the commit it was taken from and its format.
 
-| File                        | Source                 | Script                          |
-|-----------------------------|------------------------|---------------------------------|
-| `arith_uint256_vectors.txt` | Python's integers      | `gen_arith_uint256_vectors.py`  |
-| `bip324_packets.txt`        | BIP 324's test vectors | `gen_bip324_vectors.py`         |
-| `hmac_sha3_acvp.txt`        | NIST's ACVP server     | `gen_hmac_sha3_acvp_vectors.py` |
-| `mlkem768_acvp.txt`         | NIST's ACVP server     | `gen_mlkem_acvp_vectors.py`     |
+| File                        | Source                                 | Script                          |
+|-----------------------------|----------------------------------------|---------------------------------|
+| `arith_uint256_vectors.txt` | Python's integers                      | `gen_arith_uint256_vectors.py`  |
+| `asert_vectors.txt`         | Bitcoin Cash Node's aserti3-2d vectors | `gen_asert_vectors.py`          |
+| `bip324_packets.txt`        | BIP 324's test vectors                 | `gen_bip324_vectors.py`         |
+| `hmac_sha3_acvp.txt`        | NIST's ACVP server                     | `gen_hmac_sha3_acvp_vectors.py` |
+| `mlkem768_acvp.txt`         | NIST's ACVP server                     | `gen_mlkem_acvp_vectors.py`     |
 
 The scripts check what they read: the HMAC cases against Python's `hmac`
-module, and the layout of every ML-KEM key. Their output does not change
-from run to run, so running one again must give the committed file byte for
-byte.
+module, every aserti3-2d target against their own aserti3-2d, and the
+layout of every ML-KEM key. Their output does not change from run to run,
+so running one again must give the committed file byte for byte.
 
 ## Regenerating the files
 
@@ -28,6 +29,14 @@ cd "$(mktemp -d)"
 
 # The arith_uint256 operations and the compact encoding, from a fixed seed.
 "$repo"/contrib/testgen/gen_arith_uint256_vectors.py > "$repo"/src/test/data/arith_uint256_vectors.txt
+
+# aserti3-2d, from https://gitlab.com/bitcoin-cash-node/bchn-sw/qa-assets.
+qa=1e153d75cdaaa21ca3988977e946a538c74751a2
+runs=$(seq -f run%02g 12)
+for run in $runs; do
+    curl -fsSLO https://gitlab.com/bitcoin-cash-node/bchn-sw/qa-assets/-/raw/$qa/test_vectors/aserti3-2d/$run
+done
+"$repo"/contrib/testgen/gen_asert_vectors.py $qa $runs > "$repo"/src/test/data/asert_vectors.txt
 
 # BIP 324 packet encryption, from https://github.com/bitcoin/bips.
 bips=713f000a20421a54b29cd8ab89e711eef1fbccb9

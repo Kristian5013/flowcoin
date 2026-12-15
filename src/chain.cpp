@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Kristian Pilatovich
+// Distributed under the MIT software license, see the accompanying
+// file LICENSE or https://opensource.org/license/mit
+
+#include <chain.h>
+
+#include <primitives/block.h>
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstddef>
+#include <span>
+#include <utility>
+
+namespace flow {
+namespace {
+
+/** n with its lowest set bit cleared. */
+int InvertLowestOne(int n) { return n & (n - 1); }
+
+/**
+ * The height a block's skip pointer leads to. Any lower height would be
+ * correct; this choice, Bitcoin Core's, reaches any ancestor among 2^18
+ * blocks in at most 110 steps.
+ */
+int GetSkipHeight(int height)
+{
+    if (height < 2) return 0;
+    return (height & 1) != 0 ? InvertLowestOne(InvertLowestOne(height - 1)) + 1 : InvertLowestOne(height);
+}
+
+} // namespace
+
+BlockIndex::BlockIndex(const BlockHeader& header)
+    : version{header.version}, merkle_root{header.merkle_root}, time{header.time}, bits{header.bits},
+      nonce{header.nonce}
+{
+}
+
+uint64_t BlockIndex::GetMedianTimePast() const
+{
+    std::array<uint64_t, MEDIAN_TIME_SPAN> times{};
+    size_t count = 0;
+    for (const BlockIndex* block = this; block != nullptr && count < times.size(); block = block->pprev) {
+        times[count++] = block->time;
+    }
+    const std::span<uint64_t> collected = std::span{times}.first(count);
+    std::ranges::sort(collected);
+    return collected[count / 2];
+}
+
+void BlockIndex::BuildSkip()
+{
+    if (pprev != nullptr) pskip = pprev->GetAncestor(GetSkipHeight(height));
+}
+
+const BlockIndex* BlockIndex::GetAncestor(int ancestor_height) const
+{
+    if (ancestor_height < 0 || ancestor_height > height) return nullptr;
+
+    const BlockIndex* walk = this;
+    int walk_height = height;
+    while (walk_height > ancestor_height) {
+        const int skip_height = GetSkipHeight(walk_height);
+        const int prev_skip_height = GetSkipHeight(walk_height - 1);
+        // Take the skip pointer if it lands on the ancestor or above it,
+        // unless a step to the parent leads further: the parent's skip
+        // pointer lands more than two blocks lower, still not below the
+        // ancestor.
+        if (walk->pskip != nullptr &&
+            (skip_height == ancestor_height ||
+             (skip_height > ancestor_height &&
+              !(prev_skip_height < skip_height - 2 && prev_skip_height >= ancestor_height)))) {
+            walk = walk->pskip;
+            walk_height = skip_height;
+        } else {
+            assert(walk->pprev != nullptr);
+            walk = walk->pprev;
+            --walk_height;
+        }
+    }
+    return walk;
+}
+
+BlockIndex* BlockIndex::GetAncestor(int ancestor_height)
+{
+    return const_cast<BlockIndex*>(std::as_const(*this).GetAncestor(ancestor_height));
+}
+
+arith_uint256 GetBlockProof(const BlockIndex& block)
+{
+    bool negative = false;
+    bool overflow = false;
+    arith_uint256 target;
+    target.SetCompact(block.bits, &negative, &overflow);
+    if (negative || overflow || target == 0) return 0;
+    // 2^256 does not fit in 256 bits, but 2^256 / (target + 1) rounded down
+    // equals (2^256 - target - 1) / (target + 1) + 1, and 2^256 - target - 1
+    // is ~target.
+    return ~target / (target + 1) + 1;
+}
+
+} // namespace flow

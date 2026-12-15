@@ -19,13 +19,14 @@ enum class TxValidationResult {
 /**
  * Why a block failed a check. Whoever remembers invalid blocks by their hash
  * must tell these apart: a mutated block says nothing about the block its
- * hash names, which may be valid.
+ * hash names, which may be valid, and an early one may be valid later.
  */
 enum class BlockValidationResult {
     BLOCK_RESULT_UNSET = 0, ///< it has not failed
     BLOCK_CONSENSUS,        ///< the block its header commits to breaks a consensus rule
     BLOCK_INVALID_HEADER,   ///< the header itself is invalid, such as its proof of work
     BLOCK_MUTATED,          ///< the transactions are not the ones the header commits to
+    BLOCK_TIME_FUTURE,      ///< its time is too far past the node's clock, for now
 };
 
 /**

@@ -6,6 +6,8 @@ add_executable(test_flowcoin
   main.cpp
   arith_uint256_tests.cpp
   block_tests.cpp
+  chain_tests.cpp
+  chainparams_tests.cpp
   constant_time_tests.cpp
   crypto_chacha20_tests.cpp
   crypto_chacha20poly1305_tests.cpp
@@ -23,13 +25,16 @@ add_executable(test_flowcoin
   serialize_tests.cpp
   transaction_tests.cpp
   uint256_tests.cpp
+  validation_tests.cpp
 )
 target_link_libraries(test_flowcoin PRIVATE
   flowcoin_consensus flowcoin_mlkem flowcoin_slhdsa flowcoin_crypto flowcoin_util flowcoin_warnings)
 
-# Vectors from NIST's ACVP server, the BIPs repository and contrib/testgen.
+# Vectors from NIST's ACVP server, the BIPs repository, Bitcoin Cash Node
+# and contrib/testgen.
 embed_test_data(test_flowcoin
   arith_uint256_vectors.txt
+  asert_vectors.txt
   bip324_packets.txt
   hmac_sha3_acvp.txt
   mlkem768_acvp.txt

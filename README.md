@@ -69,6 +69,7 @@ presets, the build options, and the sanitizer and constant-time builds.
 | `src/crypto`     | Keccak and SHA-3, ChaCha20-Poly1305, HMAC and PBKDF2, SLH-DSA, ML-KEM |
 | `src/primitives` | transactions and blocks                                               |
 | `src/consensus`  | the rules that transactions and blocks must follow, Merkle trees      |
+| `src/kernel`     | the parameters and genesis block of each chain                        |
 | `src/test`       | unit tests and their test vectors                                     |
 | `src/bench`      | benchmarks                                                            |
 | `contrib`        | test vector generators, comparison with XKCP                          |

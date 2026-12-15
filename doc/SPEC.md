@@ -464,7 +464,7 @@ itself once.
 |----------------------------|-----------------------------------------------|
 | Proof of work              | cSHAKE256(header, S = "FLC/pow") ≤ target     |
 | Target block interval      | 600 s                                         |
-| Difficulty adjustment      | ASERT, every block; half-life **[open]**, proposed 2 days |
+| Difficulty adjustment      | ASERT, every block; half-life 2 days          |
 | Maximum block size         | 128 MB (128,000,000 bytes), signatures included |
 | Initial subsidy            | 50 FLC                                        |
 | Halving interval           | 210,000 blocks (~4 years)                     |
@@ -472,7 +472,7 @@ itself once.
 | Smallest unit              | 1 FLC = 10^8 base units (unit name **[open]**) |
 | Premine                    | none (fair launch); genesis output unspendable |
 | Coinbase maturity          | 100 blocks                                    |
-| Timestamp rules            | > median of last 11; ≤ network time + 2 h     |
+| Timestamp rules            | > median of last 11; ≤ node's clock + 2 h     |
 
 ### 3.1 Blocks (88-byte header, one Keccak block)
 
@@ -498,9 +498,8 @@ its hashes for display.
 
 A target that `bits` encodes is valid if it is not negative (the sign bit
 set with a nonzero mantissa), not zero, not too large for 256 bits, and
-no easier than the chain's `pow_limit` (mainnet's **[open]**, chosen with
-the genesis block). A header with an invalid target fails, whatever its
-hash.
+no easier than the chain's `pow_limit` (section 3.9). A header with an
+invalid target fails, whatever its hash.
 
 A block is its header, the transaction count (CompactSize) and the
 transactions, the coinbase first. Whatever the chain holds, a block must,
@@ -678,6 +677,157 @@ caught.
 A typical one-input, two-output transaction is about 8 KB, about 16,000 per
 full block, or about 28 tx/s. At full capacity an archive node grows by up to
 ~18 GB/day. Without old signatures (witness pruning) it grows ~40× slower.
+
+### 3.6 Rules that need the chain
+
+A block that follows the rules of section 3.1 must also, given the chain
+it extends, in this order:
+
+1. have the bits that the difficulty adjustment (section 3.7) gives
+   after its parent;
+2. have a time later than its parent's median time past: the median of
+   the times of the parent and the 10 blocks before it, or of all of them
+   back to the genesis block if there are fewer (of an even count, the
+   later of the two middle ones);
+3. have a time no more than 2 hours past the node's clock;
+4. contain only final transactions: a transaction is final if its
+   locktime is 0, or below the block's height if it counts blocks, or
+   below the parent's median time past if it counts seconds (BIP 113),
+   or if all its inputs have the final sequence;
+5. start with a coinbase whose locktime is the block's height.
+
+Rules 1 to 3 need only the header. A block that fails rule 3 is not
+invalid but early: it may become valid as the clock moves on, so a node
+rejects it for now without remembering it as invalid, as Bitcoin Core
+does. A block that fails any other rule is invalid for good.
+
+The rules that need the outputs a block spends come with the chainstate
+(section 7, step 3): every input spends an output that exists and is
+unspent, and a coinbase's output only 100 or more blocks after it; no
+transaction pays out more than it spends; the coinbase claims no more
+than the subsidy (section 3.8) and the fees; and every signature is
+valid.
+
+Of the valid chains a node knows, it follows the one with the most work:
+the sum over its blocks of 2^256 / (target + 1), rounded down, the
+expected number of hashes to meet each block's target. A block at
+mainnet's `pow_limit` is worth 0x100010001 hashes, about 2^32.
+
+Implementation: `src/chain.cpp`, the block index after Bitcoin Core's
+CBlockIndex, whose skip pointers reach any ancestor in O(log n) steps;
+`src/consensus/tx_verify.cpp`; and `src/validation.cpp`, after Bitcoin
+Core's ContextualCheckBlockHeader and ContextualCheckBlock. The tests
+check the skip list on a chain of 100,000 blocks, with Bitcoin Core's
+skip heights; the median time past of one to twelve blocks out of order;
+the work of a block against Python's integers; finality at the bounds of
+each kind of locktime; and each rule at its bounds, down to a time 2
+hours and 1 second past the clock. 37 typical slips in this code were
+introduced one at a time. The tests catch the 35 that change a result; of
+the other two, one changes nothing, and one makes GetAncestor take a few
+more steps.
+
+### 3.7 Difficulty adjustment
+
+Each block's target follows from its parent's height and time by ASERT,
+the absolutely scheduled exponentially rising targets of Bitcoin Cash
+(aserti3-2d). The schedule puts block h at the genesis block's time plus
+h × 600 s. After a parent at height h with time t, the next block's
+target is about
+
+    genesis target × 2^((t − genesis time − 600 × h) / 172,800)
+
+so each 2 days the chain falls behind the schedule double the target, and
+each 2 days it runs ahead halve it. The target depends on the parent's
+height and time alone, not on the blocks between it and the genesis
+block, so errors do not add up from block to block. The half-life of 2
+days is Bitcoin Cash's: the target follows a change in hash rate within
+days, and a time set the 2 hours ahead that section 3.6 allows raises the
+next block's target by only 2.9%.
+
+In integers, as aserti3-2d computes it:
+
+1. the schedule error e = t − genesis time − 600 × h, in seconds, clamped
+   to ±(2^47 − 1);
+2. the exponent e × 65536 / 172,800, rounded toward zero: e divided by
+   the half-life, in 16-bit fixed point;
+3. `shifts`, the exponent divided by 65536 and rounded down, and `frac`,
+   the remainder, from 0 to 65535;
+4. factor = 65536 + ((195,766,423,245,049 × frac + 971,821,376 × frac² +
+   5,127 × frac³ + 2^47) >> 48), which is 65536 × 2^(frac / 65536)
+   within 0.013%;
+5. the target, genesis target × factor × 2^shifts / 2^16, rounded down;
+   1 if that is 0, and `pow_limit` if it is larger.
+
+Bitcoin Cash anchors its schedule at a block of its chain and counts from
+the time of the anchor's parent. The genesis block has no parent:
+FlowCoin's schedule is Bitcoin Cash's with a parent 600 s before the
+genesis block, and Bitcoin Cash's test vectors apply to it unchanged.
+Bitcoin Cash's times are 32 bits wide, so its schedule error stays far
+below 2^47 s, which its code asserts. FlowCoin's are 64 bits wide, so it
+clamps the error instead; at 2^47 s, 814 million half-lives, the target
+is `pow_limit` or 1 whatever the exact error, so the clamp changes no
+target.
+
+`pow_limit` must be below 2^224, so that the genesis target times the
+factor, below 2^17, fits in 256 bits. Regtest's is larger, and its
+blocks all keep the genesis block's target (section 3.9).
+
+Implementation: `src/pow.cpp`. The tests check every target of the 12
+runs of aserti3-2d vectors that Bitcoin Cash Node publishes, 14,000 in
+all, which `contrib/testgen/gen_asert_vectors.py` converts after
+checking each with its own aserti3-2d; exact doubling and halving at whole
+half-lives; the rounding toward zero; that a later parent never gets a
+harder target; and the bounds of the clamp, of 256 bits and of
+`pow_limit`, out to the ends of the 64-bit range of times. 24 typical
+slips in this code were introduced one at a time, and each was caught.
+
+### 3.8 Subsidy
+
+A block's coinbase may claim the fees of its transactions and the
+subsidy: 50 FLC, halved every 210,000 blocks (about 4 years) and rounded
+down to a base unit. The subsidy is 1 base unit from block 6,720,000, the
+32nd halving, and 0 from block 6,930,000, the 33rd, after 20,999,999.9769
+FLC in all: Bitcoin's schedule. The 50 FLC of the genesis block can never
+be spent (section 3.9).
+
+Implementation: `GetBlockSubsidy` in `src/validation.cpp`, after Bitcoin
+Core's. The tests check the subsidy at both ends of each of the first 70
+halving intervals and, as Bitcoin Core's do, its sum over all blocks.
+Three typical slips in it were introduced one at a time, and each was
+caught.
+
+### 3.9 Chains
+
+| Parameter             | Mainnet                               | Regtest                            |
+|-----------------------|---------------------------------------|------------------------------------|
+| `pow_limit`           | 0x1d00ffff, about 2^32 hashes a block | 0x207fffff, about 2 hashes a block |
+| Difficulty adjustment | ASERT, half-life 2 days (section 3.7) | none                               |
+| Halving interval      | 210,000 blocks                        | 150 blocks                         |
+| Genesis block bits    | 0x1d00ffff **[open]**                 | 0x207fffff                         |
+| Genesis block nonce   | 1,081,035,233                         | 1                                  |
+
+Both genesis blocks have version 1, a prev_hash of zero and the time
+1,797,379,200 (2026-12-16 00:00:00 UTC) **[open]**. Their one
+transaction is a coinbase of version 1, as section 3.2 describes: it
+spends the null outpoint with the final sequence, has locktime 0, its
+height, and the witness item "FlowCoin genesis block (provisional)" (36
+bytes), and pays 50 FLC to the v0 program of 32 zero bytes, a public key
+whose secret key no one can find. Their hashes and Merkle root are
+
+    mainnet      00000000d556e85349094be0273b25804a7f026a87bc54ebe71c6448a579b2ba
+    regtest      223ea2d98b7ffa951535b54b0ae358d791e51b7c100339b4c3417dd2d85234db
+    merkle_root  bf3f013626f6c5ded30bbc6af5e669de85613b88f55ebb18da2438f5f596e76b
+
+The genesis block's time and mainnet's starting difficulty, its bits, are
+chosen at the launch, and the genesis block is mined again then. A public
+testnet, with parameters of its own, comes with step 6 of section 7.
+
+Implementation: `src/kernel/chainparams.cpp`, after Bitcoin Core's. The
+tests build each genesis block byte for byte from this section, hash it
+with an independent cSHAKE256, and check that it follows the rules of
+section 3.1 and anchors the schedule of section 3.7. Eight typical
+slips in the parameters were introduced one at a time, and each was
+caught.
 
 ## 4. Storage
 
