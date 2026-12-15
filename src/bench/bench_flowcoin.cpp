@@ -2,12 +2,16 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit
 
-// bench_flowcoin: micro-benchmarks for the cryptographic primitives and transactions.
+// bench_flowcoin: micro-benchmarks for the cryptographic primitives, transactions and blocks.
 // Usage: bench_flowcoin [--cpu=N] [--filter=TEXT]
 
 #include <bench/bench.h>
 
+#include <arith_uint256.h>
 #include <consensus/amount.h>
+#include <consensus/block_check.h>
+#include <consensus/merkle.h>
+#include <consensus/params.h>
 #include <consensus/tx_check.h>
 #include <consensus/validation.h>
 #include <crypto/chacha20.h>
@@ -20,6 +24,8 @@
 #include <crypto/poly1305.h>
 #include <crypto/sha3.h>
 #include <crypto/slhdsa/slhdsa.h>
+#include <pow.h>
+#include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <random.h>
 #include <serialize.h>
@@ -27,6 +33,7 @@
 #include <uint256.h>
 
 #include <array>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -203,6 +210,93 @@ int main(int argc, char** argv)
                 }
             });
             bench::PrintRow(name, r);
+        }
+
+        // Blocks: a full one, a coinbase and 16,000 such payments (128 MB),
+        // each spending another outpoint.
+        constexpr size_t PAYMENTS{16'000};
+        const std::string txs = std::to_string(1 + PAYMENTS) + " txs";
+        const std::string hash_name = "BLOCK: header hash (proof of work)";
+        const std::string tree_name = "BLOCK: merkle root, one tree of " + txs + ", per leaf";
+        const std::string roots_name = "BLOCK: merkle root, both trees, " + txs;
+        const std::string check_name = "BLOCK: CheckBlock, " + txs + " (128 MB)";
+        const std::string read_name = "BLOCK: read and hash a block of " + txs;
+        if (want(hash_name) || want(tree_name) || want(roots_name) || want(check_name) || want(read_name)) {
+            MutableTransaction coinbase;
+            coinbase.inputs.resize(1);
+            coinbase.inputs[0].witness = {std::vector<uint8_t>{0x46, 0x4c, 0x43}};
+            coinbase.outputs = {TxOut{50 * COIN, Program{0, slh_pk}}};
+            coinbase.locktime = 1;
+            Block block;
+            block.header.version = 1;
+            block.header.time = 1781913600;
+            block.header.bits = 0x207fffff;
+            block.transactions.reserve(1 + PAYMENTS);
+            block.transactions.push_back(MakeTransactionRef(coinbase));
+            for (size_t i = 0; i < PAYMENTS; ++i) {
+                payment.inputs[0].prevout.index = static_cast<uint32_t>(i);
+                block.transactions.push_back(MakeTransactionRef(payment));
+            }
+            block.header.merkle_root = BlockMerkleRoot(block);
+            consensus::Params params;
+            params.pow_limit = ArithToUint256(arith_uint256{0x7fffff} << 232);
+            while (!CheckProofOfWork(block.header.GetHash(), block.header.bits, params)) ++block.header.nonce;
+
+            if (const std::string& name = hash_name; want(name)) {
+                BlockHeader header = block.header;
+                const auto r = bench::Measure(counter, [&](uint64_t n) {
+                    for (uint64_t i = 0; i < n; ++i) {
+                        ++header.nonce;
+                        const uint256 hash = header.GetHash();
+                        bench::DoNotOptimize(&hash);
+                    }
+                });
+                bench::PrintRow(name, r, static_cast<double>(BlockHeader::SIZE));
+            }
+            if (const std::string& name = tree_name; want(name)) {
+                std::vector<uint256> leaves;
+                for (const TransactionRef& ref : block.transactions) leaves.push_back(ref->GetTxid().ToUint256());
+                const auto r = bench::Measure(counter, [&](uint64_t n) {
+                    for (uint64_t i = 0; i < n; ++i) {
+                        const uint256 root = ComputeMerkleRoot(leaves);
+                        bench::DoNotOptimize(&root);
+                    }
+                }, static_cast<double>(leaves.size()), 9, 50.0);
+                bench::PrintRow(name, r);
+            }
+            if (const std::string& name = roots_name; want(name)) {
+                const auto r = bench::Measure(counter, [&](uint64_t n) {
+                    for (uint64_t i = 0; i < n; ++i) {
+                        const uint256 root = BlockMerkleRoot(block);
+                        bench::DoNotOptimize(&root);
+                    }
+                }, 1.0, 9, 50.0);
+                bench::PrintRow(name, r);
+            }
+            if (const std::string& name = check_name; want(name)) {
+                const auto r = bench::Measure(counter, [&](uint64_t n) {
+                    for (uint64_t i = 0; i < n; ++i) {
+                        BlockValidationState state;
+                        const bool valid = CheckBlock(block, state, params);
+                        if (!valid) std::printf("CheckBlock failed: %s\n", state.ToString().c_str());
+                        bench::DoNotOptimize(&valid);
+                    }
+                }, 1.0, 9, 50.0);
+                bench::PrintRow(name, r);
+            }
+            if (const std::string& name = read_name; want(name)) {
+                std::vector<uint8_t> block_bytes;
+                VectorWriter{block_bytes} << block;
+                const auto r = bench::Measure(counter, [&](uint64_t n) {
+                    for (uint64_t i = 0; i < n; ++i) {
+                        SpanReader reader{block_bytes};
+                        Block read;
+                        reader >> read;
+                        bench::DoNotOptimize(&read);
+                    }
+                }, 1.0, 5, 50.0);
+                bench::PrintRow(name, r, static_cast<double>(block_bytes.size()));
+            }
         }
     }
     for (const KeccakBackend& backend : KeccakAvailableBackends()) {

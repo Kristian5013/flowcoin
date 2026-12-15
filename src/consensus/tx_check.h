@@ -23,7 +23,7 @@ class Transaction;
  *   item of 1 to 100 bytes; no other input spends the null outpoint.
  *
  * Rules that need the chain (the coinbase locktime, the spent outputs, the
- * signatures) are checked elsewhere.
+ * signatures) are checked elsewhere. Every failure is TX_CONSENSUS.
  */
 bool CheckTransaction(const Transaction& tx, TxValidationState& state);
 

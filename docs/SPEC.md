@@ -474,16 +474,16 @@ itself once.
 | Coinbase maturity          | 100 blocks                                    |
 | Timestamp rules            | > median of last 11; ≤ network time + 2 h     |
 
-### 3.1 Block header (88 bytes, one Keccak block)
+### 3.1 Blocks (88-byte header, one Keccak block)
 
-| Field        | Size | Notes                                   |
-|--------------|------|-----------------------------------------|
-| version      | 4    |                                         |
-| prev_hash    | 32   |                                         |
-| merkle_root  | 32   | roots of the txid and wtxid trees (3.3) |
-| time         | 8    | 64-bit Unix time (no year-2106 problem) |
-| bits         | 4    | compact target                          |
-| nonce        | 8    | 64-bit nonce, less extranonce rolling   |
+| Field        | Size | Notes                                            |
+|--------------|------|--------------------------------------------------|
+| version      | 4    |                                                  |
+| prev_hash    | 32   |                                                  |
+| merkle_root  | 32   | roots of the txid and wtxid trees (3.3)          |
+| time         | 8    | unsigned 64-bit Unix time (no year-2106 problem) |
+| bits         | 4    | compact target                                   |
+| nonce        | 8    | 64-bit nonce, less extranonce rolling            |
 
 The header fits into one SHAKE256 block (rate 136 bytes), so each nonce
 attempt costs exactly one Keccak-f[1600] permutation. Miners can try 4 or 8
@@ -495,6 +495,62 @@ not exceed the target, which `bits` encodes as Bitcoin does (a mantissa
 and a base-256 exponent). Hashes are written in hex in their natural byte
 order, so the leading zeros of a block hash come first; Bitcoin reverses
 its hashes for display.
+
+A target that `bits` encodes is valid if it is not negative (the sign bit
+set with a nonzero mantissa), not zero, not too large for 256 bits, and
+no easier than the chain's `pow_limit` (mainnet's **[open]**, chosen with
+the genesis block). A header with an invalid target fails, whatever its
+hash.
+
+A block is its header, the transaction count (CompactSize) and the
+transactions, the coinbase first. Whatever the chain holds, a block must,
+in this order:
+
+1. meet its target;
+2. contain the transactions its merkle_root commits to;
+3. contain at least one transaction, and take no more than 128,000,000
+   bytes, the header included;
+4. start with a coinbase, and contain no other;
+5. contain only transactions that follow the rules of section 3.2 that
+   need no chain.
+
+A block that fails rule 2 is *mutated*: its transactions were changed on
+the way, and it says nothing about the block its hash names, which may be
+valid. A node must not remember that hash as invalid. A block that fails
+any other rule is invalid for good: the header commits to every byte of
+the block, witnesses included, so no one can make a valid block look
+invalid. Bitcoin's header commits to the witnesses only through the
+coinbase, so Bitcoin Core must tell a block with changed witnesses apart
+from an invalid one.
+
+Implementation: `src/primitives/block.h`, `src/pow.cpp` with the 256-bit
+arithmetic of `src/arith_uint256.h`, and `src/consensus/block_check.cpp`,
+after Bitcoin Core's. The tests check the encoding and hash of a header
+built by hand and the roots of a block, with the hashes from an
+independent cSHAKE256; the arithmetic and the compact encoding against
+658 vectors computed with Python's integers, Bitcoin Core's own cases
+and each bound of the encoding; and each block rule at its bounds, down
+to a block of exactly 128,000,000 bytes and one a byte larger. 80
+typical slips in this code and the Merkle trees were introduced one at a
+time, and each is caught.
+
+On one core of a Core Ultra 9 275HX, for a full block of a coinbase and
+16,000 payments like the one in section 3.2:
+
+| Operation                                        | Time    |
+|--------------------------------------------------|---------|
+| Block hash (872 cycles; one permutation is 707)  | 0.17 µs |
+| Read the block and hash its transactions         | 194 ms  |
+| Both Merkle roots                                | 4.8 ms  |
+| `CheckBlock`, the Merkle roots included          | 5.8 ms  |
+| Verify the signatures (16,000 × 145 µs)          | 2.3 s   |
+
+`CheckBlock` thus adds about 0.25% to the cost of the signatures. Hashing
+four Merkle nodes at a time with AVX2 (323 cycles a permutation instead
+of 707) would save about 2.5 ms a block, 0.1%, so the trees hash one
+node at a time. Reading the block costs 8% as much as the signatures,
+but on one thread, while the signatures can be checked on every core: it
+is the part of block validation to speed up first (section 7, step 3).
 
 ### 3.2 Transactions and outputs
 
@@ -583,6 +639,13 @@ wtxid root.
 - Leaves and inner nodes are hashed under different customization
   strings, so no transaction can pass for an inner node: the weakness
   behind Bitcoin's 64-byte transactions.
+
+Implementation: `src/consensus/merkle.cpp`. The tests check roots
+against an independent cSHAKE256, the shape against RFC 6962's recursive
+definition for every count of leaves up to 300, and that changing,
+swapping, dropping or repeating leaves always changes the root, Bitcoin's
+CVE-2012-2459 mutation included. A root costs one Keccak-f permutation
+per inner node, 0.15 µs a leaf.
 
 ### 3.4 Serialization
 

@@ -161,12 +161,18 @@ target_include_directories(flowcoin_util PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(flowcoin_util PUBLIC flowcoin_crypto Threads::Threads PRIVATE flowcoin_warnings)
 
 # ---------------------------------------------------------------------------
-# Consensus library: transactions (src/primitives) and the rules they must
-# follow (src/consensus).
+# Consensus library: transactions and blocks (src/primitives), the rules
+# they must follow (src/consensus), and proof of work with its 256-bit
+# arithmetic.
 # ---------------------------------------------------------------------------
 
 add_library(flowcoin_consensus STATIC
+  src/arith_uint256.cpp
+  src/consensus/block_check.cpp
+  src/consensus/merkle.cpp
   src/consensus/tx_check.cpp
+  src/pow.cpp
+  src/primitives/block.cpp
   src/primitives/transaction.cpp
 )
 target_include_directories(flowcoin_consensus PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -181,6 +187,8 @@ if(FLOWCOIN_BUILD_TESTS)
 
   add_executable(test_flowcoin
     src/test/main.cpp
+    src/test/arith_uint256_tests.cpp
+    src/test/block_tests.cpp
     src/test/constant_time_tests.cpp
     src/test/crypto_chacha20_tests.cpp
     src/test/crypto_chacha20poly1305_tests.cpp
@@ -192,6 +200,8 @@ if(FLOWCOIN_BUILD_TESTS)
     src/test/crypto_sha3_tests.cpp
     src/test/crypto_slhdsa_internal_tests.cpp
     src/test/crypto_slhdsa_tests.cpp
+    src/test/merkle_tests.cpp
+    src/test/pow_tests.cpp
     src/test/random_tests.cpp
     src/test/serialize_tests.cpp
     src/test/transaction_tests.cpp
@@ -203,7 +213,7 @@ if(FLOWCOIN_BUILD_TESTS)
   # Test data files are compiled into the binary: src/test/data/NAME.EXT
   # becomes the header <test/data/NAME.h>, which defines
   # flow::test::data::NAME, a std::span over the file's bytes.
-  foreach(data_file IN ITEMS bip324_packets.txt hmac_sha3_acvp.txt mlkem768_acvp.txt)
+  foreach(data_file IN ITEMS arith_uint256_vectors.txt bip324_packets.txt hmac_sha3_acvp.txt mlkem768_acvp.txt)
     cmake_path(GET data_file STEM data_name)
     set(data_header ${CMAKE_CURRENT_BINARY_DIR}/src/test/data/${data_name}.h)
     add_custom_command(

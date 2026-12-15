@@ -8,18 +8,17 @@
 // random transactions; and each rule of CheckTransaction at its bounds.
 
 #include <test/util/framework.h>
+#include <test/util/primitives.h>
 
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
 #include <consensus/tx_check.h>
 #include <consensus/validation.h>
-#include <crypto/sha3.h>
 #include <primitives/transaction.h>
 #include <random.h>
 #include <serialize.h>
 #include <streams.h>
 #include <uint256.h>
-#include <util/strencodings.h>
 
 #include <algorithm>
 #include <array>
@@ -36,46 +35,9 @@
 #include <vector>
 
 using namespace flow;
+using namespace flow::test;
 
 namespace {
-
-using Bytes = std::vector<uint8_t>;
-
-template <typename T>
-Bytes Ser(const T& obj)
-{
-    Bytes out;
-    VectorWriter{out} << obj;
-    return out;
-}
-
-/** Read a T that takes up all of bytes. */
-template <typename T>
-T Unser(const Bytes& bytes)
-{
-    SpanReader reader{bytes};
-    T obj{};
-    reader >> obj;
-    if (!reader.empty()) throw DeserializeError{"bytes left over"};
-    return obj;
-}
-
-Bytes Hex(std::string_view hex) { return TryParseHex(hex).value(); }
-
-Bytes Concat(std::initializer_list<Bytes> parts)
-{
-    Bytes out;
-    for (const Bytes& part : parts) out.insert(out.end(), part.begin(), part.end());
-    return out;
-}
-
-/** count bytes, counting up from first. */
-Bytes Run(uint8_t first, size_t count)
-{
-    Bytes out(count);
-    for (size_t i = 0; i < count; ++i) out[i] = static_cast<uint8_t>(first + i);
-    return out;
-}
 
 Bytes WriteCS(uint64_t n)
 {
@@ -83,49 +45,6 @@ Bytes WriteCS(uint64_t n)
     VectorWriter writer{out};
     WriteCompactSize(writer, n);
     return out;
-}
-
-/** The txid whose bytes count up from first. */
-Txid TxidFrom(uint8_t first)
-{
-    const Bytes bytes = Run(first, 32);
-    return Txid::FromUint256(uint256{std::span<const uint8_t, 32>{bytes}});
-}
-
-/** cSHAKE256 straight from crypto/sha3.h, without HashWriter. */
-uint256 CShake(std::string_view customization, std::span<const uint8_t> data)
-{
-    crypto::CSHAKE256 hasher{customization};
-    hasher.Write(data);
-    std::array<uint8_t, 32> out{};
-    hasher.Squeeze(out);
-    return uint256{out};
-}
-
-/** The transaction known_encoding spells out. It passes CheckTransaction. */
-MutableTransaction KnownTransaction()
-{
-    MutableTransaction tx;
-    tx.version = 2;
-    tx.inputs.resize(2);
-    tx.inputs[0].prevout = OutPoint{TxidFrom(0x00), 1};
-    tx.inputs[0].sequence = 0xFFFFFFFE;
-    tx.inputs[0].witness = {Hex("deadbeef"), Bytes(300, 0x5a)};
-    tx.inputs[1].prevout = OutPoint{TxidFrom(0x20), 0x01020304};
-    tx.outputs = {TxOut{50 * COIN, Program{0, Run(0xa0, 32)}}, TxOut{1, Program{5, Hex("abcd")}}};
-    tx.locktime = 0x0102030405060708;
-    return tx;
-}
-
-/** A coinbase that passes CheckTransaction. */
-MutableTransaction Coinbase()
-{
-    MutableTransaction tx;
-    tx.inputs.resize(1); // the null outpoint, the final sequence
-    tx.inputs[0].witness = {Hex("466c6f77")};
-    tx.outputs = {TxOut{50 * COIN, Program{0, Run(0x40, 32)}}};
-    tx.locktime = 1; // the block height
-    return tx;
 }
 
 /**
@@ -191,6 +110,7 @@ std::string Reject(MutableTransaction mtx)
     TxValidationState state;
     const bool valid = CheckTransaction(Transaction{std::move(mtx)}, state);
     if (valid != state.IsValid()) return "result and state disagree";
+    if (!valid && state.GetResult() != TxValidationResult::TX_CONSENSUS) return "not a consensus failure";
     return valid ? std::string{} : state.GetRejectReason();
 }
 
@@ -487,21 +407,25 @@ FLOW_TEST(tx_check, validation_state)
 {
     TxValidationState state;
     FLOW_CHECK(state.IsValid() && !state.IsInvalid());
+    FLOW_CHECK(state.GetResult() == TxValidationResult::TX_RESULT_UNSET);
     FLOW_CHECK_EQUAL(state.ToString(), "valid");
-    FLOW_CHECK(!state.Invalid("bad-thing"));
+    FLOW_CHECK(!state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-thing"));
     FLOW_CHECK(state.IsInvalid() && !state.IsValid());
+    FLOW_CHECK(state.GetResult() == TxValidationResult::TX_CONSENSUS);
     FLOW_CHECK_EQUAL(state.GetRejectReason(), "bad-thing");
     FLOW_CHECK_EQUAL(state.ToString(), "bad-thing");
-    state.Invalid("bad-other", "input 3");
-    FLOW_CHECK_EQUAL(state.GetDebugMessage(), "input 3");
-    FLOW_CHECK_EQUAL(state.ToString(), "bad-other, input 3");
+    BlockValidationState block_state;
+    block_state.Invalid(BlockValidationResult::BLOCK_MUTATED, "bad-other", "input 3");
+    FLOW_CHECK(block_state.GetResult() == BlockValidationResult::BLOCK_MUTATED);
+    FLOW_CHECK_EQUAL(block_state.GetDebugMessage(), "input 3");
+    FLOW_CHECK_EQUAL(block_state.ToString(), "bad-other, input 3");
 }
 
 FLOW_TEST(tx_check, valid_transactions)
 {
     TxValidationState state;
     FLOW_CHECK(CheckTransaction(Transaction{KnownTransaction()}, state));
-    FLOW_CHECK(state.IsValid());
+    FLOW_CHECK(state.IsValid() && state.GetResult() == TxValidationResult::TX_RESULT_UNSET);
     FLOW_CHECK_EQUAL(Reject(Coinbase()), "");
 }
 
