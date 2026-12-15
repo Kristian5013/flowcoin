@@ -1,0 +1,58 @@
+# Copyright (c) 2026 Kristian Pilatovich
+# Distributed under the MIT software license, see the accompanying
+# file LICENSE or https://opensource.org/license/mit
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - '**'
+    tags-ignore:
+      - '**'
+
+# A newer run for the same branch or pull request cancels the older one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: test/lint/lint-files.py
+
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # The compiler and libraries of the Fedora release FlowCoin is developed
+    # on. LeakSanitizer stops the threads it inspects with ptrace.
+    container:
+      image: fedora:45
+      options: --cap-add SYS_PTRACE
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: GCC, warnings as errors
+            preset: dev
+          - name: ASan and UBSan
+            preset: sanitizers
+          - name: Constant time under valgrind
+            preset: constant-time
+    steps:
+      - name: Install the dependencies
+        run: >
+          dnf install -y --setopt=install_weak_deps=False
+          gcc-c++ cmake ninja-build git libasan libubsan valgrind valgrind-devel
+      - uses: actions/checkout@v7
+      - name: Build and test
+        run: cmake --workflow --preset ${{ matrix.preset }}
