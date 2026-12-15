@@ -56,6 +56,7 @@ add_library(flowcoin_crypto STATIC
   src/crypto/chacha20poly1305.cpp
   src/crypto/cleanse.cpp
   src/crypto/cpu_features.cpp
+  src/crypto/hmac_sha3.cpp
   src/crypto/keccak.cpp
   src/crypto/poly1305.cpp
   src/crypto/sha3.cpp
@@ -160,6 +161,7 @@ if(FLOWCOIN_BUILD_TESTS)
     src/test/constant_time_tests.cpp
     src/test/crypto_chacha20_tests.cpp
     src/test/crypto_chacha20poly1305_tests.cpp
+    src/test/crypto_hmac_sha3_tests.cpp
     src/test/crypto_keccak_tests.cpp
     src/test/crypto_mlkem_internal_tests.cpp
     src/test/crypto_mlkem_tests.cpp
@@ -174,7 +176,7 @@ if(FLOWCOIN_BUILD_TESTS)
   # Test data files are compiled into the binary: src/test/data/NAME.EXT
   # becomes the header <test/data/NAME.h>, which defines
   # flow::test::data::NAME, a std::span over the file's bytes.
-  foreach(data_file IN ITEMS bip324_packets.txt mlkem768_acvp.txt)
+  foreach(data_file IN ITEMS bip324_packets.txt hmac_sha3_acvp.txt mlkem768_acvp.txt)
     cmake_path(GET data_file STEM data_name)
     set(data_header ${CMAKE_CURRENT_BINARY_DIR}/src/test/data/${data_name}.h)
     add_custom_command(

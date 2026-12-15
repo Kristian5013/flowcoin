@@ -10,6 +10,7 @@
 #include <crypto/chacha20.h>
 #include <crypto/chacha20poly1305.h>
 #include <crypto/cpu_features.h>
+#include <crypto/hmac_sha3.h>
 #include <crypto/keccak.h>
 #include <crypto/mlkem/backend.h>
 #include <crypto/mlkem/mlkem.h>
@@ -20,6 +21,7 @@
 #include <array>
 #include <cstdio>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace flow;
@@ -131,6 +133,47 @@ int main(int argc, char** argv)
                 }
                 bench::DoNotOptimize(hash.data());
             });
+            bench::PrintRow(name, r);
+        }
+        if (const std::string name = "HMAC-SHA3-512, new key, 64-byte message" + tag; want(name)) {
+            std::array<uint8_t, 64> key{}, mac{};
+            const auto r = bench::Measure(counter, [&](uint64_t n) {
+                for (uint64_t i = 0; i < n; ++i) {
+                    key[0] = static_cast<uint8_t>(i);
+                    HMAC_SHA3_512{key}.Write(mac).Finalize(mac);
+                }
+                bench::DoNotOptimize(mac.data());
+            });
+            bench::PrintRow(name, r);
+        }
+        if (const std::string name = "PBKDF2-HMAC-SHA3-512, per iteration" + tag; want(name)) {
+            std::array<uint8_t, 32> password{};
+            const std::array<uint8_t, 16> salt{};
+            std::array<uint8_t, 64> out{};
+            const auto r = bench::Measure(counter, [&](uint64_t n) {
+                for (uint64_t i = 0; i < n; ++i) {
+                    password[0] = static_cast<uint8_t>(i);
+                    Pbkdf2HmacSha3_512(password, salt, 4096, out);
+                }
+                bench::DoNotOptimize(out.data());
+            }, 4096.0);
+            bench::PrintRow(name, r);
+        }
+        if (const std::string name = "PBKDF2-HMAC-SHA3-512, 2^18 iterations" + tag; want(name)) {
+            const std::string_view words{
+                "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth "
+                "useful legal winner thank year wave sausage worth title"};
+            const std::string_view salt_text{"flowcoin-mnemonicpassphrase"};
+            const std::vector<uint8_t> mnemonic(words.begin(), words.end());
+            std::vector<uint8_t> salt(salt_text.begin(), salt_text.end());
+            std::array<uint8_t, 64> seed{};
+            const auto r = bench::Measure(counter, [&](uint64_t n) {
+                for (uint64_t i = 0; i < n; ++i) {
+                    salt[26] = static_cast<uint8_t>(i);
+                    Pbkdf2HmacSha3_512(mnemonic, salt, 262144, seed);
+                }
+                bench::DoNotOptimize(seed.data());
+            }, 1.0, 5);
             bench::PrintRow(name, r);
         }
         // ML-KEM on each kernel back end (NTT, sampling, encoding) with this Keccak.

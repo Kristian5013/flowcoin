@@ -19,7 +19,7 @@ still need a final decision.
 |--------------------------|-----------------------------------------|-----------------|
 | General hashing, PoW     | SHAKE256 / cSHAKE256, 256-bit output    | FIPS 202, SP 800-185 |
 | Transaction signatures   | SLH-DSA-SHAKE-128s                      | FIPS 205        |
-| Mnemonic checksum / seed | SHA3-256, PBKDF2-HMAC-SHA3-512          | FIPS 202, SP 800-132 |
+| Mnemonic checksum / seed | SHA3-256, PBKDF2-HMAC-SHA3-512          | FIPS 202, FIPS 198-1, SP 800-132 |
 | P2P key encapsulation    | ML-KEM-768                              | FIPS 203        |
 | P2P AEAD                 | ChaCha20-Poly1305                       | RFC 8439        |
 
@@ -305,12 +305,55 @@ each input brings about 7.9 KB, mostly its signature, whose check takes
 
 - 24 words (256-bit entropy), BIP-39 English word list.
 - Checksum: the first 8 bits of SHA3-256(entropy).
-- Seed: PBKDF2-HMAC-SHA3-512(mnemonic, `"flowcoin-mnemonic" || passphrase`);
-  iteration count **[open]** (BIP-39 uses 2048).
+- Seed: PBKDF2-HMAC-SHA3-512(mnemonic, `"flowcoin-mnemonic" || passphrase`),
+  2^18 = 262,144 iterations, 64 bytes.
+- The iteration count protects only the passphrase: the 24 words alone
+  carry 256 bits of entropy. A passphrase guess is cheap to check for
+  someone who holds the mnemonic. PK.seed, the first 16 bytes of a v0
+  output program, comes from the seed by one cSHAKE256 call, so the check
+  needs no SLH-DSA key generation (20 ms), and PBKDF2 is the whole cost of
+  a guess. 2^18 iterations are 128 times the 2,048 of BIP-39, seven more
+  bits for the passphrase, and take 72 ms on the reference machine, once
+  per wallet creation or restore.
 - SLH-DSA has no algebraic structure, so there are no public (non-hardened)
   derivations and no xpub. Child key seeds come from
   `cSHAKE256(seed || path, S = "FLC/hd")` → (SK.seed, SK.prf, PK.seed).
   Watch-only wallets import lists of addresses.
+
+Implementation: `src/crypto/hmac_sha3` (`.h` and `.cpp`), HMAC with
+SHA3-256 and SHA3-512 and PBKDF2 on top of it. The block size of HMAC is
+the rate of the hash (136 and 72 bytes), as NIST specifies for SHA-3. The
+two padded key blocks are hashed once per password. After that, each
+PBKDF2 iteration hashes one digest behind each of them, a message whose
+padding never changes, so an iteration costs two Keccak-f[1600]
+permutations and little else: 1,453 cycles on the reference machine, of
+which the permutations take 1,414.
+
+Tests:
+- The NIST examples of HMAC-SHA3-256 and HMAC-SHA3-512.
+- 430 NIST ACVP vectors, pinned to an ACVP-Server commit and extracted by
+  `contrib/testgen/gen_hmac_sha3_acvp_vectors.py`: keys of 1 to 256 bytes
+  (among them exactly one block), messages of up to 128 bytes, truncated
+  MACs. ACVP has no PBKDF2 vectors for SHA-3.
+- PBKDF2 vectors computed with OpenSSL 4.0.3, among them the parameters of
+  the seed.
+- Random cases against a reference that follows FIPS 198-1 and SP 800-132
+  step by step, with key and password lengths around one and two blocks.
+- All of the above on every Keccak back end.
+- 60,000 random cases matched OpenSSL 4.0.3: whole MACs, outputs of up to
+  1,000 bytes, up to 5,000 iterations.
+- Under memcheck, the constant-time test runs PBKDF2 with the password and
+  the salt secret.
+- 21 typical slips (a wrong pad byte, a key of exactly one block hashed, a
+  padding bit in the wrong lane, one iteration too many, a little-endian
+  block index, swapped inner and outer states) were introduced one at a
+  time, and each was caught.
+
+| One core, Core Ultra 9 275HX            | FlowCoin     | OpenSSL 4.0.3 |
+|-----------------------------------------|--------------|---------------|
+| PBKDF2-HMAC-SHA3-512, per iteration     | 1,453 cycles | 1,897 cycles  |
+| Seed from a mnemonic (2^18 iterations)  | 72 ms        | 95 ms         |
+| HMAC-SHA3-512, new key, 64-byte message | 2,993 cycles | 5,187 cycles  |
 
 ## 3. Consensus
 

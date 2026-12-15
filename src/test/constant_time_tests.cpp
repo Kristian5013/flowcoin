@@ -16,6 +16,7 @@
 #include <crypto/chacha20.h>
 #include <crypto/chacha20poly1305.h>
 #include <crypto/ct.h>
+#include <crypto/hmac_sha3.h>
 #include <crypto/mlkem/mlkem.h>
 #include <crypto/mlkem/sampling.h>
 #include <crypto/sha3.h>
@@ -124,6 +125,44 @@ void CheckChaCha20Poly1305()
     FLOW_CHECK(all_valid);
 }
 
+/**
+ * PBKDF2-HMAC-SHA3-512 as the mnemonic seed uses it, with the password and
+ * the salt (which holds the passphrase) secret: a password longer than a
+ * block, which is hashed first, and a shorter one. Then HMAC-SHA3-256 with
+ * a secret key and message.
+ */
+void CheckHmacSha3()
+{
+    std::array<uint8_t, 150> long_password;
+    std::array<uint8_t, 20> short_password;
+    std::array<uint8_t, 40> salt;
+    Shake256(long_password, StringBytes("FlowCoin constant-time test: long password"));
+    Shake256(short_password, StringBytes("FlowCoin constant-time test: short password"));
+    Shake256(salt, StringBytes("FlowCoin constant-time test: salt"));
+    // Two blocks of output, computed before anything is marked secret, to compare with.
+    std::array<uint8_t, 100> expected_long, expected_short, seed_long, seed_short;
+    Pbkdf2HmacSha3_512(long_password, salt, 3, expected_long);
+    Pbkdf2HmacSha3_512(short_password, salt, 3, expected_short);
+
+    Classify(long_password.data(), long_password.size());
+    Classify(short_password.data(), short_password.size());
+    Classify(salt.data(), salt.size());
+    Pbkdf2HmacSha3_512(long_password, salt, 3, seed_long);
+    Pbkdf2HmacSha3_512(short_password, salt, 3, seed_short);
+    Declassify(seed_long.data(), seed_long.size());
+    Declassify(seed_short.data(), seed_short.size());
+    FLOW_CHECK(seed_long == expected_long);
+    FLOW_CHECK(seed_short == expected_short);
+
+    std::array<uint8_t, HMAC_SHA3_256::OUTPUT_SIZE> mac, expected_mac;
+    HMAC_SHA3_256{long_password}.Write(salt).Finalize(mac); // key and message are still secret
+    Declassify(mac.data(), mac.size());
+    Declassify(long_password.data(), long_password.size());
+    Declassify(salt.data(), salt.size());
+    HMAC_SHA3_256{long_password}.Write(salt).Finalize(expected_mac);
+    FLOW_CHECK(mac == expected_mac);
+}
+
 } // namespace
 
 FLOW_TEST(constant_time, mlkem768)
@@ -143,4 +182,9 @@ FLOW_TEST(constant_time, mlkem768)
 FLOW_TEST(constant_time, chacha20poly1305)
 {
     test::ForEachChaCha20Poly1305Backend(CheckChaCha20Poly1305);
+}
+
+FLOW_TEST(constant_time, hmac_sha3)
+{
+    test::ForEachKeccakBackend(CheckHmacSha3);
 }
