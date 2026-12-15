@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit
 
-// Serialization, after Bitcoin Core's serialize.h (docs/SPEC.md, section
+// Serialization, after Bitcoin Core's serialize.h (doc/SPEC.md, section
 // 3.4): integers little-endian, lengths and counts as CompactSize, and only
 // the shortest encoding of each.
 //

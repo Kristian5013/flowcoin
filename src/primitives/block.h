@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit
 
-// Blocks (docs/SPEC.md, section 3.1): an 88-byte header, whose hash is both
+// Blocks (doc/SPEC.md, section 3.1): an 88-byte header, whose hash is both
 // the block's identity and its proof of work, and the transactions, the
 // coinbase first.
 

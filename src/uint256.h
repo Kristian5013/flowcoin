@@ -22,7 +22,7 @@ namespace flow {
  * A 256-bit value kept as 32 bytes: a hash, a txid, a block hash. Its hex
  * form lists the bytes in their natural order (Bitcoin reverses them), and
  * it compares as a big-endian number, which is how proof of work reads a
- * block hash (docs/SPEC.md, section 3.1).
+ * block hash (doc/SPEC.md, section 3.1).
  */
 class uint256
 {

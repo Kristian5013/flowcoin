@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit
 
-// Consensus limits (docs/SPEC.md, section 3).
+// Consensus limits (doc/SPEC.md, section 3).
 
 #ifndef FLOWCOIN_CONSENSUS_CONSENSUS_H
 #define FLOWCOIN_CONSENSUS_CONSENSUS_H

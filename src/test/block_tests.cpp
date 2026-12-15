@@ -110,7 +110,7 @@ Outcome Check(const Block& block, bool check_pow = true, bool check_merkle_root 
 
 FLOW_TEST(block, header_encoding)
 {
-    // The 88 bytes of a header built by hand (docs/SPEC.md, section 3.1).
+    // The 88 bytes of a header built by hand (doc/SPEC.md, section 3.1).
     // The hash comes from an independent cSHAKE256 (Keccak in Python).
     const Bytes bytes = Concat({
         Hex("01000000"),                                                         // version 1

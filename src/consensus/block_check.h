@@ -18,7 +18,7 @@ bool CheckBlockHeader(const BlockHeader& header, BlockValidationState& state, co
                       bool check_pow = true);
 
 /**
- * The rules a block must follow whatever the chain holds (docs/SPEC.md,
+ * The rules a block must follow whatever the chain holds (doc/SPEC.md,
  * section 3.1), after Bitcoin Core's CheckBlock, in this order:
  *
  * - CheckBlockHeader;

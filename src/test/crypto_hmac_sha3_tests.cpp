@@ -208,7 +208,7 @@ std::vector<Pbkdf2Vector> Pbkdf2Vectors()
         {64, Iota(73), s("salt"), 5,
          "b66d1853a027e64075ba68b742116ac72fc540ec1364fe94a24da51a6f8f0759"
          "327927dddbff01899a85941090af9461a1aee3ca276f4bfa514f82898a725b17"},
-        // The parameters of the FlowCoin mnemonic seed (docs/SPEC.md, section 2.6):
+        // The parameters of the FlowCoin mnemonic seed (doc/SPEC.md, section 2.6):
         // the salt starts with "flowcoin-mnemonic", 2^18 iterations, 64 bytes.
         {64, s("correct horse battery staple"), s("flowcoin-mnemonicpassphrase"), 262144,
          "323caeac86bb4ca7c29821fc093352029ddede62b0c51e74eb350c68a33278dd"

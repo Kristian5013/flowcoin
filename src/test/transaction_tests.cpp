@@ -118,7 +118,7 @@ std::string Reject(MutableTransaction mtx)
 
 FLOW_TEST(transaction, known_encoding)
 {
-    // The encoding of a transaction built by hand, field by field (docs/SPEC.md,
+    // The encoding of a transaction built by hand, field by field (doc/SPEC.md,
     // section 3.4). The hashes come from an independent cSHAKE256: Keccak in
     // Python, checked against hashlib and the NIST KMAC256 samples.
     const Bytes body = Concat({
@@ -392,7 +392,7 @@ FLOW_TEST(transaction, make_ref)
 
 FLOW_TEST(tx_check, constants)
 {
-    // The values of docs/SPEC.md, written out: the tests above use the
+    // The values of doc/SPEC.md, written out: the tests above use the
     // names, so they would not notice a change of value, which would be a
     // hard fork.
     FLOW_CHECK_EQUAL(COIN, Amount{100'000'000});

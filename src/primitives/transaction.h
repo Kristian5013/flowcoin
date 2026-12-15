@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit
 
-// Transactions (docs/SPEC.md, sections 3.2 and 3.4): a version, inputs,
+// Transactions (doc/SPEC.md, sections 3.2 and 3.4): a version, inputs,
 // outputs, a 64-bit locktime, and a witness stack per input that the txid
 // does not cover. On the wire the witnesses follow the locktime, so the
 // txid hashes a prefix of the serialization and the wtxid all of it.

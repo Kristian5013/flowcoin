@@ -6,7 +6,7 @@
 // arith_uint256: targets, their compact encoding in a header's bits, and
 // the arithmetic that difficulty adjustment and chain work need. A uint256
 // holds only bytes; UintToArith256 reads them as a big-endian number, which
-// is how proof of work reads a block hash (docs/SPEC.md, section 3.1).
+// is how proof of work reads a block hash (doc/SPEC.md, section 3.1).
 
 #ifndef FLOWCOIN_ARITH_UINT256_H
 #define FLOWCOIN_ARITH_UINT256_H

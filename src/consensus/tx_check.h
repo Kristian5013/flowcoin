@@ -12,7 +12,7 @@ namespace flow {
 class Transaction;
 
 /**
- * The rules a transaction must follow whatever the chain holds (docs/SPEC.md,
+ * The rules a transaction must follow whatever the chain holds (doc/SPEC.md,
  * section 3.2), after Bitcoin Core's CheckTransaction:
  *
  * - at least one input and one output, and no larger than a block;

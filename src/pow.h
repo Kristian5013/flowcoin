@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit
 
-// Proof of work (docs/SPEC.md, section 3.1): a block hash, read as a
+// Proof of work (doc/SPEC.md, section 3.1): a block hash, read as a
 // big-endian number, may not exceed the target its header's bits encode.
 
 #ifndef FLOWCOIN_POW_H

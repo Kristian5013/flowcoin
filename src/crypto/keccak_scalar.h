@@ -25,7 +25,7 @@
 //   on x86-64 with BMI2 (RORX, ANDN) FULL is fastest, while the generic build
 //   needs extra register copies for every rotation, its fully expanded code
 //   no longer fits the decoded-instruction cache, and LOOP4 is about 30%
-//   faster. See docs/SPEC.md for the measurements.
+//   faster. See doc/SPEC.md for the measurements.
 //
 // The sponge fast path KeccakAbsorb keeps the lanes in registers from one
 // input block to the next instead of storing and reloading the state.

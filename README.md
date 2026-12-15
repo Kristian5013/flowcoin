@@ -15,7 +15,7 @@ scratch in C++23.
 | Launch               | Fair launch, no premine                             |
 
 All cryptography is implemented in this repository and verified against
-official test vectors. See [docs/SPEC.md](docs/SPEC.md) for the full design.
+official test vectors. See [doc/SPEC.md](doc/SPEC.md) for the full design.
 
 Websites: [flowcoin.org](https://flowcoin.org) and
 [flowprotocol.net](https://flowprotocol.net).

@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit
 
-// The Merkle trees a block commits to (docs/SPEC.md, section 3.3).
+// The Merkle trees a block commits to (doc/SPEC.md, section 3.3).
 
 #ifndef FLOWCOIN_CONSENSUS_MERKLE_H
 #define FLOWCOIN_CONSENSUS_MERKLE_H

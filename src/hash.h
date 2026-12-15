@@ -3,7 +3,7 @@
 // file LICENSE or https://opensource.org/license/mit
 
 // Hashing serialized objects: cSHAKE256 with one customization string per
-// purpose (docs/SPEC.md, section 2.2).
+// purpose (doc/SPEC.md, section 2.2).
 
 #ifndef FLOWCOIN_HASH_H
 #define FLOWCOIN_HASH_H
