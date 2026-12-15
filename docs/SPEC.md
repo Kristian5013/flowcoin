@@ -480,7 +480,7 @@ itself once.
 |--------------|------|-----------------------------------------|
 | version      | 4    |                                         |
 | prev_hash    | 32   |                                         |
-| merkle_root  | 32   | cSHAKE256 Merkle tree of txids          |
+| merkle_root  | 32   | roots of the txid and wtxid trees (3.3) |
 | time         | 8    | 64-bit Unix time (no year-2106 problem) |
 | bits         | 4    | compact target                          |
 | nonce        | 8    | 64-bit nonce, less extranonce rolling   |
@@ -489,16 +489,78 @@ The header fits into one SHAKE256 block (rate 136 bytes), so each nonce
 attempt costs exactly one Keccak-f[1600] permutation. Miners can try 4 or 8
 nonces at a time with the SIMD back ends.
 
+All fields are little-endian. The block hash is the proof-of-work hash,
+cSHAKE256(header, S = `"FLC/pow"`). Read as a big-endian number, it must
+not exceed the target, which `bits` encodes as Bitcoin does (a mantissa
+and a base-256 exponent). Hashes are written in hex in their natural byte
+order, so the leading zeros of a block hash come first; Bitcoin reverses
+its hashes for display.
+
 ### 3.2 Transactions and outputs
 
-- UTXO model. Signatures are kept apart from the transaction body (witness),
-  so a txid does not cover them and nodes can prune old signatures.
-- Output programs (versioned, bech32m-encoded):
+- UTXO model. A transaction has a version (u32), inputs, outputs, a
+  locktime (u64) and one witness per input. Its txid hashes everything
+  but the witnesses, cSHAKE256(S = `"FLC/txid"`), so signatures cannot
+  change it and nodes can prune them. Its wtxid hashes everything,
+  cSHAKE256(S = `"FLC/wtxid"`).
+- An input names the output it spends (txid and u32 index) and has a u32
+  sequence. There is no scriptSig: what authorizes a spend is in the
+  witness.
+- An output has an amount (i64 in base units, 0 to 21,000,000 FLC) and a
+  program: a version byte and 2 to 64 bytes.
   - v0: 32-byte SLH-DSA public key (pay-to-public-key; the key is only 32 bytes).
   - v1: 32-byte script hash for multisig and timelocks (script language **[open]**).
+  - Any other version can be spent by anyone, as segwit treats unknown
+    witness versions. A soft fork can give it a meaning, such as another
+    post-quantum signature should SLH-DSA weaken; until then, relay
+    policy does not spend such outputs.
+- The locktime is Bitcoin's nLockTime, 64 bits wide: below 500,000,000 a
+  block height, otherwise a Unix time, with no year-2106 limit. Sequence
+  numbers leave room for relative timelocks (BIP 68).
+- The witness of an input is a stack of byte strings, as in segwit. A v0
+  input carries one item, the signature, unless an earlier input of the
+  same transaction spends an output locked to the same public key: then
+  its stack is empty and that signature covers it (section 2.3). The
+  inputs fix this layout, so no one can move a signature to another
+  input or pad a witness.
 - Addresses: bech32m with HRP `flc` (mainnet), `tflc` (testnet), `rflc` (regtest).
 
-### 3.3 Throughput and storage
+### 3.3 Merkle trees
+
+A block commits to its transactions with two trees, one over the txids
+and one over the wtxids, in block order. An inner node is cSHAKE256(S =
+`"FLC/merkle"`) of its two children. Each level pairs neighbours from the
+left, and an odd last node moves up unchanged: the tree shape of RFC
+6962. Bitcoin duplicates that node instead, which lets two different
+transaction lists share a root (CVE-2012-2459). The header's merkle_root
+is cSHAKE256(S = `"FLC/merkle/root"`) of the txid root followed by the
+wtxid root.
+
+- A node that prunes old signatures keeps the 32-byte wtxid root of each
+  block and can still check the block's transactions against its header.
+- A proof that a transaction is in a block is its txid branch plus the
+  wtxid root, without signatures.
+- Leaves and inner nodes are hashed under different customization
+  strings, so no transaction can pass for an inner node: the weakness
+  behind Bitcoin's 64-byte transactions.
+
+### 3.4 Serialization
+
+As in Bitcoin: integers little-endian, lengths and counts as CompactSize.
+Only the shortest CompactSize encoding of a value is valid, and none may
+exceed 2^25, as in Bitcoin Core. A transaction is serialized as
+
+    version (4)
+    input count, then per input: txid (32), index (4), sequence (4)
+    output count, then per output: amount (8), program version (1),
+        program length, program
+    locktime (8)
+    per input: item count, then per item: length, bytes
+
+The txid covers the bytes up to and including the locktime, the wtxid
+covers all of them.
+
+### 3.5 Throughput and storage
 
 A typical one-input, two-output transaction is about 8 KB, about 16,000 per
 full block, or about 28 tx/s. At full capacity an archive node grows by up to
