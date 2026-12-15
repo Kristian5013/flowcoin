@@ -7,9 +7,10 @@
 // the shortest encoding of each.
 //
 // Serializable are the fixed-width integers, bool, std::array, std::vector
-// and std::string of serializable elements, and classes with Serialize and
-// Unserialize member templates, which SERIALIZE_METHODS writes from one list
-// of fields. A stream is a class with write(std::span<const uint8_t>) or
+// and std::string of serializable elements, std::shared_ptr<const T> as the
+// object it points to, and classes with Serialize and Unserialize member
+// templates, which SERIALIZE_METHODS writes from one list of fields. A
+// stream is a class with write(std::span<const uint8_t>) or
 // read(std::span<uint8_t>) (streams.h). Reading data that is malformed or
 // ends too soon throws DeserializeError.
 
@@ -23,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -37,6 +39,11 @@ class DeserializeError : public std::runtime_error
 public:
     using std::runtime_error::runtime_error;
 };
+
+/** Passed to constructors that build an object by reading it from a stream. */
+struct deserialize_type {
+};
+inline constexpr deserialize_type deserialize{};
 
 /** The largest length or count a CompactSize may give, as in Bitcoin Core: 2^25. */
 constexpr uint64_t MAX_SIZE{0x02000000};
@@ -93,6 +100,10 @@ template <WriteStream S>
 void Serialize(S& s, const std::string& string);
 template <ReadStream S>
 void Unserialize(S& s, std::string& string);
+template <WriteStream S, typename T>
+void Serialize(S& s, const std::shared_ptr<const T>& pointer);
+template <ReadStream S, typename T>
+void Unserialize(S& s, std::shared_ptr<const T>& pointer);
 template <WriteStream S, SerializeMember<S> T>
 void Serialize(S& s, const T& obj);
 template <ReadStream S, UnserializeMember<S> T>
@@ -268,6 +279,20 @@ void Unserialize(S& s, std::string& string)
         string.resize(done + chunk);
         s.read(std::span<uint8_t>{reinterpret_cast<uint8_t*>(string.data()) + done, chunk});
     }
+}
+
+/** The object pointed to, which must exist; nothing marks the pointer. */
+template <WriteStream S, typename T>
+void Serialize(S& s, const std::shared_ptr<const T>& pointer)
+{
+    Serialize(s, *pointer);
+}
+
+/** A new object, made by its constructor T(deserialize_type, S&), so that T can be immutable. */
+template <ReadStream S, typename T>
+void Unserialize(S& s, std::shared_ptr<const T>& pointer)
+{
+    pointer = std::make_shared<const T>(deserialize, s);
 }
 
 template <WriteStream S, SerializeMember<S> T>

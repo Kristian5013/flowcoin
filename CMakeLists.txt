@@ -161,6 +161,18 @@ target_include_directories(flowcoin_util PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(flowcoin_util PUBLIC flowcoin_crypto Threads::Threads PRIVATE flowcoin_warnings)
 
 # ---------------------------------------------------------------------------
+# Consensus library: transactions (src/primitives) and the rules they must
+# follow (src/consensus).
+# ---------------------------------------------------------------------------
+
+add_library(flowcoin_consensus STATIC
+  src/consensus/tx_check.cpp
+  src/primitives/transaction.cpp
+)
+target_include_directories(flowcoin_consensus PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(flowcoin_consensus PUBLIC flowcoin_util flowcoin_crypto PRIVATE flowcoin_warnings)
+
+# ---------------------------------------------------------------------------
 # Unit tests
 # ---------------------------------------------------------------------------
 
@@ -182,10 +194,11 @@ if(FLOWCOIN_BUILD_TESTS)
     src/test/crypto_slhdsa_tests.cpp
     src/test/random_tests.cpp
     src/test/serialize_tests.cpp
+    src/test/transaction_tests.cpp
     src/test/uint256_tests.cpp
   )
   target_link_libraries(test_flowcoin PRIVATE
-    flowcoin_mlkem flowcoin_slhdsa flowcoin_crypto flowcoin_util flowcoin_warnings)
+    flowcoin_consensus flowcoin_mlkem flowcoin_slhdsa flowcoin_crypto flowcoin_util flowcoin_warnings)
 
   # Test data files are compiled into the binary: src/test/data/NAME.EXT
   # becomes the header <test/data/NAME.h>, which defines
@@ -238,5 +251,6 @@ if(FLOWCOIN_BUILD_BENCH)
 
   add_executable(bench_flowcoin src/bench/bench_flowcoin.cpp)
   target_link_libraries(bench_flowcoin PRIVATE
-    flowcoin_bench_util flowcoin_mlkem flowcoin_slhdsa flowcoin_util flowcoin_crypto flowcoin_warnings)
+    flowcoin_bench_util flowcoin_consensus flowcoin_mlkem flowcoin_slhdsa flowcoin_util flowcoin_crypto
+    flowcoin_warnings)
 endif()

@@ -506,10 +506,15 @@ its hashes for display.
 - An input names the output it spends (txid and u32 index) and has a u32
   sequence. There is no scriptSig: what authorizes a spend is in the
   witness.
-- An output has an amount (i64 in base units, 0 to 21,000,000 FLC) and a
-  program: a version byte and 2 to 64 bytes.
+- An output has an amount (i64 in base units, 0 to 21,000,000 FLC; the
+  outputs of a transaction may not add up to more either) and a program:
+  a version byte and 2 to 64 bytes. A program of another length does not
+  decode.
   - v0: 32-byte SLH-DSA public key (pay-to-public-key; the key is only 32 bytes).
   - v1: 32-byte script hash for multisig and timelocks (script language **[open]**).
+  - A v0 or v1 program of any other length makes the transaction
+    invalid. No one could spend such an output, so the rule turns a
+    mistake that would burn coins into a rejected transaction.
   - Any other version can be spent by anyone, as segwit treats unknown
     witness versions. A soft fork can give it a meaning, such as another
     post-quantum signature should SLH-DSA weaken; until then, relay
@@ -523,7 +528,42 @@ its hashes for display.
   its stack is empty and that signature covers it (section 2.3). The
   inputs fix this layout, so no one can move a signature to another
   input or pad a witness.
+- The coinbase, the first transaction of a block, has one input, which
+  spends the null outpoint (no txid, index 0xFFFFFFFF); no other input
+  may. Its locktime is the block's height, so no two coinbases have the
+  same txid (Bitcoin needed BIP 34 for this). Its sequence is final
+  (0xFFFFFFFF), so that locktime does not delay it. Its witness holds at
+  most one item, of 1 to 100 bytes, for the miner's data, such as an
+  extranonce or a pool's tag.
+- Every transaction, whatever the chain holds, has at least one input and
+  one output, is no larger than a block, and spends no outpoint twice.
 - Addresses: bech32m with HRP `flc` (mainnet), `tflc` (testnet), `rflc` (regtest).
+
+Implementation: `src/primitives/transaction.h` and
+`src/consensus/tx_check.cpp`, after Bitcoin Core's. A `Transaction`
+cannot change once made, and it computes its txid and wtxid once. Txids
+and wtxids have different types, so one cannot be passed for the other.
+A program keeps its bytes inline, without a heap allocation per output.
+The tests check the encoding, txid and wtxid of a transaction built by
+hand, with the hashes from an independent cSHAKE256, and every rule at
+its bounds, down to a transaction of exactly 128,000,000 bytes and one a
+byte larger. Of 10,000 damaged encodings, every one the reader accepts is
+written back byte for byte. 66 typical slips were introduced one at a
+time, and each was caught.
+
+On one core of a Core Ultra 9 275HX, for a payment with one input and two
+outputs (7,998 bytes, nearly all of it the signature):
+
+| Operation                     | Time    |
+|-------------------------------|---------|
+| Read it                       | 0.09 µs |
+| txid                          | 0.33 µs |
+| wtxid (5.3 cycles/byte)       | 8.1 µs  |
+| `CheckTransaction`            | 0.01 µs |
+| Verify its SLH-DSA signature  | 145 µs  |
+
+Hashing a transaction thus adds about 6% to the cost of checking its
+signature.
 
 ### 3.3 Merkle trees
 

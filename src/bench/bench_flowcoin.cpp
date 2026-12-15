@@ -2,11 +2,14 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit
 
-// bench_flowcoin: micro-benchmarks for the cryptographic primitives.
+// bench_flowcoin: micro-benchmarks for the cryptographic primitives and transactions.
 // Usage: bench_flowcoin [--cpu=N] [--filter=TEXT]
 
 #include <bench/bench.h>
 
+#include <consensus/amount.h>
+#include <consensus/tx_check.h>
+#include <consensus/validation.h>
 #include <crypto/chacha20.h>
 #include <crypto/chacha20poly1305.h>
 #include <crypto/cpu_features.h>
@@ -17,7 +20,11 @@
 #include <crypto/poly1305.h>
 #include <crypto/sha3.h>
 #include <crypto/slhdsa/slhdsa.h>
+#include <primitives/transaction.h>
 #include <random.h>
+#include <serialize.h>
+#include <streams.h>
+#include <uint256.h>
 
 #include <array>
 #include <cstdio>
@@ -134,6 +141,69 @@ int main(int argc, char** argv)
             bench::DoNotOptimize(out.data());
         }, 1.0, 5);
         bench::PrintRow(name, r, static_cast<double>(out.size()));
+    }
+    // Transactions: a payment with one input, whose witness is an SLH-DSA
+    // signature, and two outputs to v0 programs.
+    {
+        MutableTransaction payment;
+        payment.inputs.resize(1);
+        std::array<uint8_t, 32> prev{};
+        prev.fill(0x11);
+        payment.inputs[0].prevout = OutPoint{Txid::FromUint256(uint256{prev}), 0};
+        payment.inputs[0].witness = {std::vector<uint8_t>(slh_sig.begin(), slh_sig.end())};
+        payment.outputs = {TxOut{5 * COIN, Program{0, slh_pk}}, TxOut{3 * COIN, Program{0, slh_pk}}};
+        std::vector<uint8_t> bytes;
+        VectorWriter{bytes} << payment;
+        const Transaction tx{payment};
+        const std::string size = std::to_string(bytes.size()) + " bytes";
+        if (const std::string name = "TX: read a payment, " + size; want(name)) {
+            const auto r = bench::Measure(counter, [&](uint64_t n) {
+                for (uint64_t i = 0; i < n; ++i) {
+                    SpanReader reader{bytes};
+                    const MutableTransaction read{deserialize, reader};
+                    bench::DoNotOptimize(&read);
+                }
+            });
+            bench::PrintRow(name, r, static_cast<double>(bytes.size()));
+        }
+        if (const std::string name = "TX: txid of the payment"; want(name)) {
+            const auto r = bench::Measure(counter, [&](uint64_t n) {
+                for (uint64_t i = 0; i < n; ++i) {
+                    const Txid txid = payment.GetTxid();
+                    bench::DoNotOptimize(&txid);
+                }
+            });
+            bench::PrintRow(name, r);
+        }
+        if (const std::string name = "TX: wtxid of the payment"; want(name)) {
+            const auto r = bench::Measure(counter, [&](uint64_t n) {
+                for (uint64_t i = 0; i < n; ++i) {
+                    const Wtxid wtxid = payment.GetWtxid();
+                    bench::DoNotOptimize(&wtxid);
+                }
+            });
+            bench::PrintRow(name, r, static_cast<double>(bytes.size()));
+        }
+        if (const std::string name = "TX: read and hash a payment (Transaction)"; want(name)) {
+            const auto r = bench::Measure(counter, [&](uint64_t n) {
+                for (uint64_t i = 0; i < n; ++i) {
+                    SpanReader reader{bytes};
+                    const Transaction read{deserialize, reader};
+                    bench::DoNotOptimize(&read);
+                }
+            });
+            bench::PrintRow(name, r, static_cast<double>(bytes.size()));
+        }
+        if (const std::string name = "TX: CheckTransaction of the payment"; want(name)) {
+            const auto r = bench::Measure(counter, [&](uint64_t n) {
+                for (uint64_t i = 0; i < n; ++i) {
+                    TxValidationState state;
+                    const bool valid = CheckTransaction(tx, state);
+                    bench::DoNotOptimize(&valid);
+                }
+            });
+            bench::PrintRow(name, r);
+        }
     }
     for (const KeccakBackend& backend : KeccakAvailableBackends()) {
         const std::string tag = " [" + std::string{backend.name} + "]";
