@@ -1,59 +1,86 @@
-# FlowCoin (FLC)
+# FlowCoin
 
-FlowCoin is a post-quantum, proof-of-work, UTXO cryptocurrency written from
-scratch in C++23.
+FlowCoin is a proof-of-work cryptocurrency designed to stay secure against
+quantum computers. It keeps Bitcoin's model (unspent transaction outputs,
+ten-minute blocks, a supply of 21 million coins and a fair launch) and
+replaces every primitive that a quantum computer could break:
 
-| Component            | Choice                                              |
-|----------------------|-----------------------------------------------------|
-| Hashing / PoW        | SHAKE256 (FIPS 202)                                 |
-| Signatures           | SLH-DSA-SHAKE-128s (FIPS 205), 128-bit security     |
-| Mnemonic             | 24 words, SHA3-based checksum and seed derivation   |
-| P2P key exchange     | ML-KEM-768 (FIPS 203)                               |
-| P2P encryption       | ChaCha20-Poly1305 (RFC 8439)                        |
-| Block interval       | 10 minutes, ASERT difficulty adjustment per block   |
-| Supply               | 21,000,000 FLC, halving every 210,000 blocks        |
-| Launch               | Fair launch, no premine                             |
+- transactions are signed with SLH-DSA (FIPS 205), a hash-based signature
+  scheme, instead of ECDSA;
+- peers encrypt their connections with ML-KEM-768 (FIPS 203) and
+  ChaCha20-Poly1305, like Bitcoin's BIP 324 transport but without elliptic
+  curves;
+- proof of work and every consensus hash use SHAKE256 (FIPS 202).
 
-All cryptography is implemented in this repository and verified against
-official test vectors. See [doc/SPEC.md](doc/SPEC.md) for the full design.
+The software is written from scratch in C++23, the cryptography included,
+and each primitive is checked against official test vectors. The design is
+specified in [doc/SPEC.md](doc/SPEC.md).
 
-Websites: [flowcoin.org](https://flowcoin.org) and
-[flowprotocol.net](https://flowprotocol.net).
+FlowCoin is under development and has no network yet. Nothing in this
+repository is ready to hold value.
 
 ## Status
 
-Phase 1 is in progress: the cryptographic library (Keccak with scalar,
-BMI2, AVX2 and AVX-512 back ends, SHA-3/SHAKE/cSHAKE, SLH-DSA-SHAKE-128s
-signatures).
+| Phase                 | Scope                                                               | State       |
+|-----------------------|---------------------------------------------------------------------|-------------|
+| 1. Cryptography       | Keccak and SHA-3, SLH-DSA, ML-KEM, ChaCha20-Poly1305, PBKDF2, RNG   | done        |
+| 2. Primitives         | serialization, transactions, blocks, proof of work, consensus rules | in progress |
+| 3. Chainstate         | block storage, UTXO set, validation, reorganizations                | planned     |
+| 4. Network            | encrypted transport, peer discovery, block sync, mempool            | planned     |
+| 5. Wallet and RPC     | mnemonic, keys, coin selection, JSON-RPC, command line              | planned     |
+| 6. Mining and testnet | block templates, SIMD miner, public testnet                         | planned     |
+| 7. Release            | GUI, external audit, mainnet                                        | planned     |
+
+## Performance
+
+One core of an Intel Core Ultra 9 275HX with the AVX2 back ends, against
+OpenSSL 4.0.3:
+
+| Operation                       | FlowCoin      | OpenSSL       |
+|---------------------------------|---------------|---------------|
+| SLH-DSA-SHAKE-128s verification | 0.15 ms       | 0.41 ms       |
+| SLH-DSA-SHAKE-128s signing      | 150 ms        | 392 ms        |
+| ML-KEM-768 encapsulation        | 5.3 µs        | 15 µs         |
+| ML-KEM-768 decapsulation        | 7.0 µs        | 24 µs         |
+| ChaCha20-Poly1305, 1 MiB        | 1.66 cycles/B | 1.40 cycles/B |
+
+Keccak-f[1600] matches XKCP, the Keccak team's own package: 707 cycles for
+one permutation and 323 per permutation for four at once. How each number
+was measured is in [doc/SPEC.md](doc/SPEC.md).
 
 ## Building
 
-Requirements: GCC 13+ or Clang 17+, CMake 3.25+, Ninja (optional).
-
-On Fedora:
+FlowCoin needs a C++23 compiler, CMake 3.25 or later and Ninja. It is built
+and tested with GCC 16 on Fedora 45:
 
 ```sh
 sudo dnf install gcc-c++ cmake ninja-build
+cmake --workflow --preset release
 ```
 
-Build and test:
+This configures, builds and tests in `build/`; the benchmarks are
+`build/bin/bench_flowcoin`. [doc/build.md](doc/build.md) describes the other
+presets, the build options, and the sanitizer and constant-time builds.
 
-```sh
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-ctest --test-dir build --output-on-failure
-./build/bin/bench_flowcoin
-```
+## Repository layout
 
-Speed comparison with XKCP (fetches XKCP at a pinned commit into
-`build/xkcp`, checks identical output, then benchmarks both; needs git, make
-and xsltproc):
+| Directory        | Contents                                                              |
+|------------------|-----------------------------------------------------------------------|
+| `src/crypto`     | Keccak and SHA-3, ChaCha20-Poly1305, HMAC and PBKDF2, SLH-DSA, ML-KEM |
+| `src/primitives` | transactions and blocks                                               |
+| `src/consensus`  | the rules that transactions and blocks must follow, Merkle trees      |
+| `src/test`       | unit tests and their test vectors                                     |
+| `src/bench`      | benchmarks                                                            |
+| `contrib`        | test vector generators, comparison with XKCP                          |
+| `doc`            | specification, build notes, developer notes                           |
+| `cmake`          | the build's CMake modules                                             |
+| `test/lint`      | checks of the source files that CI runs                               |
 
-```sh
-contrib/bench/xkcp/run.sh build
-```
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Please report security issues as
+[SECURITY.md](SECURITY.md) describes, not in public issues.
 
 ## License
 
-Released under the MIT license; see [LICENSE](LICENSE).
-Copyright (c) 2026 Kristian Pilatovich.
+FlowCoin is released under the MIT license; see [LICENSE](LICENSE).

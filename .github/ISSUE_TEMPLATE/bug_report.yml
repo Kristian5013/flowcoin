@@ -1,0 +1,41 @@
+name: Bug report
+description: Report a problem in FlowCoin's code or documentation.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Please report security vulnerabilities privately, as SECURITY.md
+        describes, and not in a public issue.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What happens, and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The commands, inputs or test that show the problem.
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: The output of `git rev-parse HEAD`.
+    validations:
+      required: true
+  - type: textarea
+    id: system
+    attributes:
+      label: System
+      description: Operating system, compiler and its version, CPU, and the preset or CMake options used.
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: Error messages or logs, if any.
+      render: text
