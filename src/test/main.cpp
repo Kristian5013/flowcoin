@@ -2,6 +2,14 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit
 
+// test_flowcoin: the unit tests.
+//
+// Usage: test_flowcoin [--run_test=SUITE[/NAME]] [--list] [TEXT]
+//   --run_test=SUITE       run the tests of one suite (ctest runs one suite per test)
+//   --run_test=SUITE/NAME  run one test
+//   --list                 print the names of the selected tests instead of running them
+//   TEXT                   run the tests whose SUITE/NAME contains TEXT
+
 #include <test/util/framework.h>
 
 #include <crypto/chacha20.h>
@@ -39,8 +47,33 @@ void ReportFailure(const char* file, int line, const std::string& message)
 int main(int argc, char** argv)
 {
     using namespace flow;
-    // Optional argument: run only tests whose "suite/name" contains this text.
-    const std::string_view filter = argc > 1 ? std::string_view{argv[1]} : std::string_view{};
+    std::string_view run_test; // a suite, or one test as suite/name
+    std::string_view filter;   // text that suite/name must contain
+    bool list = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg{argv[i]};
+        if (arg.starts_with("--run_test=")) {
+            run_test = arg.substr(std::string_view{"--run_test="}.size());
+        } else if (arg == "--list") {
+            list = true;
+        } else if (!arg.starts_with("-") && filter.empty()) {
+            filter = arg;
+        } else {
+            std::fprintf(stderr, "usage: %s [--run_test=SUITE[/NAME]] [--list] [TEXT]\n", argv[0]);
+            return arg == "-h" || arg == "--help" ? 0 : 1;
+        }
+    }
+    auto selected = [&](const test::TestCase& tc, const std::string& full) {
+        if (!run_test.empty() && run_test != tc.suite && run_test != full) return false;
+        return filter.empty() || full.find(filter) != std::string::npos;
+    };
+    if (list) {
+        for (const test::TestCase& tc : test::Registry()) {
+            const std::string full = std::string{tc.suite} + "/" + tc.name;
+            if (selected(tc, full)) std::printf("%s\n", full.c_str());
+        }
+        return 0;
+    }
 
     std::printf("CPU features: %s\n", crypto::CpuFeaturesToString(crypto::GetCpuFeatures()).c_str());
     std::printf("Keccak back ends:");
@@ -72,7 +105,7 @@ int main(int argc, char** argv)
     int run = 0, failed = 0;
     for (const test::TestCase& tc : test::Registry()) {
         const std::string full = std::string{tc.suite} + "/" + tc.name;
-        if (!filter.empty() && full.find(filter) == std::string::npos) continue;
+        if (!selected(tc, full)) continue;
         test::g_failures_in_test = 0;
         const auto start = std::chrono::steady_clock::now();
         // An exception that escapes a test fails it, not the whole run.
@@ -83,10 +116,12 @@ int main(int argc, char** argv)
         } catch (...) {
             test::ReportFailure(__FILE__, __LINE__, "uncaught exception");
         }
-        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
         ++run;
         if (test::g_failures_in_test != 0) ++failed;
-        std::printf("[%s] %s (%lld ms)\n", test::g_failures_in_test ? "FAIL" : " OK ", full.c_str(), static_cast<long long>(ms));
+        std::printf("[%s] %s (%lld ms)\n", test::g_failures_in_test ? "FAIL" : " OK ", full.c_str(),
+                    static_cast<long long>(ms));
     }
     std::printf("\n%d test(s) run, %d failed\n", run, failed);
     return failed == 0 && run > 0 ? 0 : 1;

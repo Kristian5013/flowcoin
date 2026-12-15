@@ -28,8 +28,8 @@ SRC_TREE="$WORK/src"
 NATIVE_TREE="$WORK/native"
 
 for lib in libflowcoin_crypto.a libflowcoin_bench_util.a; do
-  if [[ ! -f "$BUILD/$lib" ]]; then
-    echo "error: $BUILD/$lib not found; build FlowCoin first (cmake --build \"$BUILD\")" >&2
+  if [[ ! -f "$BUILD/lib/$lib" ]]; then
+    echo "error: $BUILD/lib/$lib not found; build FlowCoin first (cmake --build \"$BUILD\")" >&2
     exit 1
   fi
 done
@@ -64,7 +64,7 @@ run_compare() {
       -I"$ROOT/src" -I"$tree/bin/$flavor/libXKCP.a.headers" \
       -DXKCP_FLAVOR="\"$label\"" \
       "$ROOT/contrib/bench/xkcp/xkcp_compare.cpp" \
-      "$BUILD/libflowcoin_bench_util.a" "$BUILD/libflowcoin_crypto.a" \
+      "$BUILD/lib/libflowcoin_bench_util.a" "$BUILD/lib/libflowcoin_crypto.a" \
       "$tree/bin/$flavor/libXKCP.a" -o "$bin"
   "$bin"
 }

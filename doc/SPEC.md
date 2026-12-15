@@ -707,9 +707,9 @@ full block, or about 28 tx/s. At full capacity an archive node grows by up to
 `flowcoin-tx`; JSON-RPC, REST and ZMQ notifications; unit tests, Python
 functional tests, fuzz targets, benchmarks.
 
-Release builds keep their assertions, as Bitcoin Core's do: CMakeLists.txt
-takes NDEBUG out of CMake's Release flags. The benchmarks show no cost
-beyond noise.
+Every build type keeps its assertions, as Bitcoin Core's builds do:
+cmake/module/ProcessConfigurations.cmake takes NDEBUG out of the flags of
+CMake's optimized build types. The benchmarks show no cost beyond noise.
 
 ## 7. Roadmap
 

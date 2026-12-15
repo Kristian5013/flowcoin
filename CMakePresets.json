@@ -1,0 +1,177 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "release",
+      "displayName": "Release",
+      "description": "Optimized build with the tests and benchmarks, in build/",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "dev",
+      "displayName": "Development",
+      "description": "Release build that treats warnings as errors, as CI does, in build-dev/",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build-dev",
+      "cacheVariables": {
+        "FLOWCOIN_WERROR": "ON"
+      }
+    },
+    {
+      "name": "sanitizers",
+      "displayName": "Sanitizers",
+      "description": "AddressSanitizer and UndefinedBehaviorSanitizer, with debug info, in build-sanitizers/",
+      "inherits": "dev",
+      "binaryDir": "${sourceDir}/build-sanitizers",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "FLOWCOIN_BUILD_BENCH": "OFF",
+        "FLOWCOIN_SANITIZERS": "address,undefined"
+      }
+    },
+    {
+      "name": "constant-time",
+      "displayName": "Constant time",
+      "description": "Optimized build that runs the constant-time tests under valgrind, in build-ct/",
+      "inherits": "dev",
+      "binaryDir": "${sourceDir}/build-ct",
+      "cacheVariables": {
+        "FLOWCOIN_BUILD_BENCH": "OFF",
+        "FLOWCOIN_CT_VALGRIND": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "release",
+      "configurePreset": "release"
+    },
+    {
+      "name": "dev",
+      "configurePreset": "dev"
+    },
+    {
+      "name": "sanitizers",
+      "configurePreset": "sanitizers"
+    },
+    {
+      "name": "constant-time",
+      "configurePreset": "constant-time"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "jobs": 0
+      }
+    },
+    {
+      "name": "dev",
+      "inherits": "release",
+      "configurePreset": "dev"
+    },
+    {
+      "name": "sanitizers",
+      "inherits": "release",
+      "configurePreset": "sanitizers",
+      "environment": {
+        "ASAN_OPTIONS": "detect_leaks=1:abort_on_error=1",
+        "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"
+      }
+    },
+    {
+      "name": "constant-time",
+      "inherits": "release",
+      "configurePreset": "constant-time",
+      "filter": {
+        "include": {
+          "name": "^constant_time_valgrind$"
+        }
+      }
+    }
+  ],
+  "workflowPresets": [
+    {
+      "name": "release",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "release"
+        },
+        {
+          "type": "build",
+          "name": "release"
+        },
+        {
+          "type": "test",
+          "name": "release"
+        }
+      ]
+    },
+    {
+      "name": "dev",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "dev"
+        },
+        {
+          "type": "build",
+          "name": "dev"
+        },
+        {
+          "type": "test",
+          "name": "dev"
+        }
+      ]
+    },
+    {
+      "name": "sanitizers",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "sanitizers"
+        },
+        {
+          "type": "build",
+          "name": "sanitizers"
+        },
+        {
+          "type": "test",
+          "name": "sanitizers"
+        }
+      ]
+    },
+    {
+      "name": "constant-time",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "constant-time"
+        },
+        {
+          "type": "build",
+          "name": "constant-time"
+        },
+        {
+          "type": "test",
+          "name": "constant-time"
+        }
+      ]
+    }
+  ]
+}
