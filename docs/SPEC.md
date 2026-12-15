@@ -532,6 +532,10 @@ full block, or about 28 tx/s. At full capacity an archive node grows by up to
 `flowcoin-tx`; JSON-RPC, REST and ZMQ notifications; unit tests, Python
 functional tests, fuzz targets, benchmarks.
 
+Release builds keep their assertions, as Bitcoin Core's do: CMakeLists.txt
+takes NDEBUG out of CMake's Release flags. The benchmarks show no cost
+beyond noise.
+
 ## 7. Roadmap
 
 1. **Crypto:** Keccak back ends, SHA-3/SHAKE/cSHAKE, SLH-DSA-SHAKE-128s,

@@ -21,6 +21,11 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
+# Release builds keep their assertions, as Bitcoin Core does: they check
+# invariants that consensus and memory safety rely on. CMake's Release
+# flags define NDEBUG, which would compile them out; take it out.
+string(REGEX REPLACE "(^| )-DNDEBUG( |$)" " " CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
+
 option(FLOWCOIN_BUILD_TESTS "Build the unit tests" ON)
 option(FLOWCOIN_BUILD_BENCH "Build the benchmarks" ON)
 option(FLOWCOIN_WERROR "Treat compiler warnings as errors" OFF)
