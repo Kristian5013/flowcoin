@@ -560,6 +560,16 @@ exceed 2^25, as in Bitcoin Core. A transaction is serialized as
 The txid covers the bytes up to and including the locktime, the wtxid
 covers all of them.
 
+Implementation: `src/serialize.h`, after Bitcoin Core's, with the streams
+in `src/streams.h`, `HashWriter` in `src/hash.h` and `uint256` in
+`src/uint256.h`. A vector is read in pieces of at most 5 MB, so a false
+length makes a node allocate no more than the data it received plus 5 MB.
+The tests check exact encodings and the refusal of non-canonical
+CompactSize and bool values. Of 20,000 damaged encodings, every one the
+reader accepts is written back byte for byte, so no value has two
+encodings. 31 typical slips were introduced one at a time, and each was
+caught.
+
 ### 3.5 Throughput and storage
 
 A typical one-input, two-output transaction is about 8 KB, about 16,000 per

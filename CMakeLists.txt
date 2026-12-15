@@ -147,12 +147,14 @@ if(FLOWCOIN_X86_64)
 endif()
 
 # ---------------------------------------------------------------------------
-# Utility library: the RNG (random.h) and string helpers
+# Utility library: the RNG (random.h), uint256 and string helpers. The
+# serialization headers (serialize.h, streams.h, hash.h) need no sources.
 # ---------------------------------------------------------------------------
 
 add_library(flowcoin_util STATIC
   src/random.cpp
   src/randomenv.cpp
+  src/uint256.cpp
   src/util/strencodings.cpp
 )
 target_include_directories(flowcoin_util PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -179,6 +181,8 @@ if(FLOWCOIN_BUILD_TESTS)
     src/test/crypto_slhdsa_internal_tests.cpp
     src/test/crypto_slhdsa_tests.cpp
     src/test/random_tests.cpp
+    src/test/serialize_tests.cpp
+    src/test/uint256_tests.cpp
   )
   target_link_libraries(test_flowcoin PRIVATE
     flowcoin_mlkem flowcoin_slhdsa flowcoin_crypto flowcoin_util flowcoin_warnings)

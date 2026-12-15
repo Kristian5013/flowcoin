@@ -13,6 +13,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <exception>
 #include <string>
 #include <string_view>
 
@@ -74,7 +75,14 @@ int main(int argc, char** argv)
         if (!filter.empty() && full.find(filter) == std::string::npos) continue;
         test::g_failures_in_test = 0;
         const auto start = std::chrono::steady_clock::now();
-        tc.fn();
+        // An exception that escapes a test fails it, not the whole run.
+        try {
+            tc.fn();
+        } catch (const std::exception& e) {
+            test::ReportFailure(__FILE__, __LINE__, std::string{"uncaught exception: "} + e.what());
+        } catch (...) {
+            test::ReportFailure(__FILE__, __LINE__, "uncaught exception");
+        }
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
         ++run;
         if (test::g_failures_in_test != 0) ++failed;

@@ -49,4 +49,18 @@ void ReportFailure(const char* file, int line, const std::string& message);
         }                                                                                         \
     } while (0)
 
+/** Check that evaluating expr throws an exception of the given type. */
+#define FLOW_CHECK_THROWS(expr, exception)                                                       \
+    do {                                                                                          \
+        bool flow_threw_ = false;                                                                 \
+        try {                                                                                     \
+            (void)(expr);                                                                         \
+        } catch (const exception&) {                                                              \
+            flow_threw_ = true;                                                                   \
+        }                                                                                         \
+        if (!flow_threw_) {                                                                       \
+            ::flow::test::ReportFailure(__FILE__, __LINE__, "no " #exception " from: " #expr);    \
+        }                                                                                         \
+    } while (0)
+
 #endif // FLOWCOIN_TEST_UTIL_FRAMEWORK_H
