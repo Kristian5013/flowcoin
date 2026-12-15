@@ -76,7 +76,8 @@ bool CrossCheck()
             std::memcpy(copy, st, sizeof(st));
             backend.x1(copy);
             if (std::memcmp(copy, xkcp_out, 200) != 0) {
-                std::printf("MISMATCH: permutation, back end %.*s\n", static_cast<int>(backend.name.size()), backend.name.data());
+                std::printf("MISMATCH: permutation, back end %.*s\n", static_cast<int>(backend.name.size()),
+                            backend.name.data());
                 return false;
             }
         }
@@ -173,7 +174,8 @@ int main()
             for (uint64_t i = 0; i < n; ++i) ::SHAKE256(out.data(), out.size(), msg.data(), msg.size());
             bench::DoNotOptimize(out.data());
         }, 1.0, 5);
-        bench::PrintRow(std::string{"XKCP     SHAKE256 1 MiB ["} + XKCP_FLAVOR + "]", r, static_cast<double>(msg.size()));
+        bench::PrintRow(std::string{"XKCP     SHAKE256 1 MiB ["} + XKCP_FLAVOR + "]", r,
+                        static_cast<double>(msg.size()));
     }
     {
         const auto r = bench::Measure(counter, [&](uint64_t n) {

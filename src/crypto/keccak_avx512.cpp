@@ -106,14 +106,29 @@ template <int IMM> inline uint64_t TernScalar(uint64_t a, uint64_t b, uint64_t c
 
 inline V8 Xor(V8 a, V8 b) { return Map<V8>([&](size_t i) { return a.v[i] ^ b.v[i]; }); }
 inline V4 Xor(V4 a, V4 b) { return Map<V4>([&](size_t i) { return a.v[i] ^ b.v[i]; }); }
-template <int IMM> inline V8 Tern(V8 a, V8 b, V8 c) { return Map<V8>([&](size_t i) { return TernScalar<IMM>(a.v[i], b.v[i], c.v[i]); }); }
-template <int IMM> inline V4 Tern(V4 a, V4 b, V4 c) { return Map<V4>([&](size_t i) { return TernScalar<IMM>(a.v[i], b.v[i], c.v[i]); }); }
+template <int IMM> inline V8 Tern(V8 a, V8 b, V8 c)
+{
+    return Map<V8>([&](size_t i) { return TernScalar<IMM>(a.v[i], b.v[i], c.v[i]); });
+}
+template <int IMM> inline V4 Tern(V4 a, V4 b, V4 c)
+{
+    return Map<V4>([&](size_t i) { return TernScalar<IMM>(a.v[i], b.v[i], c.v[i]); });
+}
 template <int N> inline V8 Rol(V8 a) { return Map<V8>([&](size_t i) { return RolScalar(a.v[i], N); }); }
 template <int N> inline V4 Rol(V4 a) { return Map<V4>([&](size_t i) { return RolScalar(a.v[i], N); }); }
-inline V8 Rolv(V8 a, V8 n) { return Map<V8>([&](size_t i) { return RolScalar(a.v[i], static_cast<unsigned>(n.v[i])); }); }
+inline V8 Rolv(V8 a, V8 n)
+{
+    return Map<V8>([&](size_t i) { return RolScalar(a.v[i], static_cast<unsigned>(n.v[i])); });
+}
 inline V8 Perm(V8 a, V8 idx) { return Map<V8>([&](size_t i) { return a.v[idx.v[i] & 7]; }); }
-inline V8 Perm2(V8 a, V8 idx, V8 b) { return Map<V8>([&](size_t i) { return (idx.v[i] & 8 ? b : a).v[idx.v[i] & 7]; }); }
-inline V8 MaskPerm(V8 src, uint8_t k, V8 idx, V8 a) { return Map<V8>([&](size_t i) { return ((k >> i) & 1) ? a.v[idx.v[i] & 7] : src.v[i]; }); }
+inline V8 Perm2(V8 a, V8 idx, V8 b)
+{
+    return Map<V8>([&](size_t i) { return (idx.v[i] & 8 ? b : a).v[idx.v[i] & 7]; });
+}
+inline V8 MaskPerm(V8 src, uint8_t k, V8 idx, V8 a)
+{
+    return Map<V8>([&](size_t i) { return ((k >> i) & 1) ? a.v[idx.v[i] & 7] : src.v[i]; });
+}
 inline V8 Load8(const uint64_t* p) { return Map<V8>([&](size_t i) { return p[i]; }); }
 inline V4 Load4(const uint64_t* p) { return Map<V4>([&](size_t i) { return p[i]; }); }
 inline void Store(uint64_t* p, V8 v) { for (size_t i = 0; i < 8; ++i) p[i] = v.v[i]; }

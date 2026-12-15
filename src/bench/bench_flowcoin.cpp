@@ -403,7 +403,8 @@ int main(int argc, char** argv)
         // ML-KEM on each kernel back end (NTT, sampling, encoding) with this Keccak.
         for (const mlkem::detail::Backend& kernels : mlkem::detail::AvailableBackends()) {
             mlkem::detail::SelectBackend(kernels.name);
-            const std::string kem_tag = " [" + std::string{backend.name} + ", kernels " + std::string{kernels.name} + "]";
+            const std::string kem_tag =
+                " [" + std::string{backend.name} + ", kernels " + std::string{kernels.name} + "]";
             if (const std::string name = "ML-KEM-768 keygen" + kem_tag; want(name)) {
                 std::array<uint8_t, mlkem::SEED_SIZE> seed = kem_seed;
                 std::array<uint8_t, mlkem::ENCAPSULATION_KEY_SIZE> ek{};

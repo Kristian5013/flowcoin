@@ -883,10 +883,13 @@ FLOW_TEST(mlkem_internal, backends_match_portable_ntt_and_products)
                 b[j] = TestPoly(rng, round, -(Q - 1) / 2, (Q - 1) / 2);
                 PortableBackend().compute_mul_cache(b[j], cache[j]);
                 backend.compute_mul_cache(b[j], cache_actual[j]);
-                FLOW_CHECK(std::equal(std::begin(cache[j].coeffs), std::end(cache[j].coeffs), std::begin(cache_actual[j].coeffs)));
+                FLOW_CHECK(std::equal(std::begin(cache[j].coeffs), std::end(cache[j].coeffs),
+                                      std::begin(cache_actual[j].coeffs)));
                 if (round == 2 || round == 3) {
                     // The cache bound itself, |gamma products| < q, at its ends.
-                    for (size_t i = 1; i < DEGREE; i += 2) cache[j].coeffs[i] = static_cast<int16_t>(round == 2 ? -(Q - 1) : Q - 1);
+                    for (size_t i = 1; i < DEGREE; i += 2) {
+                        cache[j].coeffs[i] = static_cast<int16_t>(round == 2 ? -(Q - 1) : Q - 1);
+                    }
                     for (int16_t& c : a[j].coeffs) c = Q - 1;
                 }
             }
@@ -940,18 +943,26 @@ FLOW_TEST(mlkem_internal, backends_match_portable_encoding)
     ForEachOptimizedBackend([&](const Backend& backend) {
         // Encoders and compression: every int16_t coefficient value.
         for (const Poly& p : every_int16) {
-            FLOW_CHECK(SameEncoding(backend, POLY_BYTES, [&](const Backend& b, uint8_t* out) { b.encode_poly12(p, out); }));
-            FLOW_CHECK(SameEncoding(backend, EncodedSize(DU), [&](const Backend& b, uint8_t* out) { b.compress_encode_du(p, out); }));
-            FLOW_CHECK(SameEncoding(backend, EncodedSize(DV), [&](const Backend& b, uint8_t* out) { b.compress_encode_dv(p, out); }));
-            FLOW_CHECK(SameEncoding(backend, SYM_SIZE, [&](const Backend& b, uint8_t* out) { b.poly_to_message(p, out); }));
+            FLOW_CHECK(SameEncoding(backend, POLY_BYTES,
+                                    [&](const Backend& b, uint8_t* out) { b.encode_poly12(p, out); }));
+            FLOW_CHECK(SameEncoding(backend, EncodedSize(DU),
+                                    [&](const Backend& b, uint8_t* out) { b.compress_encode_du(p, out); }));
+            FLOW_CHECK(SameEncoding(backend, EncodedSize(DV),
+                                    [&](const Backend& b, uint8_t* out) { b.compress_encode_dv(p, out); }));
+            FLOW_CHECK(SameEncoding(backend, SYM_SIZE,
+                                    [&](const Backend& b, uint8_t* out) { b.poly_to_message(p, out); }));
         }
         // Decoders: every value of each width, then random bytes.
         const auto decode12 = [](const Backend& b, const uint8_t* in, Poly& a) { b.decode_poly12(in, a); };
         const auto decode_du = [](const Backend& b, const uint8_t* in, Poly& a) { b.decode_decompress_du(in, a); };
         const auto decode_dv = [](const Backend& b, const uint8_t* in, Poly& a) { b.decode_decompress_dv(in, a); };
         const auto message = [](const Backend& b, const uint8_t* in, Poly& a) { b.message_to_poly(in, a); };
-        for (uint32_t first = 0; first < 4096; first += DEGREE) FLOW_CHECK(SameDecoding(backend, Counting(12, first), decode12));
-        for (uint32_t first = 0; first < 1024; first += DEGREE) FLOW_CHECK(SameDecoding(backend, Counting(DU, first), decode_du));
+        for (uint32_t first = 0; first < 4096; first += DEGREE) {
+            FLOW_CHECK(SameDecoding(backend, Counting(12, first), decode12));
+        }
+        for (uint32_t first = 0; first < 1024; first += DEGREE) {
+            FLOW_CHECK(SameDecoding(backend, Counting(DU, first), decode_du));
+        }
         FLOW_CHECK(SameDecoding(backend, Counting(DV, 0), decode_dv));
         for (int round = 0; round < 100; ++round) {
             FLOW_CHECK(SameDecoding(backend, rng.Next(POLY_BYTES), decode12));
@@ -972,7 +983,8 @@ FLOW_TEST(mlkem_internal, backends_match_portable_encoding)
         }
         for (uint32_t first = 0; first < 4096; first += DEGREE) {
             const Bytes exact = Counting(12, first);
-            FLOW_CHECK_EQUAL(backend.is_reduced_poly12(exact.data()), PortableBackend().is_reduced_poly12(exact.data()));
+            FLOW_CHECK_EQUAL(backend.is_reduced_poly12(exact.data()),
+                             PortableBackend().is_reduced_poly12(exact.data()));
         }
     });
 }
@@ -1030,7 +1042,9 @@ FLOW_TEST(mlkem_internal, kem_matches_fips_pseudocode)
             // A valid ciphertext, then one with a changed byte (implicit rejection).
             for (const bool modify : {false, true}) {
                 if (modify) {
-                    c[static_cast<size_t>(rng.Between(0, int32_t{CIPHERTEXT_SIZE} - 1))] ^= static_cast<uint8_t>(rng.Between(1, 255));
+                    // The flip is drawn first, as the compound assignment did before.
+                    const auto flip = static_cast<uint8_t>(rng.Between(1, 255));
+                    c[static_cast<size_t>(rng.Between(0, int32_t{CIPHERTEXT_SIZE} - 1))] ^= flip;
                 }
                 FLOW_CHECK(Decapsulate(dk, c, key));
                 FLOW_CHECK(Bytes(key.begin(), key.end()) == RefDecaps(ref_dk, c));
@@ -1061,7 +1075,8 @@ FLOW_TEST(mlkem_internal, decapsulation_reduces_unreduced_key_values)
             std::copy(h.begin(), h.end(), modified.begin() + DK_HASH_OFFSET);
             const Bytes c = rng.Next(CIPHERTEXT_SIZE);
             std::array<uint8_t, SHARED_SECRET_SIZE> key;
-            FLOW_CHECK(Decapsulate(std::span<const uint8_t, DECAPSULATION_KEY_SIZE>{modified}, std::span<const uint8_t, CIPHERTEXT_SIZE>{c}, key));
+            FLOW_CHECK(Decapsulate(std::span<const uint8_t, DECAPSULATION_KEY_SIZE>{modified},
+                                   std::span<const uint8_t, CIPHERTEXT_SIZE>{c}, key));
             FLOW_CHECK(Bytes(key.begin(), key.end()) == RefDecaps(modified, c));
         }
     });

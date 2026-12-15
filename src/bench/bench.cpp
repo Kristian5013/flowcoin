@@ -94,7 +94,8 @@ Result Measure(const CycleCounter& counter, const std::function<void(uint64_t)>&
         body(iterations);
         const double ns = elapsed_ns(start, clock::now());
         if (ns >= sample_ms * 1e6 / 4 || iterations >= (uint64_t{1} << 40)) {
-            iterations = std::max<uint64_t>(1, static_cast<uint64_t>(iterations * (sample_ms * 1e6 / std::max(ns, 1.0))));
+            const double scale = sample_ms * 1e6 / std::max(ns, 1.0);
+            iterations = std::max<uint64_t>(1, static_cast<uint64_t>(iterations * scale));
             break;
         }
         iterations *= 4;

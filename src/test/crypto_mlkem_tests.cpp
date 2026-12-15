@@ -138,7 +138,8 @@ FLOW_TEST(mlkem, acvp_encapsulation)
             // ek m H(c) K
             std::array<uint8_t, CIPHERTEXT_SIZE> ct;
             std::array<uint8_t, SHARED_SECRET_SIZE> key;
-            FLOW_CHECK(Encapsulate(Fixed<ENCAPSULATION_KEY_SIZE>(c.fields[0]), Fixed<ENCAPSULATION_SEED_SIZE>(c.fields[1]), ct, key));
+            FLOW_CHECK(Encapsulate(Fixed<ENCAPSULATION_KEY_SIZE>(c.fields[0]),
+                                   Fixed<ENCAPSULATION_SEED_SIZE>(c.fields[1]), ct, key));
             FLOW_CHECK(Sha3(ct) == c.fields[2]);
             FLOW_CHECK(Bytes(key.begin(), key.end()) == c.fields[3]);
         }
@@ -154,7 +155,8 @@ FLOW_TEST(mlkem, acvp_decapsulation)
             if (c.kind != "decaps") continue;
             // dk c K
             std::array<uint8_t, SHARED_SECRET_SIZE> key;
-            FLOW_CHECK(Decapsulate(Fixed<DECAPSULATION_KEY_SIZE>(c.fields[0]), Fixed<CIPHERTEXT_SIZE>(c.fields[1]), key));
+            FLOW_CHECK(Decapsulate(Fixed<DECAPSULATION_KEY_SIZE>(c.fields[0]),
+                                   Fixed<CIPHERTEXT_SIZE>(c.fields[1]), key));
             FLOW_CHECK(Bytes(key.begin(), key.end()) == c.fields[2]);
         }
     });

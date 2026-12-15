@@ -81,19 +81,26 @@ FLOW_TEST(sha3, fips202_known_answers)
         FLOW_CHECK_EQUAL(Sha3_256Hex({}), "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a");
         FLOW_CHECK_EQUAL(Sha3_256Hex(Bytes("abc")), "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532");
         FLOW_CHECK_EQUAL(Sha3_256Hex(a3), "79f38adec5c20307a98ef76e8324afbfd46cfd81b22e3973c65fa1bd9de31787");
-        FLOW_CHECK_EQUAL(Sha3_512Hex({}), "a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a6"
-                                          "15b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26");
-        FLOW_CHECK_EQUAL(Sha3_512Hex(Bytes("abc")), "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e"
-                                                    "10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0");
+        FLOW_CHECK_EQUAL(Sha3_512Hex({}),
+                         "a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a6"
+                         "15b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26");
+        FLOW_CHECK_EQUAL(Sha3_512Hex(Bytes("abc")),
+                         "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e"
+                         "10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0");
         FLOW_CHECK_EQUAL(Shake128Hex({}, 32), "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26");
-        FLOW_CHECK_EQUAL(Shake128Hex(Bytes("abc"), 32), "5881092dd818bf5cf8a3ddb793fbcba74097d5c526a6d35f97b83351940f2cc8");
-        FLOW_CHECK_EQUAL(Shake256Hex({}, 64), "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f"
-                                              "d75dc4ddd8c0f200cb05019d67b592f6fc821c49479ab48640292eacb3b7c4be");
-        FLOW_CHECK_EQUAL(Shake256Hex(Bytes("abc"), 64), "483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739"
-                                                        "d5a15bef186a5386c75744c0527e1faa9f8726e462a12a4feb06bd8801e751e4");
+        FLOW_CHECK_EQUAL(Shake128Hex(Bytes("abc"), 32),
+                         "5881092dd818bf5cf8a3ddb793fbcba74097d5c526a6d35f97b83351940f2cc8");
+        FLOW_CHECK_EQUAL(Shake256Hex({}, 64),
+                         "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f"
+                         "d75dc4ddd8c0f200cb05019d67b592f6fc821c49479ab48640292eacb3b7c4be");
+        FLOW_CHECK_EQUAL(Shake256Hex(Bytes("abc"), 64),
+                         "483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739"
+                         "d5a15bef186a5386c75744c0527e1faa9f8726e462a12a4feb06bd8801e751e4");
         // Last 32 bytes of 512-byte outputs: exercises multi-block squeezing.
-        FLOW_CHECK_EQUAL(Shake128Hex(a3, 512).substr(960), "44c9fb359fd56ac0a9a75a743cff6862f17d7259ab075216c0699511643b6439");
-        FLOW_CHECK_EQUAL(Shake256Hex(a3, 512).substr(960), "6a1a9d7846436e4dca5728b6f760eef0ca92bf0be5615e96959d767197a0beeb");
+        FLOW_CHECK_EQUAL(Shake128Hex(a3, 512).substr(960),
+                         "44c9fb359fd56ac0a9a75a743cff6862f17d7259ab075216c0699511643b6439");
+        FLOW_CHECK_EQUAL(Shake256Hex(a3, 512).substr(960),
+                         "6a1a9d7846436e4dca5728b6f760eef0ca92bf0be5615e96959d767197a0beeb");
     });
 }
 
@@ -168,7 +175,8 @@ FLOW_TEST(sha3, cshake_and_kmac)
             prefix.resize(136, 0x00);
             const uint8_t right_encode_512[] = {0x02, 0x00, 0x02};
             std::vector<uint8_t> out(64);
-            CSHAKE{136, StringBytes("KMAC"), StringBytes(custom)}.Write(prefix).Write(data).Write(right_encode_512).Squeeze(out);
+            CSHAKE kmac{136, StringBytes("KMAC"), StringBytes(custom)};
+            kmac.Write(prefix).Write(data).Write(right_encode_512).Squeeze(out);
             return HexStr(out);
         };
         const uint8_t data4[] = {0x00, 0x01, 0x02, 0x03};

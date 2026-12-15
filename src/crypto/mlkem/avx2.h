@@ -94,7 +94,8 @@ inline __m256i MulMont(__m256i a, const Twiddle& t)
  */
 inline __m256i Reduce(__m256i a)
 {
-    const __m256i t = _mm256_mulhrs_epi16(_mm256_mulhi_epi16(a, _mm256_set1_epi16(BARRETT_V)), _mm256_set1_epi16(1 << 5));
+    const __m256i t =
+        _mm256_mulhrs_epi16(_mm256_mulhi_epi16(a, _mm256_set1_epi16(BARRETT_V)), _mm256_set1_epi16(1 << 5));
     return _mm256_sub_epi16(a, _mm256_mullo_epi16(t, _mm256_set1_epi16(Q)));
 }
 

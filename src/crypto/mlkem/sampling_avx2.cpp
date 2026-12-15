@@ -84,7 +84,8 @@ void SamplePolyCbd2(const uint8_t* in, Poly& a) noexcept
     for (size_t i = 0; i < 4; ++i) {
         const __m256i x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(in + 32 * i));
         // Each 2-bit field: the sum of its two bits.
-        const __m256i s = _mm256_add_epi8(_mm256_and_si256(x, bits01), _mm256_and_si256(_mm256_srli_epi16(x, 1), bits01));
+        const __m256i s =
+            _mm256_add_epi8(_mm256_and_si256(x, bits01), _mm256_and_si256(_mm256_srli_epi16(x, 1), bits01));
         // Each nibble: first pair - second pair + 3, in [1, 5], so no
         // nibble borrows from the next.
         const __m256i d = _mm256_sub_epi8(_mm256_add_epi8(_mm256_and_si256(s, pairs), pairs),

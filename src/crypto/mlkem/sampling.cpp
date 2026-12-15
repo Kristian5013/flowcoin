@@ -151,7 +151,9 @@ void SampleNoiseWays(const uint8_t sigma[SYM_SIZE], size_t first, Poly* const* o
     static_assert(PRF_SIZE <= SHAKE256::RATE);
     alignas(64) uint64_t st[WAYS * KECCAK_LANES];
     AbsorbSeed<WAYS>(st, sigma, SHAKE256::RATE);
-    for (unsigned w = 0; w < WAYS; ++w) st[WAYS * INDEX_LANE + w] = static_cast<uint8_t>(first + w) | uint64_t{0x1F} << 8;
+    for (unsigned w = 0; w < WAYS; ++w) {
+        st[WAYS * INDEX_LANE + w] = static_cast<uint8_t>(first + w) | uint64_t{0x1F} << 8;
+    }
     Permutation<WAYS>()(st);
     const auto cbd = ActiveBackend().sample_poly_cbd2;
     uint8_t buf[PRF_SIZE];
