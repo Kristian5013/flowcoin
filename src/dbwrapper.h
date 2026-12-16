@@ -116,14 +116,17 @@ class DBWrapper
 public:
     /** How to open the database. create_if_missing makes a new one at a path
      *  that is not there yet; error_if_exists refuses one that is. The rest
-     *  are LevelDB's tuning knobs: open files and the write buffer at
-     *  LevelDB's own defaults, which is what Bitcoin Core leaves; a 32 MiB
-     *  maximum table file, longer than LevelDB's 2 MiB so the chainstate
-     *  writes fewer, longer tables; a bloom filter of so many bits per key,
-     *  which turns most coin lookups into one disk seek, and 0 for none; and
-     *  a block cache of that size, which the wrapper owns, 0 leaving LevelDB's
-     *  own 8 MiB. Compression is none whatever the build machine has, so any
-     *  build reads what any other wrote. */
+     *  are LevelDB's tuning knobs: open files at LevelDB's own default, which
+     *  is what Bitcoin Core leaves; a 32 MiB maximum table file, longer than
+     *  LevelDB's 2 MiB so the chainstate writes fewer, longer tables; a bloom
+     *  filter of so many bits per key, which turns most coin lookups into one
+     *  disk seek, and 0 for none; and a block cache of that size, which the
+     *  wrapper owns, 0 leaving LevelDB's own 8 MiB. The write buffer is a
+     *  fixed size here, but Bitcoin Core does not leave it at the default —
+     *  it derives it and the block cache from the database cache, a quarter
+     *  and a half of it — and 3b computes them that way. Compression is none
+     *  whatever the build machine has, so any build reads what any other
+     *  wrote. */
     struct Options {
         bool create_if_missing{true};
         bool error_if_exists{false};
@@ -157,9 +160,9 @@ public:
     void Erase(std::string_view key);
     /** Apply a batch of writes to this database, together or not at all.
      *  Throws DBError on failure; the batch keeps its writes either way. With
-     *  fSync the write is flushed through to stable storage first, as the
+     *  sync the write is flushed through to stable storage first, as the
      *  block index needs and the coins do not. */
-    void WriteBatch(DBBatch& batch, bool fSync = false);
+    void WriteBatch(DBBatch& batch, bool sync = false);
     /** An iterator over this database, at its first key until moved. */
     DBIterator MakeIterator();
 

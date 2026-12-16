@@ -192,11 +192,11 @@ void DBWrapper::Erase(std::string_view key)
     RaiseOnFailure(m_db->Delete(options, ToSlice(key)));
 }
 
-void DBWrapper::WriteBatch(DBBatch& batch, bool fSync)
+void DBWrapper::WriteBatch(DBBatch& batch, bool sync)
 {
     assert(batch.m_batch);
     leveldb::WriteOptions options;
-    options.sync = fSync;
+    options.sync = sync;
     RaiseOnFailure(m_db->Write(options, batch.m_batch.get()));
 }
 
