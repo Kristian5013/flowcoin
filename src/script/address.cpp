@@ -30,6 +30,10 @@ std::string_view AddressErrorString(AddressError error)
 
 std::string EncodeAddress(std::string_view hrp, const Program& program)
 {
+    // The default Program holds no bytes; every other one is within the range
+    // its constructor asserts, and an address of too few bytes would not
+    // decode.
+    assert(program.size() >= Program::MIN_LENGTH);
     // A version above the address range has no address; the format grows it
     // by raising MAX_ADDRESS_VERSION, which needs no fork.
     if (program.version() > MAX_ADDRESS_VERSION) return {};

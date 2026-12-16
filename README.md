@@ -24,7 +24,7 @@ repository is ready to hold value.
 | Phase                 | Scope                                                               | State       |
 |-----------------------|---------------------------------------------------------------------|-------------|
 | 1. Cryptography       | Keccak and SHA-3, SLH-DSA, ML-KEM, ChaCha20-Poly1305, PBKDF2, RNG   | done        |
-| 2. Primitives         | serialization, transactions, blocks, proof of work, consensus rules | in progress |
+| 2. Primitives         | serialization, transactions, blocks, proof of work, consensus rules | done        |
 | 3. Chainstate         | block storage, UTXO set, validation, reorganizations                | planned     |
 | 4. Network            | encrypted transport, peer discovery, block sync, mempool            | planned     |
 | 5. Wallet and RPC     | mnemonic, keys, coin selection, JSON-RPC, command line              | planned     |

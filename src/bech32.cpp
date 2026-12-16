@@ -108,6 +108,9 @@ std::string Encode(Encoding encoding, std::string_view hrp, std::span<const uint
     for (const char c : hrp) {
         const unsigned char value = static_cast<unsigned char>(c);
         if (value < 33 || value > 126) return {};
+        // The data part is written lower case, so an upper-case character in
+        // the HRP would make a mixed-case string that Decode rejects.
+        assert(c < 'A' || c > 'Z');
     }
     if (hrp.size() + 1 + data.size() + 6 > MAX_LENGTH) return {};
     std::string result;

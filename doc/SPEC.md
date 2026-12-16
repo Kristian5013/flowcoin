@@ -898,7 +898,11 @@ caught.
   addressable instead. The checksum is the same BCH code either way: it
   detects up to 4 errors within a window of 89 characters and up to 3 within
   1023, and BIP 352 already encodes silent payments to 1023 with it. The
-  limit is an encoding choice, and it changes without a fork.
+  addresses of the 32-byte programs, a version 0 key and a version 1 script
+  hash, carry 59 characters of data and sit well inside that window, so
+  every four-error pattern in one is detected; the weakening to three errors
+  falls only on the addresses of the longest programs, which run past 89
+  characters. The limit is an encoding choice, and it changes without a fork.
 - Decoding accepts a string of one case in either case: the BIP 173
   reference lowercases it, so an upper-case address, as a QR code holds one,
   is the address of its lower-case form. A mixed case is not an address. The
