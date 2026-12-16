@@ -3,16 +3,19 @@
 // file LICENSE or https://opensource.org/license/mit
 
 // dbwrapper tests: the constructor and the errors that throw, a single write
-// and read, a read that fails and is not an absence, a write that fails and
-// is not silent, a batch applied by the wrapper, a batch that outlives the
-// wrapper, an erase, an iterator forward and back and by seek, and the data
-// surviving a reopen. Each test works in a temporary directory of its own.
+// and read, a read of rotted data and of a vanished table that are failures
+// and not absences, a write that fails and is not silent, a batch applied by
+// the wrapper, a batch that outlives the wrapper, an erase, an iterator
+// forward and back and by seek, and the data surviving a reopen. Each test
+// works in a temporary directory of its own.
 
 #include <test/util/framework.h>
 
 #include <dbwrapper.h>
 
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -113,32 +116,58 @@ FLOW_TEST(dbwrapper, write_and_read)
 FLOW_TEST(dbwrapper, read_failure_is_not_absence)
 {
     const TempDir dir{"read_failure"};
-    // LevelDB clips the write buffer to no less than 64 KiB, so the values are
-    // made large enough that each write pushes the key before it out of the
-    // memtable into a table of its own on disk. The third write waits for the
-    // first key's flush, so k0 is settled in a table of its own.
-    const std::string big(100 * 1024, 'x');
     {
-        DBWrapper db{dir.Path(), DBWrapper::Options{.write_buffer_size = 64 * 1024}};
-        db.Write("k0", big);
-        db.Write("k1", big);
-        db.Write("k2", big);
+        DBWrapper db{dir.Path()};
+        db.Write("coin", "value=50.00000000 FLC");
     }
-    // Open afresh while the tables are still readable. A new wrapper carries no
-    // table cache, and opening recovers the write-ahead log into the memtable,
-    // so k1 and k2 come back there; k0 stays in the table it was flushed to.
-    DBWrapper db{dir.Path()};
-    // Make every table unreadable.
+    // Reopen: recovery writes the log into a table, so the coin is on disk.
+    {
+        DBWrapper db{dir.Path()};
+    }
+    // Rotate two bytes of the value inside the table on disk.
+    bool corrupted = false;
     for (const auto& entry : std::filesystem::directory_iterator(dir.Path())) {
-        if (entry.path().extension() == ".ldb") {
-            std::filesystem::permissions(entry.path(), std::filesystem::perms::none);
+        if (entry.path().extension() != ".ldb") continue;
+        std::fstream file(entry.path(), std::ios::in | std::ios::out | std::ios::binary);
+        std::string data{(std::istreambuf_iterator<char>(file)), {}};
+        const auto at = data.find("50.00000000");
+        if (at != std::string::npos) {
+            file.seekp(static_cast<std::streamoff>(at));
+            file.put('9');
+            file.put('9');
+            corrupted = true;
         }
     }
-    // k0 is in a table, not in the memtable the log was recovered into, so
-    // reading it opens that table from disk — and the table cannot be read. The
-    // failure is a DBError, not the false of an absent key.
+    FLOW_CHECK(corrupted);
+    // A cold wrapper reads the table and checks its checksums. The damaged
+    // block is a failure — Read throws DBError rather than handing back the
+    // coin at its new, wrong value.
+    DBWrapper db{dir.Path()};
     std::string value;
-    FLOW_CHECK_THROWS(db.Read("k0", value), DBError);
+    FLOW_CHECK_THROWS(db.Read("coin", value), DBError);
+}
+
+// A table that is gone from under an open database is a failure to read, not
+// an absent key: LevelDB reports the missing file as a NotFound that carries
+// the path, while a key that was never there is a NotFound with none.
+FLOW_TEST(dbwrapper, vanishing_table_is_not_absence)
+{
+    const TempDir dir{"vanish"};
+    {
+        DBWrapper db{dir.Path()};
+        db.Write("coin", "50 FLC");
+    }
+    {
+        DBWrapper db{dir.Path()}; // recovery writes the log into a table
+    }
+    DBWrapper db{dir.Path()};
+    for (const auto& entry : std::filesystem::directory_iterator(dir.Path())) {
+        if (entry.path().extension() == ".ldb") {
+            std::filesystem::remove(entry.path());
+        }
+    }
+    std::string value;
+    FLOW_CHECK_THROWS(db.Read("coin", value), DBError);
 }
 
 FLOW_TEST(dbwrapper, batch)
@@ -190,26 +219,24 @@ FLOW_TEST(dbwrapper, batch_outlives_wrapper)
 }
 
 // A write the database cannot carry out is a DBError, not a silent false. The
-// directory is made read-only, so the next write that needs a new table or log
-// fails, and so does the batch and the erase.
+// database's directory is taken away from under it, so a write that needs a
+// new log file cannot make one — and whoever the user is, root included.
 FLOW_TEST(dbwrapper, write_failure_is_not_silent)
 {
     const TempDir dir{"write_failure"};
-    const std::string sub = dir.Path() + "/ro";
-    std::filesystem::create_directories(sub);
-    DBWrapper db{sub, DBWrapper::Options{.write_buffer_size = 64 * 1024}};
-    // A 100 KiB value fills the memtable past the 64 KiB buffer, so the next
-    // write must switch memtables and open a new log — in a directory that is
-    // now read-only, which it cannot.
-    const std::string big(100 * 1024, 'x');
+    DBWrapper db{dir.Path(), DBWrapper::Options{.write_buffer_size = 64 * 1024}};
+    std::filesystem::remove_all(dir.Path());
+    const std::string big(32 * 1024, 'x');
     db.Write("k0", big);
-    std::filesystem::permissions(sub, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
-    FLOW_CHECK_THROWS(db.Write("k1", big), DBError);
+    db.Write("k1", big);
+    // Two 32 KiB values fill the 64 KiB buffer; the third write switches
+    // memtables and needs a new log file in a directory that is no longer
+    // there. So does the batch and the erase.
+    FLOW_CHECK_THROWS(db.Write("k2", big), DBError);
     DBBatch batch;
-    batch.Write("k2", big);
+    batch.Write("k3", big);
     FLOW_CHECK_THROWS(db.WriteBatch(batch), DBError);
     FLOW_CHECK_THROWS(db.Erase("k0"), DBError);
-    std::filesystem::permissions(sub, std::filesystem::perms::owner_all);
 }
 
 FLOW_TEST(dbwrapper, erase)

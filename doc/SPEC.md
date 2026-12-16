@@ -940,26 +940,36 @@ install turned off.
 The chainstate reaches LevelDB only through `src/dbwrapper.{h,cpp}`, after
 Bitcoin Core's dbwrapper and narrowed to what the chainstate needs. A
 `DBWrapper`'s constructor opens the database and throws `DBError` when it
-cannot, and there is no Close: a database lives exactly as long as the wrapper
-that holds it. A move-only `DBBatch` accumulates writes and the wrapper applies
-one with `WriteBatch`; a batch holds no reference to a database, so it outlives
-the wrapper it was made for. A `DBIterator`'s keys and values are views into
-the iterator, and an iterator borrows the database, so it must be destroyed
-before the wrapper or LevelDB trips an assert on the way down. LevelDB's
-`Status` and `Slice` stay behind the wrapper, and the chainstate works with
-`bool`, `string_view` and `DBError`.
+cannot; there is no Close, so a database lives exactly as long as the wrapper
+that holds it, and the wrapper is not moved either, since move assignment
+would close the target's database under its live iterators, as Bitcoin
+Core's, which is held in a unique_ptr, is not moved. A move-only `DBBatch`
+accumulates writes and the wrapper applies one with `WriteBatch`; a batch holds
+no reference to a database, so it outlives the wrapper it was made for. A
+`DBIterator`'s keys and values are views into the iterator, and an iterator
+borrows the database, so it must be destroyed before the wrapper or LevelDB
+trips an assert on the way down. LevelDB's `Status` and `Slice` stay behind the
+wrapper, and the chainstate works with `bool`, `string_view` and `DBError`.
 
-`Read` returns false for a missing key and throws `DBError` for any other
-failure, so a coin the database could not read is never mistaken for a spent
-one; `Write`, `Erase` and `WriteBatch` throw the same way. Compression is none
-whatever the build machine happens to have, LevelDB's CMake is pinned to build
-without snappy, crc32c or tcmalloc, and LevelDB builds with RTTI on, which the
-sanitizers' vptr check needs in order to link.
+`Read` returns false for a missing key and throws `DBError` for anything else —
+a read that fails, a block whose checksum no longer matches the data on disk,
+or a table that has gone missing — so a coin the database could not read is
+never mistaken for a spent one. A missing key is LevelDB's `NotFound` with no
+message; a vanished table is a `NotFound` carrying the path, and only the empty
+one is a false. Reads and iterators verify their checksums, as Bitcoin Core's
+do; the price is a software CRC32C on every block read while HAVE_CRC32C is
+off, worth measuring in 3b. `Write`, `Erase` and `WriteBatch` throw the same
+way. Compression is none whatever the build machine happens to have, LevelDB's
+CMake is pinned to build without snappy, crc32c or tcmalloc, and LevelDB builds
+with RTTI on, which the sanitizers' vptr check needs in order to link.
 
 Implementation: `src/test/dbwrapper_tests.cpp` constructs and opens, reads and
 writes, batches and erases, iterates forward, back and by seek, keeps binary
-keys whole, reopens, and fails a read and a write on purpose. 15 typical slips
-in the wrapper were introduced one at a time, and each was caught.
+keys whole, reopens, and fails a read on data rotted under it, on a table
+removed from under an open database, and on a write into the database's own
+removed directory. Those failures do not depend on file permissions, so the
+tests fail the same under root, as they do in CI, as under a user. 16 typical
+slips in the wrapper were introduced one at a time, and each was caught.
 
 ## 5. P2P network
 

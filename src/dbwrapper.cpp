@@ -127,17 +127,21 @@ DBWrapper::DBWrapper(const std::string& path) : DBWrapper(path, Options{})
 }
 
 DBWrapper::~DBWrapper() = default;
-DBWrapper::DBWrapper(DBWrapper&&) noexcept = default;
-DBWrapper& DBWrapper::operator=(DBWrapper&&) noexcept = default;
 
 bool DBWrapper::Read(std::string_view key, std::string& value) const
 {
-    const leveldb::ReadOptions options;
+    leveldb::ReadOptions options;
+    // Verify the checksums of the blocks read, as Bitcoin Core does, so that
+    // data rotted on disk is a failure and not a coin that changed itself.
+    options.verify_checksums = true;
     const leveldb::Status status = m_db->Get(options, ToSlice(key), &value);
-    // An absent key is a false; a read the database could not carry out is an
-    // error, and the chainstate must not read a failed coin as a spent one.
-    if (!status.ok() && !status.IsNotFound()) throw DBError{status.ToString()};
-    return status.ok();
+    if (status.ok()) return true;
+    // A key that was never there is LevelDB's NotFound with no message. A
+    // table that is gone, or a block that failed its checksum, carries a
+    // message and is a failure: the chainstate must not read either as an
+    // absent coin.
+    if (status.IsNotFound() && status.ToString() == "NotFound: ") return false;
+    throw DBError{status.ToString()};
 }
 
 void DBWrapper::Write(std::string_view key, std::string_view value)
@@ -161,7 +165,8 @@ void DBWrapper::WriteBatch(DBBatch& batch)
 
 DBIterator DBWrapper::MakeIterator()
 {
-    const leveldb::ReadOptions options;
+    leveldb::ReadOptions options;
+    options.verify_checksums = true;
     return DBIterator{std::unique_ptr<leveldb::Iterator>(m_db->NewIterator(options))};
 }
 

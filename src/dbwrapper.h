@@ -97,8 +97,10 @@ private:
 
 /** A LevelDB database, after Bitcoin Core's DBWrapper: the constructor opens
  *  it and throws DBError when it cannot, and there is no Close, so a database
- *  lives exactly as long as the wrapper that holds it. The storage of the
- *  chainstate (doc/SPEC.md, section 4). */
+ *  lives exactly as long as the wrapper that holds it. It is not moved either:
+ *  move assignment would close the target's database under its live iterators,
+ *  as Bitcoin Core's, which is held in a unique_ptr, is not. The storage of
+ *  the chainstate (doc/SPEC.md, section 4). */
 class DBWrapper
 {
 public:
@@ -124,14 +126,13 @@ public:
     explicit DBWrapper(const std::string& path);
 
     ~DBWrapper();
-    DBWrapper(DBWrapper&&) noexcept;
-    DBWrapper& operator=(DBWrapper&&) noexcept;
     DBWrapper(const DBWrapper&) = delete;
     DBWrapper& operator=(const DBWrapper&) = delete;
 
     /** Read key into value. False when the key is absent, and value is
-     *  untouched then; DBError when the read fails, and value is untouched
-     *  then too. An unreadable coin is a failure, not an absent one. */
+     *  untouched then; DBError when the read fails, the data on disk is
+     *  corrupt, or the table holding the key is gone — value untouched then
+     *  too. A coin that could not be read is a failure, not an absent one. */
     bool Read(std::string_view key, std::string& value) const;
     /** Write one key, on its own and atomically. Throws DBError on failure. */
     void Write(std::string_view key, std::string_view value);
