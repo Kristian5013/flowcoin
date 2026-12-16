@@ -65,7 +65,9 @@ private:
  *  keys and values it returns are views into the iterator, valid until the
  *  next Seek, Next or Prev. An iterator borrows the database it was made
  *  from: it must be destroyed before that DBWrapper, or LevelDB trips an
- *  assert on the way down. */
+ *  assert on the way down. Seek, Next and Prev throw DBError when a block
+ *  read fails — LevelDB's iterator would record the error and skip the block,
+ *  and a rotted block must be a failure, not a key quietly passed over. */
 class DBIterator
 {
 public:

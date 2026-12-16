@@ -124,7 +124,7 @@ FLOW_TEST(dbwrapper, read_failure_is_not_absence)
     {
         DBWrapper db{dir.Path()};
     }
-    // Rotate two bytes of the value inside the table on disk.
+    // Let two bytes of the value rot inside the table on disk.
     bool corrupted = false;
     for (const auto& entry : std::filesystem::directory_iterator(dir.Path())) {
         if (entry.path().extension() != ".ldb") continue;
@@ -289,6 +289,49 @@ FLOW_TEST(dbwrapper, iterate_forward_and_back)
     it.Prev();
     FLOW_CHECK(!it.Valid());
     FLOW_CHECK(it.Key().empty());
+}
+
+// An iterator that meets a rotted block throws, instead of skipping it: the
+// same hole Read had, for the coins now and for the block index in 3c.
+FLOW_TEST(dbwrapper, iterator_failure_is_not_skip)
+{
+    const TempDir dir{"iter_failure"};
+    const std::string filler(1024, 'x');
+    {
+        DBWrapper db{dir.Path(), DBWrapper::Options{.write_buffer_size = 64 * 1024}};
+        for (int i = 0; i < 200; ++i) {
+            db.Write("key" + std::to_string(i), filler);
+        }
+    }
+    {
+        DBWrapper db{dir.Path()}; // recovery writes the log into a table
+    }
+    // Let a byte of a table's data rot.
+    bool corrupted = false;
+    for (const auto& entry : std::filesystem::directory_iterator(dir.Path())) {
+        if (entry.path().extension() != ".ldb") continue;
+        std::fstream file(entry.path(), std::ios::in | std::ios::out | std::ios::binary);
+        std::string data{(std::istreambuf_iterator<char>(file)), {}};
+        if (data.size() > 4) {
+            const auto at = data.size() / 4;
+            file.seekp(static_cast<std::streamoff>(at));
+            file.put(static_cast<char>(data[at] ^ 0x01));
+            corrupted = true;
+        }
+    }
+    FLOW_CHECK(corrupted);
+    DBWrapper db{dir.Path()};
+    DBIterator it = db.MakeIterator();
+    bool threw = false;
+    try {
+        it.SeekToFirst();
+        for (; it.Valid(); it.Next()) {
+            std::string consumed{it.Key()};
+        }
+    } catch (const DBError&) {
+        threw = true;
+    }
+    FLOW_CHECK(threw);
 }
 
 FLOW_TEST(dbwrapper, persists_across_reopen)

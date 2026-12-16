@@ -60,27 +60,42 @@ DBIterator& DBIterator::operator=(DBIterator&&) noexcept = default;
 
 void DBIterator::SeekToFirst()
 {
-    if (m_iter) m_iter->SeekToFirst();
+    if (m_iter) {
+        m_iter->SeekToFirst();
+        RaiseOnFailure(m_iter->status());
+    }
 }
 
 void DBIterator::SeekToLast()
 {
-    if (m_iter) m_iter->SeekToLast();
+    if (m_iter) {
+        m_iter->SeekToLast();
+        RaiseOnFailure(m_iter->status());
+    }
 }
 
 void DBIterator::Seek(std::string_view key)
 {
-    if (m_iter) m_iter->Seek(ToSlice(key));
+    if (m_iter) {
+        m_iter->Seek(ToSlice(key));
+        RaiseOnFailure(m_iter->status());
+    }
 }
 
 void DBIterator::Next()
 {
-    if (m_iter) m_iter->Next();
+    if (m_iter) {
+        m_iter->Next();
+        RaiseOnFailure(m_iter->status());
+    }
 }
 
 void DBIterator::Prev()
 {
-    if (m_iter) m_iter->Prev();
+    if (m_iter) {
+        m_iter->Prev();
+        RaiseOnFailure(m_iter->status());
+    }
 }
 
 bool DBIterator::Valid() const
