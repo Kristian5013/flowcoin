@@ -119,6 +119,46 @@ The scalar column is the BMI2 back end. The 8-way AVX-512 path is tested
 (by forcing 8 ways onto the other back ends, and through the emulated
 AVX-512 permutation) but not yet measured on AVX-512 hardware.
 
+Verification time depends on the message, whose digest sets how far each
+WOTS+ chain still has to run: over 40 messages, 134 to 159 µs with AVX2,
+148 µs in the median.
+
+A transaction's sighash is cSHAKE256(S = `"FLC/sighash"`) of its txid
+followed by the outputs its inputs spend, in input order, each serialized
+as in section 3.4. Through the txid it commits to every field but the
+witnesses, and through the spent outputs to every amount and program the
+inputs spend: a signer shown the outputs it spends knows the fee and which
+inputs are its own without the transactions that created them, as BIP 341
+allows. Every signature of a transaction signs this one message.
+
+The witness of an input must hold, by the version of the program of the
+output it spends:
+
+- v0: one item, a signature by the program's public key, if no earlier
+  input of the transaction spends an output locked to the same key, and
+  no item if one does;
+- v1: nothing for now: a v1 output cannot be spent until the script
+  language is specified **[open]**;
+- any other version: anything.
+
+These rules need the spent outputs, so a node applies them with the
+chainstate (section 3.6).
+
+Implementation: `src/script/witness.cpp`, after the witness program
+checks of Bitcoin Core's `script/interpreter.cpp`. What the checks of a
+transaction share, the sighash and which inputs carry a signature, is
+computed once; then each input is checked on its own, so that a node can
+spread the checks over its cores as Bitcoin Core spreads its script
+checks. Which inputs carry a signature comes from sorting the inputs by
+key, O(n log n) for n inputs, where comparing every pair would let a
+transaction of millions of inputs cost O(n²). The tests check the sighash
+spelled out byte by byte against an independent cSHAKE256; signatures
+made with the library under each rule, with every part of what they sign
+changed; and which inputs carry a signature against a comparison of every
+pair. 30 typical slips in this code were introduced one at a time, and
+each was caught. The sighash of a payment takes 0.16 µs, and checking its
+witness 0.05 to 0.4 µs more than verifying its signature.
+
 ### 2.4 Key encapsulation
 
 - ML-KEM-768: encapsulation key 1,184 bytes, ciphertext 1,088 bytes, shared
@@ -566,7 +606,8 @@ is the part of block validation to speed up first (section 7, step 3).
   a version byte and 2 to 64 bytes. A program of another length does not
   decode.
   - v0: 32-byte SLH-DSA public key (pay-to-public-key; the key is only 32 bytes).
-  - v1: 32-byte script hash for multisig and timelocks (script language **[open]**).
+  - v1: 32-byte script hash for multisig and timelocks (script language
+    **[open]**; until it is specified, no witness can spend a v1 output).
   - A v0 or v1 program of any other length makes the transaction
     invalid. No one could spend such an output, so the rule turns a
     mistake that would burn coins into a rejected transaction.
@@ -705,8 +746,8 @@ The rules that need the outputs a block spends come with the chainstate
 (section 7, step 3): every input spends an output that exists and is
 unspent, and a coinbase's output only 100 or more blocks after it; no
 transaction pays out more than it spends; the coinbase claims no more
-than the subsidy (section 3.8) and the fees; and every signature is
-valid.
+than the subsidy (section 3.8) and the fees; and the witness of every
+input can spend the output it spends (section 2.3).
 
 Of the valid chains a node knows, it follows the one with the most work:
 the sum over its blocks of 2^256 / (target + 1), rounded down, the

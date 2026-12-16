@@ -70,6 +70,7 @@ presets, the build options, and the sanitizer and constant-time builds.
 | `src/primitives` | transactions and blocks                                               |
 | `src/consensus`  | the rules that transactions and blocks must follow, Merkle trees      |
 | `src/kernel`     | the parameters and genesis block of each chain                        |
+| `src/script`     | the sighash, and the witnesses that spend outputs                     |
 | `src/test`       | unit tests and their test vectors                                     |
 | `src/bench`      | benchmarks                                                            |
 | `contrib`        | test vector generators, comparison with XKCP                          |

@@ -26,6 +26,7 @@ add_executable(test_flowcoin
   transaction_tests.cpp
   uint256_tests.cpp
   validation_tests.cpp
+  witness_tests.cpp
 )
 target_link_libraries(test_flowcoin PRIVATE
   flowcoin_consensus flowcoin_mlkem flowcoin_slhdsa flowcoin_crypto flowcoin_util flowcoin_warnings)

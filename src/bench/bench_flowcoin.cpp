@@ -28,6 +28,7 @@
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <random.h>
+#include <script/witness.h>
 #include <serialize.h>
 #include <streams.h>
 #include <uint256.h>
@@ -35,6 +36,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -207,6 +209,17 @@ int main(int argc, char** argv)
                     TxValidationState state;
                     const bool valid = CheckTransaction(tx, state);
                     bench::DoNotOptimize(&valid);
+                }
+            });
+            bench::PrintRow(name, r);
+        }
+        // The payment spends an output of 8.0001 FLC locked to the key.
+        const std::vector<TxOut> spent{TxOut{8 * COIN + 10'000, Program{0, slh_pk}}};
+        if (const std::string name = "TX: sighash of the payment"; want(name)) {
+            const auto r = bench::Measure(counter, [&](uint64_t n) {
+                for (uint64_t i = 0; i < n; ++i) {
+                    const uint256 sighash = SignatureHash(tx.GetTxid(), spent);
+                    bench::DoNotOptimize(&sighash);
                 }
             });
             bench::PrintRow(name, r);
