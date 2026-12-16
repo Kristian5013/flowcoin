@@ -1002,14 +1002,27 @@ or a table that has gone missing — so a coin the database could not read is
 never mistaken for a spent one. A missing key is LevelDB's `NotFound` with no
 message; a vanished table is a `NotFound` carrying the path, and only the empty
 one is a false. Reads and iterators verify their checksums, as Bitcoin Core's
-do; the price is a software CRC32C on every block read while HAVE_CRC32C is
-off, worth measuring in 3b. `Write`, `Erase` and `WriteBatch` throw the same
-way, and so does an iterator's Seek, Next and Prev when a block read fails —
-LevelDB's iterator would otherwise record the error and skip the block,
-passing a rotted key over in silence. Compression is none whatever the build
-machine has, LevelDB's CMake is pinned to build without snappy, crc32c or
-tcmalloc, and LevelDB builds with RTTI on, which the sanitizers' vptr check
-needs in order to link.
+do. `Write`, `Erase` and `WriteBatch` throw the same way, and so does an
+iterator's Seek, Next and Prev when a block read fails — LevelDB's iterator
+would otherwise record the error and skip the block, passing a rotted key over
+in silence. Compression is none whatever the build machine has, LevelDB's CMake
+is pinned to build without snappy, crc32c or tcmalloc, and LevelDB builds with
+RTTI on, which the sanitizers' vptr check needs in order to link.
+
+LevelDB maps up to 1,000 tables into memory, about 33 GB at 32 MiB a table,
+and keeps no mapped block in its block cache, which therefore serves only the
+tables past those. Every read of a coin parses its 4 KiB block again and,
+checked, hashes all of it again with the software CRC32C that LevelDB uses
+while HAVE_CRC32C is off. On one core of the Core Ultra 9 275HX the CRC takes
+0.61 µs a block (6.7 GB/s), and a coin read from a table in the page cache
+takes about 1.6 µs checked and 0.95 µs not: the check is 40% of the read. A
+read that goes to the disk costs far more, and the share only falls. Even a
+free CRC would save at most 0.65 µs a coin, 10 ms in a full block whose
+16,000 inputs all miss the coins cache, against 2.3 s of signatures and 194 ms
+of reading the block on one thread (section 3.1), which is to be sped up
+first. The CRC therefore stays in software. bench_flowcoin measures the CRC,
+a coin read through `CoinsViewDB`, and a read through LevelDB with the check
+and without it.
 
 Implementation: `src/test/dbwrapper_tests.cpp` constructs and opens, reads and
 writes, batches, erases, clears and sizes a batch and writes one in sync,

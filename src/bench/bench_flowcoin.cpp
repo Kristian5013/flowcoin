@@ -2,12 +2,14 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit
 
-// bench_flowcoin: micro-benchmarks for the cryptographic primitives, transactions and blocks.
+// bench_flowcoin: micro-benchmarks for the cryptographic primitives, transactions, blocks and
+// the coins database.
 // Usage: bench_flowcoin [--cpu=N] [--filter=TEXT]
 
 #include <bench/bench.h>
 
 #include <arith_uint256.h>
+#include <coins.h>
 #include <consensus/amount.h>
 #include <consensus/block_check.h>
 #include <consensus/merkle.h>
@@ -25,6 +27,7 @@
 #include <crypto/sha3.h>
 #include <crypto/siphash.h>
 #include <crypto/slhdsa/slhdsa.h>
+#include <dbwrapper.h>
 #include <pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -32,15 +35,28 @@
 #include <script/witness.h>
 #include <serialize.h>
 #include <streams.h>
+#include <txdb.h>
 #include <uint256.h>
+
+#include <leveldb/cache.h>
+#include <leveldb/db.h>
+#include <leveldb/filter_policy.h>
+#include <leveldb/options.h>
+#include <leveldb/slice.h>
+#include <leveldb/util/crc32c.h>
 
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include <unistd.h>
 
 using namespace flow;
 using namespace flow::crypto;
@@ -162,6 +178,113 @@ int main(int argc, char** argv)
             bench::DoNotOptimize(&acc);
         });
         bench::PrintRow(name, r);
+    }
+    // LevelDB's CRC32C, in software as LevelDB is built here (HAVE_CRC32C
+    // off), over a block of the coins database's size.
+    if (const std::string name = "LevelDB CRC32C, software: a 4 KiB block"; want(name)) {
+        std::vector<char> block(4096);
+        for (size_t i = 0; i < block.size(); ++i) block[i] = static_cast<char>(i * 131);
+        uint32_t acc = 0;
+        const auto r = bench::Measure(counter, [&](uint64_t n) {
+            for (uint64_t i = 0; i < n; ++i) acc += leveldb::crc32c::Value(block.data(), block.size());
+            bench::DoNotOptimize(&acc);
+        });
+        bench::PrintRow(name, r, static_cast<double>(block.size()));
+    }
+    // The coins database (txdb.h) of a million coins, its tables in the page
+    // cache: a random coin read through CoinsViewDB, then through LevelDB
+    // with the block's CRC32C checked, as FlowCoin reads, and not, to show
+    // what the check costs. LevelDB maps its tables into memory and does not
+    // keep a mapped block in its block cache, so every read of a coin parses
+    // the block again and, checked, hashes all of it again. The database is
+    // compacted before the rows, so that none runs beside a compaction, and
+    // read through once, so that none pays for first touches of the mapped
+    // pages.
+    const std::string coin_read = "Coins database: GetCoin, table in the page cache";
+    const std::string get_checked = "LevelDB Get of a coin, CRC32C checked";
+    const std::string get_unchecked = "LevelDB Get of a coin, CRC32C not checked";
+    if (want(coin_read) || want(get_checked) || want(get_unchecked)) {
+        const std::string path = (std::filesystem::temp_directory_path() /
+                                  ("bench_flowcoin_coins_" + std::to_string(::getpid()))).string();
+        std::filesystem::remove_all(path);
+        FastRandomContext ctx{/*deterministic=*/true};
+        std::vector<OutPoint> outpoints;
+        {
+            CoinsViewDB db{path, DBWrapper::Options{}, CoinsViewDB::Options{}};
+            CoinsMap map{0, SaltedOutpointHasher{true}};
+            for (int chunk = 0; chunk < 10; ++chunk) {
+                for (int i = 0; i < 100'000; ++i) {
+                    std::array<uint8_t, 32> txid{};
+                    std::array<uint8_t, 32> key{};
+                    ctx.FillRand(txid);
+                    ctx.FillRand(key);
+                    const OutPoint outpoint{Txid::FromUint256(uint256{std::span<const uint8_t, 32>{txid}}),
+                                            ctx.RandRange(uint32_t{4})};
+                    const Coin coin{TxOut{ctx.RandRange(50 * COIN), Program{0, key}},
+                                    ctx.RandRange(uint32_t{1'000'000}), false};
+                    map.emplace(outpoint, CoinsCacheEntry{coin, CoinsCacheEntry::DIRTY});
+                    outpoints.push_back(outpoint);
+                }
+                db.BatchWrite(map, uint256{}, /*erase=*/true);
+            }
+        }
+        std::vector<size_t> order(outpoints.size());
+        for (size_t& index : order) index = ctx.RandRange(outpoints.size());
+        // LevelDB itself, opened as the wrapper opens it, so that only the
+        // check differs between its two rows.
+        std::unique_ptr<leveldb::Cache> cache{leveldb::NewLRUCache(DBWrapper::Options{}.block_cache_size)};
+        std::unique_ptr<const leveldb::FilterPolicy> bloom{
+            leveldb::NewBloomFilterPolicy(DBWrapper::Options{}.bloom_bits_per_key)};
+        leveldb::Options options;
+        options.paranoid_checks = true;
+        options.max_open_files = DBWrapper::Options{}.max_open_files;
+        options.max_file_size = DBWrapper::Options{}.max_file_size;
+        options.block_cache = cache.get();
+        options.filter_policy = bloom.get();
+        options.compression = leveldb::kNoCompression;
+        leveldb::DB* opened = nullptr;
+        if (leveldb::DB::Open(options, path, &opened).ok()) {
+            const std::unique_ptr<leveldb::DB> db{opened};
+            db->CompactRange(nullptr, nullptr);
+            std::vector<std::string> keys;
+            for (const OutPoint& outpoint : outpoints) {
+                std::vector<uint8_t> key;
+                VectorWriter{key} << DB_COIN << outpoint.txid << VARINT(outpoint.index);
+                keys.emplace_back(key.begin(), key.end());
+            }
+            std::string value;
+            leveldb::ReadOptions checked;
+            checked.verify_checksums = true;
+            for (const std::string& key : keys) db->Get(checked, key, &value);
+            for (const bool verify : {true, false}) {
+                const std::string& name = verify ? get_checked : get_unchecked;
+                if (!want(name)) continue;
+                leveldb::ReadOptions read_options;
+                read_options.verify_checksums = verify;
+                size_t next = 0;
+                const auto r = bench::Measure(counter, [&](uint64_t n) {
+                    for (uint64_t i = 0; i < n; ++i) db->Get(read_options, keys[order[next++ % order.size()]], &value);
+                    bench::DoNotOptimize(value.data());
+                });
+                bench::PrintRow(name, r);
+            }
+        }
+        if (want(coin_read)) {
+            CoinsViewDB db{path, DBWrapper::Options{}, CoinsViewDB::Options{}};
+            for (const OutPoint& outpoint : outpoints) {
+                const std::optional<Coin> coin = db.GetCoin(outpoint);
+                bench::DoNotOptimize(&coin);
+            }
+            size_t next = 0;
+            const auto r = bench::Measure(counter, [&](uint64_t n) {
+                for (uint64_t i = 0; i < n; ++i) {
+                    const std::optional<Coin> coin = db.GetCoin(outpoints[order[next++ % order.size()]]);
+                    bench::DoNotOptimize(&coin);
+                }
+            });
+            bench::PrintRow(coin_read, r);
+        }
+        std::filesystem::remove_all(path);
     }
     // Transactions: a payment with one input, whose witness is an SLH-DSA
     // signature, and two outputs to v0 programs.

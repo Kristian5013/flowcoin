@@ -9,5 +9,5 @@ target_link_libraries(flowcoin_bench_util PRIVATE flowcoin_warnings)
 
 add_executable(bench_flowcoin bench_flowcoin.cpp)
 target_link_libraries(bench_flowcoin PRIVATE
-  flowcoin_bench_util flowcoin_consensus flowcoin_mlkem flowcoin_slhdsa flowcoin_util flowcoin_crypto
-  flowcoin_warnings)
+  flowcoin_bench_util flowcoin_chainstate flowcoin_consensus flowcoin_mlkem flowcoin_slhdsa flowcoin_util
+  flowcoin_crypto flowcoin_warnings)
