@@ -15,6 +15,7 @@
 #include <primitives/coin.h>
 #include <primitives/transaction.h>
 #include <uint256.h>
+#include <undo.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -179,6 +180,13 @@ private:
 /** Add every output of tx to cache, as coins created at height. Throws
  *  std::logic_error if cache holds an unspent coin at one of its outpoints. */
 void AddCoins(CoinsViewCache& cache, const Transaction& tx, uint32_t height);
+
+/** Apply tx, in a block at height, to cache: spend the coins its inputs
+ *  spend, appending them to undo in the order of the inputs, then add its
+ *  outputs; a coinbase spends nothing. The inputs must be distinct unspent
+ *  coins of cache, as the checks before make sure: if one is not, this
+ *  throws std::logic_error, with the inputs before it already spent. */
+void UpdateCoins(CoinsViewCache& cache, const Transaction& tx, TxUndo& undo, uint32_t height);
 
 } // namespace flow
 

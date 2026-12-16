@@ -1099,6 +1099,25 @@ over the database, flushed and synced in 1 KiB batches and reopened more than
 a hundred times, against a reference map. 29 typical slips in the database
 were introduced one at a time, and each was caught.
 
+Undo data, after Bitcoin Core's undo.h, is what disconnecting a block needs
+to put the UTXO set back: for each of its transactions but the coinbase, the
+coins it spent, in the order of its inputs, each as the coins database holds
+it, so that a coin comes back with its height and coinbase flag. Bitcoin Core
+writes a version byte that no longer means anything before each coin;
+FlowCoin has nothing to stay compatible with and leaves it out, so the spent
+coin of a 50 FLC coinbase takes 38 bytes. `UpdateCoins` applies a
+transaction to a cache: it spends the inputs into the undo data and adds the
+outputs.
+
+Implementation: `src/undo.h`, and `UpdateCoins` in `src/coins.{h,cpp}`.
+`src/test/undo_tests.cpp` checks the bytes of a transaction's and a block's
+undo data; that undo data cut short, or holding a coin above MAX_MONEY, does
+not parse; what UpdateCoins spends, records and adds, and that it throws on
+an input that is not an unspent coin; and ten blocks of random transactions
+applied to a UTXO set and taken off again with nothing but their undo data,
+read back from its bytes, which gives back the set exactly. 5 typical slips
+in UpdateCoins were introduced one at a time, and each was caught.
+
 ## 5. P2P network
 
 - Transport: ML-KEM-768 handshake (initiator sends the encapsulation key,

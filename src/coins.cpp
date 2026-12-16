@@ -221,4 +221,19 @@ void AddCoins(CoinsViewCache& cache, const Transaction& tx, uint32_t height)
     }
 }
 
+void UpdateCoins(CoinsViewCache& cache, const Transaction& tx, TxUndo& undo, uint32_t height)
+{
+    if (!tx.IsCoinbase()) {
+        undo.prevouts.reserve(undo.prevouts.size() + tx.inputs.size());
+        for (const TxIn& input : tx.inputs) {
+            Coin& spent = undo.prevouts.emplace_back();
+            if (!cache.SpendCoin(input.prevout, &spent)) {
+                undo.prevouts.pop_back();
+                throw std::logic_error{"UpdateCoins: an input is not an unspent coin"};
+            }
+        }
+    }
+    AddCoins(cache, tx, height);
+}
+
 } // namespace flow
