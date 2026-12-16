@@ -1166,6 +1166,37 @@ applied to a UTXO set and taken off again with nothing but their undo data,
 read back from its bytes, which gives back the set exactly. 5 typical slips
 in UpdateCoins were introduced one at a time, and each was caught.
 
+The blocks and their undo data are stored in flat files, after Bitcoin
+Core's flatfile.h. A `FlatFileSeq` names the files of one sequence by a
+prefix and a number of at least five digits, grows a file in whole chunks
+ahead of its data, so that a file appended to a block at a time is laid out
+in one piece, and cuts it back to its data when it is finalized. A file
+grows only if the disk keeps 50 MiB free besides, as in Bitcoin Core.
+Bitcoin Core writes the zeros out when posix_fallocate fails; FlowCoin does
+not, since glibc already writes them where a file system cannot allocate,
+so the failure is a real one, out of space or past the largest file, and
+the zeros would only fill the disk. `AutoFile`, after Bitcoin Core's, reads
+and writes a file through stdio and masks each byte with `Obfuscation` by
+its position in the file, so that a file is masked the same whatever pieces
+it is written and read in. It takes the position from the file it is handed
+and follows it through reads, writes, skips and seeks, and it refuses to
+mask where the position cannot be known, as on a pipe. A sequence holds its
+key, so its files are not opened without it.
+
+Implementation: `src/flatfile.{h,cpp}`, `AutoFile` in
+`src/streams.{h,cpp}`, and `src/util/fs_helpers.{h,cpp}`.
+`src/test/streams_tests.cpp` checks a file masked by position against a
+byte-by-byte reference, through writes longer than the buffer a masked
+write goes through, reads from the position a file was opened at, skips,
+and seeks from each origin; a pipe, which is not masked; committing and
+cutting a file; and the failures of a null file, a read past the end and a
+write to a file opened for reading. `src/test/flatfile_tests.cpp` checks,
+after Bitcoin Core's flatfile_tests, the names of the files, opening them
+to write and to read at a position, data masked through a sequence,
+growing a file in chunks and running out of space, cutting a file back on
+a flush, and the 50 MiB kept free. 34 typical slips in this code were
+introduced one at a time, and each was caught.
+
 ## 5. P2P network
 
 - Transport: ML-KEM-768 handshake (initiator sends the encapsulation key,

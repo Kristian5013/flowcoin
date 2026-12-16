@@ -25,11 +25,13 @@ add_executable(test_flowcoin
   crypto_slhdsa_internal_tests.cpp
   crypto_slhdsa_tests.cpp
   dbwrapper_tests.cpp
+  flatfile_tests.cpp
   merkle_tests.cpp
   obfuscation_tests.cpp
   pow_tests.cpp
   random_tests.cpp
   serialize_tests.cpp
+  streams_tests.cpp
   transaction_tests.cpp
   txdb_tests.cpp
   uint256_tests.cpp

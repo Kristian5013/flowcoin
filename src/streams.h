@@ -8,10 +8,13 @@
 #define FLOWCOIN_STREAMS_H
 
 #include <serialize.h>
+#include <util/obfuscation.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -129,6 +132,73 @@ private:
 
     std::vector<uint8_t> m_data;
     size_t m_read_pos{0};
+};
+
+/**
+ * An open file that serialized data is written to and read from, after
+ * Bitcoin Core's AutoFile, closed when it goes. With a key that masks
+ * anything, each byte is XORed with the key by its position in the file, as
+ * Bitcoin Core masks its block files, so that a file is masked the same
+ * whatever pieces it is written and read in. The position is the file's when
+ * it is handed over, followed through reads, writes and seeks. A read that
+ * falls short, and a write or seek that fails, throws std::ios_base::failure,
+ * as does anything but fclose on a null file.
+ */
+class AutoFile
+{
+public:
+    explicit AutoFile(std::FILE* file, const Obfuscation& obfuscation = {});
+    /** Closes the file, ignoring a failure: a file that was written to should
+     *  be closed with fclose, whose result tells whether the data reached
+     *  the operating system. */
+    ~AutoFile();
+    AutoFile(const AutoFile&) = delete;
+    AutoFile& operator=(const AutoFile&) = delete;
+
+    bool IsNull() const noexcept { return m_file == nullptr; }
+    /** Close the file: 0, or EOF when the close failed and buffered writes
+     *  may be lost, as std::fclose. The file is null after; a null file
+     *  closes as 0. */
+    int fclose() noexcept;
+
+    void read(std::span<uint8_t> out);
+    /** Skip n bytes, reading them. */
+    void ignore(size_t n);
+    void write(std::span<const uint8_t> bytes);
+    /** As fseek, from SEEK_SET, SEEK_CUR or SEEK_END. */
+    void seek(int64_t offset, int origin);
+    /** The position in the file. Throws if it is not known. */
+    int64_t tell() const;
+    /** Write the file through to stable storage (FileCommit). */
+    bool Commit();
+    /** Cut the file to size bytes (TruncateFile). */
+    bool Truncate(uint64_t size);
+
+    template <typename T>
+    AutoFile& operator<<(const T& obj)
+    {
+        Serialize(*this, obj);
+        return *this;
+    }
+
+    template <typename T>
+    AutoFile& operator>>(T&& obj)
+    {
+        Unserialize(*this, obj);
+        return *this;
+    }
+
+private:
+    /** Throw unless the file is open and, with a key, its position known. */
+    void CheckMasking(const char* what) const;
+
+    std::FILE* m_file;
+    Obfuscation m_obfuscation;
+    // Unknown for a stream that cannot tell, such as a pipe: masking then
+    // fails rather than guessing.
+    std::optional<int64_t> m_position;
+    // Masked writes go through it, the caller's bytes left as they are.
+    std::vector<uint8_t> m_buffer;
 };
 
 } // namespace flow
