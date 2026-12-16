@@ -32,11 +32,18 @@ struct Coin
 
     friend bool operator==(const Coin&, const Coin&) = default;
 
+    /** Whether the coin is spent: it has no program, as a default Coin has
+     *  none. A cache keeps a spent coin until it has passed the spend on to
+     *  the view beneath it. */
+    bool IsSpent() const noexcept { return out.program.size() == 0; }
+    void Clear() noexcept { *this = Coin{}; }
+
     /** The compressed amount, the program as it is (version, length, bytes),
      *  then height * 2 + coinbase as a varint. */
     template <WriteStream S>
     void Serialize(S& s) const
     {
+        assert(!IsSpent());
         assert(MoneyRange(out.amount));
         assert(height <= MAX_HEIGHT);
         CompressAmount(s, out.amount);

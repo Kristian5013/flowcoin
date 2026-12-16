@@ -1017,6 +1017,48 @@ Those failures do not depend on file permissions, so they happen under root and
 in CI exactly as they do under a user. 20 typical slips in the wrapper were
 introduced one at a time, and each was caught.
 
+The UTXO set is read and changed through views, after Bitcoin Core's
+coins.h. A `CoinsViewCache` sits over another view, a cache or the database,
+and keeps the coins it has read or changed in a hash map keyed by outpoint
+under SipHash (section 2.8). An entry is DIRTY when the view beneath may not
+know of it, and FRESH when the view beneath holds no unspent coin there, so
+that spending a FRESH coin simply forgets it: a coin created and spent
+between two flushes never reaches the database. `Flush` writes the dirty
+entries down and empties the cache, bucket array and all; `Sync` writes them
+down and keeps the unspent coins, now clean, as Bitcoin Core's does. A coin
+the view beneath does not have leaves no entry, so a spent entry is always a
+spend not yet written down.
+
+Outpoints are unique in FlowCoin, as the coinbase's locktime is its height
+(sections 3.2 and 3.6), so no coin is ever added over an unspent one, where
+Bitcoin Core has to allow it for the duplicate coinbases BIP 30 lets stand.
+`AddCoin` therefore does not read the view beneath, and a new coin is FRESH,
+unless it comes back over a spend that has not been written down, as when a
+reorganization disconnects the block that spent it: the old coin may still
+be unspent beneath, so the new one is only DIRTY. A coin added over an
+unspent one in the same cache, and a FRESH coin written into a parent that
+holds it unspent, throw `std::logic_error`: each is a bug, never an outcome of
+consensus. The cache's memory is its map's nodes and bucket array, each
+counted as glibc's malloc takes it: an 8-byte header, in steps of 16, at least
+32, as `malloc_usable_size` shows on glibc 2.44. Bitcoin Core's formula
+counts 16 bytes more for half the sizes. A coin's program is held inline, so
+a coin is one node of 144 bytes, 160 with malloc's share, and allocates
+nothing of its own. Bitcoin Core allocates the nodes from a pool, which
+saves malloc's share; that is worth measuring once a chain can be synced.
+
+Implementation: `src/coins.{h,cpp}` and `src/memusage.h`.
+`src/test/coins_tests.cpp` checks what a spend, an add and a write into a
+parent leave behind, from every state the entries can be in, in tables after
+Bitcoin Core's coins_tests; that a coin created and spent between flushes
+never reaches the view beneath; what Flush, Sync and Uncache keep; the memory
+estimate; and adding a transaction's outputs and checking its inputs. A
+simulation runs 40,000 random adds, spends, reads, uncaches, flushes and
+syncs on a stack of up to four caches against a reference map of the UTXO
+set: every view on top agrees with the reference, and once everything is
+flushed the view at the bottom holds exactly it, with no FRESH coin ever
+written over one it holds. 46 typical slips in the cache were introduced one
+at a time, and each was caught.
+
 ## 5. P2P network
 
 - Transport: ML-KEM-768 handshake (initiator sends the encapsulation key,
