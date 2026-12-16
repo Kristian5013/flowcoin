@@ -121,12 +121,10 @@ public:
      *  LevelDB's 2 MiB so the chainstate writes fewer, longer tables; a bloom
      *  filter of so many bits per key, which turns most coin lookups into one
      *  disk seek, and 0 for none; and a block cache of that size, which the
-     *  wrapper owns, 0 leaving LevelDB's own 8 MiB. The write buffer is a
-     *  fixed size here, but Bitcoin Core does not leave it at the default —
-     *  it derives it and the block cache from the database cache, a quarter
-     *  and a half of it — and 3b computes them that way. Compression is none
-     *  whatever the build machine has, so any build reads what any other
-     *  wrote. */
+     *  wrapper owns, 0 leaving LevelDB's own 8 MiB. ForCache sizes the write
+     *  buffer and the block cache from the memory given to the database.
+     *  Compression is none whatever the build machine has, so any build
+     *  reads what any other wrote. */
     struct Options {
         bool create_if_missing{true};
         bool error_if_exists{false};
@@ -136,6 +134,11 @@ public:
         size_t max_file_size{32u << 20};
         int bloom_bits_per_key{10};
         size_t block_cache_size{8u << 20};
+
+        /** The defaults, with cache_bytes of memory split as Bitcoin Core
+         *  splits it: half to the block cache, and a quarter to the write
+         *  buffer, of which LevelDB may hold two at once. */
+        static Options ForCache(size_t cache_bytes) noexcept;
     };
 
     /** Open or create the database at path. Throws DBError when it cannot. */
@@ -163,8 +166,12 @@ public:
      *  sync the write is flushed through to stable storage first, as the
      *  block index needs and the coins do not. */
     void WriteBatch(DBBatch& batch, bool sync = false);
-    /** An iterator over this database, at its first key until moved. */
-    DBIterator MakeIterator();
+    /** An iterator over this database. It is on no key until a Seek. */
+    DBIterator MakeIterator() const;
+    /** The bytes on disk that the keys from begin up to end, end excluded,
+     *  take: LevelDB's estimate from its tables, so roughly, and without
+     *  what is still in the write buffer. */
+    size_t EstimateSize(std::string_view begin, std::string_view end) const;
 
 private:
     // The block cache and the filter policy, when the Options ask for them,

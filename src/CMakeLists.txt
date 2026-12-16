@@ -66,13 +66,14 @@ add_library(flowcoin_db STATIC
 target_include_directories(flowcoin_db PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(flowcoin_db PUBLIC leveldb PRIVATE flowcoin_warnings)
 
-# The chainstate (SPEC, section 4): the views of the UTXO set and the cache
-# over them.
+# The chainstate (SPEC, section 4): the views of the UTXO set, the cache over
+# them and the coins database beneath.
 add_library(flowcoin_chainstate STATIC
   coins.cpp
+  txdb.cpp
 )
 target_include_directories(flowcoin_chainstate PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(flowcoin_chainstate PUBLIC flowcoin_consensus flowcoin_util PRIVATE flowcoin_warnings)
+target_link_libraries(flowcoin_chainstate PUBLIC flowcoin_consensus flowcoin_db flowcoin_util PRIVATE flowcoin_warnings)
 
 if(FLOWCOIN_BUILD_TESTS)
   add_subdirectory(test)

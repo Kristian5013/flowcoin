@@ -30,6 +30,7 @@ add_executable(test_flowcoin
   random_tests.cpp
   serialize_tests.cpp
   transaction_tests.cpp
+  txdb_tests.cpp
   uint256_tests.cpp
   validation_tests.cpp
   witness_tests.cpp

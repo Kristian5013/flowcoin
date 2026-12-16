@@ -986,7 +986,11 @@ for. A batch can be cleared and sized, so the UTXO cache flushes in pieces
 and reuses it, and `WriteBatch` takes a flag that pushes the write through to
 stable storage first, as the block index will need. The database opens with a
 bloom filter of ten bits per key, a block cache the wrapper owns, and a 32 MiB
-maximum table file; each is a knob in `Options`. A
+maximum table file; each is a knob in `Options`, and `Options::ForCache` gives
+the memory meant for a database half to the block cache and a quarter to the
+write buffer, of which LevelDB may hold two, as Bitcoin Core does.
+`EstimateSize` is LevelDB's estimate of the bytes a range of keys takes in its
+tables. A
 `DBIterator`'s keys and values are views into the iterator, and an iterator
 borrows the database, so it must be destroyed before the wrapper or LevelDB
 trips an assert on the way down. LevelDB's `Status` and `Slice` stay behind the
@@ -1010,11 +1014,12 @@ needs in order to link.
 Implementation: `src/test/dbwrapper_tests.cpp` constructs and opens, reads and
 writes, batches, erases, clears and sizes a batch and writes one in sync,
 iterates forward, back and by seek, keeps binary keys whole, reopens, opens
-with the bloom filter and block cache turned off, and fails a read on data
+with the bloom filter and block cache turned off, sizes the options from a
+cache and estimates the size of a range, and fails a read on data
 rotted under it, an iteration on a rotted block, a read of a table removed from
 under an open database, and a write into the database's own removed directory.
 Those failures do not depend on file permissions, so they happen under root and
-in CI exactly as they do under a user. 20 typical slips in the wrapper were
+in CI exactly as they do under a user. 23 typical slips in the wrapper were
 introduced one at a time, and each was caught.
 
 The UTXO set is read and changed through views, after Bitcoin Core's
@@ -1058,6 +1063,41 @@ set: every view on top agrees with the reference, and once everything is
 flushed the view at the bottom holds exactly it, with no FRESH coin ever
 written over one it holds. 46 typical slips in the cache were introduced one
 at a time, and each was caught.
+
+The coins database, `CoinsViewDB`, is the view at the bottom, after Bitcoin
+Core's txdb and with its records: a coin under 'C', the txid and the index as
+a varint, holding the coin as section 3.4 serializes it, and under 'B' the
+block whose UTXO set the database holds. A flush is written in batches of
+about 16 MiB, Bitcoin Core's default, so that a flush of millions of coins is
+not one write held in memory. LevelDB applies each batch atomically but not a
+flush as a whole, so the first batch erases 'B' and writes under 'H' the block
+the flush moves to and the block it moves from, and the last batch writes 'B'
+again and erases 'H'. A flush cut short, by a crash or a failed write, leaves
+the database at no best block, with the coins of the two blocks mixed. The
+next flush must then go to the same block, and it keeps the block the first
+one moved from, should it be cut short as well; a flush to another block
+throws `std::logic_error`. Bringing such a database to its block is
+ReplayBlocks, which comes with the connecting of blocks. It replays the blocks
+in between over coins that the flush cut short may already have written, so it
+will add them without FRESH, as Bitcoin Core's `possible_overwrite` does. A
+record that does not parse is a `DBError`, as a read that fails is; Bitcoin
+Core's wrapper reads such a record as an absent key. Batches are written
+without sync, as in Bitcoin Core, and the coins are stored as they are,
+without Bitcoin Core's XOR obfuscation for now: it is to be decided together
+with the format of the block files.
+
+Implementation: `src/txdb.{h,cpp}`. `src/test/txdb_tests.cpp` checks the
+records on disk byte for byte; reading, writing and spending coins, directly
+and through a cache; a flush in 4 KiB batches, with the database between any
+two of them at no best block and naming the two blocks; a flush cut short,
+which survives a reopen, refuses a flush to another block, is cut short again
+and still moves from the same block, and then finishes with exactly the coins
+of the new block; records and keys that do not parse; the cursor, which visits
+every coin and nothing else; the size estimate, which leaves out what sorts
+next to the coins; and 20,000 random adds, spends and reads through a cache
+over the database, flushed and synced in 1 KiB batches and reopened more than
+a hundred times, against a reference map. 29 typical slips in the database
+were introduced one at a time, and each was caught.
 
 ## 5. P2P network
 

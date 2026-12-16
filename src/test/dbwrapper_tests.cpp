@@ -10,6 +10,7 @@
 // works in a temporary directory of its own.
 
 #include <test/util/framework.h>
+#include <test/util/tempdir.h>
 
 #include <dbwrapper.h>
 
@@ -20,29 +21,9 @@
 #include <vector>
 
 using namespace flow;
+using flow::test::TempDir;
 
 namespace {
-
-/** A directory of its own under the temporary directory, removed on scope
- *  exit, so that no test sees another's database. */
-class TempDir
-{
-public:
-    explicit TempDir(std::string_view name)
-    {
-        static int counter = 0;
-        m_path = std::filesystem::temp_directory_path() / (std::string{name} + "_" + std::to_string(counter++));
-        std::filesystem::create_directories(m_path);
-    }
-    ~TempDir() { std::filesystem::remove_all(m_path); }
-    TempDir(const TempDir&) = delete;
-    TempDir& operator=(const TempDir&) = delete;
-
-    const std::string& Path() const { return m_path; }
-
-private:
-    std::string m_path;
-};
 
 /** Write every key and value, then read them all back through an iterator
  *  and check the order and the pairs. */
@@ -94,6 +75,28 @@ FLOW_TEST(dbwrapper, options_variations)
     std::string value;
     FLOW_CHECK(db.Read("a", value));
     FLOW_CHECK_EQUAL(value, std::string{"1"});
+}
+
+FLOW_TEST(dbwrapper, options_for_cache_and_estimate_size)
+{
+    // ForCache gives half the memory to the block cache and a quarter to the
+    // write buffer, and leaves the rest at the defaults.
+    const DBWrapper::Options options = DBWrapper::Options::ForCache(64u << 20);
+    FLOW_CHECK_EQUAL(options.block_cache_size, size_t{32u << 20});
+    FLOW_CHECK_EQUAL(options.write_buffer_size, size_t{16u << 20});
+    FLOW_CHECK_EQUAL(options.max_file_size, size_t{32u << 20});
+    FLOW_CHECK_EQUAL(options.bloom_bits_per_key, 10);
+    // The size of a range counts the tables written, not the write buffer:
+    // with a 64 KiB buffer, LevelDB's smallest, most of a megabyte of values
+    // reaches the tables.
+    const TempDir dir{"estimate_size"};
+    DBWrapper db{dir.Path(), DBWrapper::Options::ForCache(256u << 10)};
+    FLOW_CHECK_EQUAL(db.EstimateSize("a", "c"), 0u);
+    const std::string value(1000, 'v');
+    for (int i = 0; i < 1000; ++i) db.Write("b" + std::to_string(1000 + i), value);
+    const size_t inside = db.EstimateSize("a", "c");
+    FLOW_CHECK(inside >= 500'000 && inside <= 1'100'000);
+    FLOW_CHECK_EQUAL(db.EstimateSize("c", "d"), 0u);
 }
 
 FLOW_TEST(dbwrapper, write_and_read)

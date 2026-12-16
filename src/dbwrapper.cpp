@@ -9,6 +9,7 @@
 #include <dbwrapper.h>
 
 #include <cassert>
+#include <cstdint>
 #include <utility>
 
 namespace flow {
@@ -131,6 +132,14 @@ std::string_view DBIterator::Value() const
 
 // DBWrapper
 
+DBWrapper::Options DBWrapper::Options::ForCache(size_t cache_bytes) noexcept
+{
+    Options options;
+    options.block_cache_size = cache_bytes / 2;
+    options.write_buffer_size = cache_bytes / 4;
+    return options;
+}
+
 DBWrapper::DBWrapper(const std::string& path, const Options& options)
 {
     if (options.block_cache_size > 0) {
@@ -200,11 +209,19 @@ void DBWrapper::WriteBatch(DBBatch& batch, bool sync)
     RaiseOnFailure(m_db->Write(options, batch.m_batch.get()));
 }
 
-DBIterator DBWrapper::MakeIterator()
+DBIterator DBWrapper::MakeIterator() const
 {
     leveldb::ReadOptions options;
     options.verify_checksums = true;
     return DBIterator{std::unique_ptr<leveldb::Iterator>(m_db->NewIterator(options))};
+}
+
+size_t DBWrapper::EstimateSize(std::string_view begin, std::string_view end) const
+{
+    const leveldb::Range range{ToSlice(begin), ToSlice(end)};
+    uint64_t size{0};
+    m_db->GetApproximateSizes(&range, 1, &size);
+    return static_cast<size_t>(size);
 }
 
 } // namespace flow
