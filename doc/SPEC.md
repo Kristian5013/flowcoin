@@ -944,8 +944,13 @@ cannot; there is no Close, so a database lives exactly as long as the wrapper
 that holds it. The wrapper is not moved either: move assignment would close
 the target's database under its live iterators, and Bitcoin Core keeps its
 wrapper in a unique_ptr rather than moving it. A move-only `DBBatch`
-accumulates writes and the wrapper applies one with `WriteBatch`; a batch holds
-no reference to a database, so it outlives the wrapper it was made for. A
+accumulates writes and the wrapper applies one with `WriteBatch`; a batch
+holds no reference to a database, so it outlives the wrapper it was made
+for. A batch can be cleared and sized, so the UTXO cache flushes in pieces
+and reuses it, and `WriteBatch` takes a flag that pushes the write through to
+stable storage first, as the block index will need. The database opens with a
+bloom filter of ten bits per key, a block cache the wrapper owns, and a 32 MiB
+maximum table file; each is a knob in `Options`. A
 `DBIterator`'s keys and values are views into the iterator, and an iterator
 borrows the database, so it must be destroyed before the wrapper or LevelDB
 trips an assert on the way down. LevelDB's `Status` and `Slice` stay behind the
@@ -958,21 +963,23 @@ never mistaken for a spent one. A missing key is LevelDB's `NotFound` with no
 message; a vanished table is a `NotFound` carrying the path, and only the empty
 one is a false. Reads and iterators verify their checksums, as Bitcoin Core's
 do; the price is a software CRC32C on every block read while HAVE_CRC32C is
-off, worth measuring in 3b. `Write`, `Erase` and `WriteBatch` throw the same way, and so does an iterator's
-Seek, Next and Prev when a block read fails — LevelDB's iterator would
-otherwise record the error and skip the block, passing a rotted key over in
-silence. Compression is none whatever the build machine happens to have, LevelDB's
-CMake is pinned to build without snappy, crc32c or tcmalloc, and LevelDB builds
-with RTTI on, which the sanitizers' vptr check needs in order to link.
+off, worth measuring in 3b. `Write`, `Erase` and `WriteBatch` throw the same
+way, and so does an iterator's Seek, Next and Prev when a block read fails —
+LevelDB's iterator would otherwise record the error and skip the block,
+passing a rotted key over in silence. Compression is none whatever the build
+machine has, LevelDB's CMake is pinned to build without snappy, crc32c or
+tcmalloc, and LevelDB builds with RTTI on, which the sanitizers' vptr check
+needs in order to link.
 
 Implementation: `src/test/dbwrapper_tests.cpp` constructs and opens, reads and
-writes, batches and erases, iterates forward, back and by seek, keeps binary
-keys whole, reopens, and fails a read on data rotted under it, an iteration on
-a rotted block, a read of a table removed from under an open database, and a
-write into the database's own removed directory. Those failures do not depend
-on file permissions, so they happen under root and in CI exactly as they do
-under a user. 17 typical slips in the wrapper were introduced one at a time,
-and each was caught.
+writes, batches, erases, clears and sizes a batch and writes one in sync,
+iterates forward, back and by seek, keeps binary keys whole, reopens, opens
+with the bloom filter and block cache turned off, and fails a read on data
+rotted under it, an iteration on a rotted block, a read of a table removed from
+under an open database, and a write into the database's own removed directory.
+Those failures do not depend on file permissions, so they happen under root and
+in CI exactly as they do under a user. 20 typical slips in the wrapper were
+introduced one at a time, and each was caught.
 
 ## 5. P2P network
 

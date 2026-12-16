@@ -9,7 +9,9 @@
 #ifndef FLOWCOIN_DBWRAPPER_H
 #define FLOWCOIN_DBWRAPPER_H
 
+#include <leveldb/cache.h>
 #include <leveldb/db.h>
+#include <leveldb/filter_policy.h>
 #include <leveldb/iterator.h>
 #include <leveldb/options.h>
 #include <leveldb/slice.h>
@@ -54,6 +56,12 @@ public:
     void Erase(std::string_view key);
     /** Whether nothing has been queued. */
     bool Empty() const noexcept { return !m_queued; }
+    /** Discard what is queued, so the batch can be filled and applied again —
+     *  the UTXO cache flushes in pieces this way. */
+    void Clear();
+    /** An estimate of the bytes this batch would change the database by, for
+     *  deciding when to flush it. */
+    size_t Size() const;
 
 private:
     friend class DBWrapper;
@@ -108,16 +116,23 @@ class DBWrapper
 public:
     /** How to open the database. create_if_missing makes a new one at a path
      *  that is not there yet; error_if_exists refuses one that is. The rest
-     *  are LevelDB's own tuning knobs at LevelDB's own defaults: 1000 open
-     *  files, which is what Bitcoin Core leaves on 64-bit, and a 4 MiB write
-     *  buffer. Compression is none whatever the build machine happens to have,
-     *  set here so that any build reads what any other wrote. */
+     *  are LevelDB's tuning knobs: open files and the write buffer at
+     *  LevelDB's own defaults, which is what Bitcoin Core leaves; a 32 MiB
+     *  maximum table file, longer than LevelDB's 2 MiB so the chainstate
+     *  writes fewer, longer tables; a bloom filter of so many bits per key,
+     *  which turns most coin lookups into one disk seek, and 0 for none; and
+     *  a block cache of that size, which the wrapper owns, 0 leaving LevelDB's
+     *  own 8 MiB. Compression is none whatever the build machine has, so any
+     *  build reads what any other wrote. */
     struct Options {
         bool create_if_missing{true};
         bool error_if_exists{false};
         bool paranoid_checks{true};
         size_t write_buffer_size{4u << 20};
         int max_open_files{1000};
+        size_t max_file_size{32u << 20};
+        int bloom_bits_per_key{10};
+        size_t block_cache_size{8u << 20};
     };
 
     /** Open or create the database at path. Throws DBError when it cannot. */
@@ -141,12 +156,20 @@ public:
     /** Erase one key, on its own and atomically. Throws DBError on failure. */
     void Erase(std::string_view key);
     /** Apply a batch of writes to this database, together or not at all.
-     *  Throws DBError on failure; the batch keeps its writes either way. */
-    void WriteBatch(DBBatch& batch);
+     *  Throws DBError on failure; the batch keeps its writes either way. With
+     *  fSync the write is flushed through to stable storage first, as the
+     *  block index needs and the coins do not. */
+    void WriteBatch(DBBatch& batch, bool fSync = false);
     /** An iterator over this database, at its first key until moved. */
     DBIterator MakeIterator();
 
 private:
+    // The block cache and the filter policy, when the Options ask for them,
+    // are owned here. They are declared before m_db so that they are destroyed
+    // after it: LevelDB uses them until the database is closed, and the filter
+    // policy in particular must outlive it.
+    std::unique_ptr<leveldb::Cache> m_block_cache;
+    std::unique_ptr<const leveldb::FilterPolicy> m_filter_policy;
     std::unique_ptr<leveldb::DB> m_db;
 };
 

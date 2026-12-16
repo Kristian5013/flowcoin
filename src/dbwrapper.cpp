@@ -48,6 +48,18 @@ void DBBatch::Erase(std::string_view key)
     m_queued = true;
 }
 
+void DBBatch::Clear()
+{
+    assert(m_batch);
+    m_batch->Clear();
+    m_queued = false;
+}
+
+size_t DBBatch::Size() const
+{
+    return m_batch ? m_batch->ApproximateSize() : 0;
+}
+
 // DBIterator
 
 DBIterator::DBIterator(std::unique_ptr<leveldb::Iterator> iter) noexcept : m_iter{std::move(iter)}
@@ -121,12 +133,21 @@ std::string_view DBIterator::Value() const
 
 DBWrapper::DBWrapper(const std::string& path, const Options& options)
 {
+    if (options.block_cache_size > 0) {
+        m_block_cache.reset(leveldb::NewLRUCache(options.block_cache_size));
+    }
+    if (options.bloom_bits_per_key > 0) {
+        m_filter_policy.reset(leveldb::NewBloomFilterPolicy(options.bloom_bits_per_key));
+    }
     leveldb::Options loptions;
     loptions.create_if_missing = options.create_if_missing;
     loptions.error_if_exists = options.error_if_exists;
     loptions.paranoid_checks = options.paranoid_checks;
     loptions.write_buffer_size = options.write_buffer_size;
     loptions.max_open_files = options.max_open_files;
+    loptions.max_file_size = options.max_file_size;
+    loptions.block_cache = m_block_cache.get();
+    loptions.filter_policy = m_filter_policy.get();
     // No compression, as in Bitcoin Core: a database one build writes is
     // readable by any other, whether or not that build machine has snappy.
     loptions.compression = leveldb::kNoCompression;
@@ -171,10 +192,11 @@ void DBWrapper::Erase(std::string_view key)
     RaiseOnFailure(m_db->Delete(options, ToSlice(key)));
 }
 
-void DBWrapper::WriteBatch(DBBatch& batch)
+void DBWrapper::WriteBatch(DBBatch& batch, bool fSync)
 {
     assert(batch.m_batch);
-    const leveldb::WriteOptions options;
+    leveldb::WriteOptions options;
+    options.sync = fSync;
     RaiseOnFailure(m_db->Write(options, batch.m_batch.get()));
 }
 

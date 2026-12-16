@@ -84,6 +84,18 @@ FLOW_TEST(dbwrapper, construct_and_use)
     FLOW_CHECK_THROWS(DBWrapper(dir.Path()), DBError);
 }
 
+// The bloom filter and the block cache are knobs: with both off, LevelDB's own
+// defaults take over and the database still works.
+FLOW_TEST(dbwrapper, options_variations)
+{
+    const TempDir dir{"options"};
+    DBWrapper db{dir.Path(), DBWrapper::Options{.bloom_bits_per_key = 0, .block_cache_size = 0}};
+    db.Write("a", "1");
+    std::string value;
+    FLOW_CHECK(db.Read("a", value));
+    FLOW_CHECK_EQUAL(value, std::string{"1"});
+}
+
 FLOW_TEST(dbwrapper, write_and_read)
 {
     const TempDir dir{"write_and_read"};
@@ -216,6 +228,30 @@ FLOW_TEST(dbwrapper, batch_outlives_wrapper)
     FLOW_CHECK_EQUAL(value, std::string{"4"});
     FLOW_CHECK(reopened.Read("e", value));
     FLOW_CHECK_EQUAL(value, std::string{"5"});
+}
+
+// A batch can be sized and cleared before it is flushed, so the UTXO cache can
+// flush in pieces and re-use the batch; and a batch can be written in sync.
+FLOW_TEST(dbwrapper, batch_clear_size_and_sync)
+{
+    const TempDir dir{"batch_clear"};
+    DBWrapper db{dir.Path()};
+    DBBatch batch;
+    const size_t empty_size = batch.Size();
+    batch.Write("a", "1");
+    FLOW_CHECK(batch.Size() > empty_size);
+    batch.Clear();
+    FLOW_CHECK(batch.Empty());
+    FLOW_CHECK_EQUAL(batch.Size(), empty_size);
+    // A cleared batch applies nothing.
+    db.WriteBatch(batch);
+    std::string value;
+    FLOW_CHECK(!db.Read("a", value));
+    // A synchronous batch applies.
+    batch.Write("a", "1");
+    db.WriteBatch(batch, true);
+    FLOW_CHECK(db.Read("a", value));
+    FLOW_CHECK_EQUAL(value, std::string{"1"});
 }
 
 // A write the database cannot carry out is a DBError, not a silent false. The
