@@ -11,6 +11,7 @@
 #include <test/util/framework.h>
 #include <test/util/primitives.h>
 #include <test/util/random.h>
+#include <test/util/rawdb.h>
 #include <test/util/tempdir.h>
 
 #include <coins.h>
@@ -21,6 +22,8 @@
 #include <txdb.h>
 #include <uint256.h>
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -79,7 +82,8 @@ struct Crash {};
 FLOW_TEST(txdb, records_on_disk)
 {
     // As in Bitcoin Core: 'C', the txid and the index as a varint, holding
-    // the coin; 'B' holding the best block; and no 'H' after a flush.
+    // the coin; 'B' holding the best block; no 'H' after a flush; and the
+    // obfuscation key, a random one, which masks every value but its own.
     const TempDir dir{"txdb_records"};
     const Txid txid = TxidFrom(0x10);
     const Coin coin{TxOut{50 * COIN, Program{0, Run(0x40, 32)}}, 200'000, true};
@@ -98,11 +102,16 @@ FLOW_TEST(txdb, records_on_disk)
         {Str(Concat({Hex("43"), Ser(txid), Hex("8000")})), Str(Ser(coin))},
         {Str(Concat({Hex("43"), Ser(txid), Hex("a334")})), Str(Ser(coin))},
     };
-    std::map<std::string, std::string> found;
-    DBWrapper raw{dir.Path()};
-    DBIterator it = raw.MakeIterator();
-    for (it.SeekToFirst(); it.Valid(); it.Next()) found.emplace(it.Key(), it.Value());
-    FLOW_CHECK(found == expected);
+    std::map<std::string, std::string> found = RawRecords(dir.Path());
+    const auto key_record = found.extract(OBFUSCATION_KEY_RECORD);
+    FLOW_CHECK(!key_record.empty() && key_record.mapped().size() == 9 && key_record.mapped()[0] == 8);
+    if (key_record.empty() || key_record.mapped().size() != 9) return;
+    std::array<uint8_t, 8> key;
+    for (size_t i = 0; i < key.size(); ++i) key[i] = static_cast<uint8_t>(key_record.mapped()[1 + i]);
+    FLOW_CHECK(std::ranges::any_of(key, [](uint8_t byte) { return byte != 0; }));
+    std::map<std::string, std::string> unmasked;
+    for (const auto& [record_key, value] : found) unmasked.emplace(record_key, Masked(value, key));
+    FLOW_CHECK(unmasked == expected);
 }
 
 FLOW_TEST(txdb, read_write_and_spend)
@@ -245,6 +254,17 @@ FLOW_TEST(txdb, records_that_do_not_parse)
     const auto key = [](const OutPoint& outpoint) {
         return Str(Concat({Hex("43"), Ser(outpoint.txid), Ser(VARINT(outpoint.index))}));
     };
+    // A database that holds data but no obfuscation key is no coins database.
+    {
+        const TempDir other{"txdb_no_key"};
+        RawWrite(other.Path(), "B", Str(Ser(HashFrom(1))));
+        FLOW_CHECK_THROWS((CoinsViewDB{other.Path(), DBWrapper::Options{}, CoinsViewDB::Options{}}), DBError);
+    }
+    // The coins database comes first, so that the wrapper below masks the
+    // records with its key, as the database's own would be.
+    {
+        CoinsViewDB db{dir.Path(), DBWrapper::Options{}, CoinsViewDB::Options{}};
+    }
     {
         DBWrapper raw{dir.Path()};
         raw.Write(key(junk), "junk");
@@ -295,6 +315,9 @@ FLOW_TEST(txdb, cursor)
     std::map<OutPoint, Coin> coins;
     for (int i = 0; i < 300; ++i) coins.emplace(RandomOutPoint(rng), RandomCoin(rng));
     {
+        CoinsViewDB db{dir.Path(), DBWrapper::Options{}, CoinsViewDB::Options{}};
+    }
+    {
         DBWrapper raw{dir.Path()};
         raw.Write("A", "before");
         raw.Write("D", "after");
@@ -320,6 +343,9 @@ FLOW_TEST(txdb, estimate_size)
     // go in small pieces.
     const TempDir dir{"txdb_size"};
     TestRng rng{"txdb size"};
+    {
+        CoinsViewDB db{dir.Path(), DBWrapper::Options{}, CoinsViewDB::Options{}};
+    }
     {
         DBWrapper raw{dir.Path(), DBWrapper::Options::ForCache(256u << 10)};
         const std::string value(1000, 'v');

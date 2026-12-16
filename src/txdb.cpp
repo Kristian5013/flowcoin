@@ -35,6 +35,13 @@ std::span<const uint8_t> AsBytes(std::string_view chars) noexcept
     return {reinterpret_cast<const uint8_t*>(chars.data()), chars.size()};
 }
 
+/** The coins database masks its values, whatever the caller's options say. */
+DBWrapper::Options Masked(DBWrapper::Options options) noexcept
+{
+    options.obfuscate = true;
+    return options;
+}
+
 /** The key of the coin at outpoint, written into key from empty. */
 void CoinKey(std::vector<uint8_t>& key, const OutPoint& outpoint)
 {
@@ -94,7 +101,7 @@ Coin CoinsViewDBCursor::Value() const { return Parse<Coin>(m_iter.Value(), "a co
 // CoinsViewDB
 
 CoinsViewDB::CoinsViewDB(const std::string& path, const DBWrapper::Options& db_options, Options options)
-    : m_db{path, db_options}, m_options{std::move(options)}
+    : m_db{path, Masked(db_options)}, m_options{std::move(options)}
 {
 }
 
@@ -142,7 +149,7 @@ void CoinsViewDB::BatchWrite(CoinsMap& coins, const uint256& best_block, bool er
     }
     std::vector<uint8_t> bytes;
     VectorWriter{bytes} << std::vector<uint256>{best_block, old_tip};
-    DBBatch batch;
+    DBBatch batch{m_db};
     batch.Erase(BEST_BLOCK);
     batch.Write(HEAD_BLOCKS, AsChars(bytes));
     std::vector<uint8_t> key;

@@ -27,7 +27,8 @@ namespace flow {
  *  Core: a coin under 'C', the txid and the index as a varint, holding the
  *  coin as coin.h serializes it; under 'B', the block whose UTXO set the
  *  database holds; and under 'H', while a flush is under way or after one
- *  was cut short, the block it moves to and the block it moves from. */
+ *  was cut short, the block it moves to and the block it moves from. The
+ *  values are masked with the database's own obfuscation key. */
 inline constexpr uint8_t DB_COIN{'C'};
 inline constexpr uint8_t DB_BEST_BLOCK{'B'};
 inline constexpr uint8_t DB_HEAD_BLOCKS{'H'};
@@ -75,7 +76,8 @@ public:
         std::function<void()> after_partial_write;
     };
 
-    /** Open or create the database at path. Throws DBError when it cannot. */
+    /** Open or create the database at path, with obfuscate on whatever
+     *  db_options say. Throws DBError when it cannot. */
     CoinsViewDB(const std::string& path, const DBWrapper::Options& db_options, Options options);
 
     /** The coin at outpoint. Throws DBError when the read fails or the

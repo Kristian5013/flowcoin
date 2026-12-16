@@ -8,16 +8,31 @@
 
 #include <dbwrapper.h>
 
+#include <random.h>
+
+#include <array>
 #include <cassert>
 #include <cstdint>
+#include <span>
 #include <utility>
 
 namespace flow {
 namespace {
 
+// The record of the obfuscation key, as Bitcoin Core writes it: under the
+// string "\0obfuscate_key" with its length before it, the 8 bytes with
+// theirs. The record itself is not masked.
+constexpr std::string_view OBFUSCATION_KEY_KEY{"\x0e\x00obfuscate_key", 15};
+constexpr char OBFUSCATION_KEY_LENGTH{Obfuscation::KEY_SIZE};
+
 leveldb::Slice ToSlice(std::string_view view)
 {
     return leveldb::Slice(view.data(), view.size());
+}
+
+std::span<uint8_t> AsBytes(std::string& string) noexcept
+{
+    return {reinterpret_cast<uint8_t*>(string.data()), string.size()};
 }
 
 // A status that is not ok is a failure of the database, not an absent key:
@@ -31,6 +46,10 @@ void RaiseOnFailure(const leveldb::Status& status)
 
 // DBBatch
 
+DBBatch::DBBatch(const DBWrapper& db) : m_obfuscation{db.GetObfuscation()}
+{
+}
+
 DBBatch::~DBBatch() = default;
 DBBatch::DBBatch(DBBatch&&) noexcept = default;
 DBBatch& DBBatch::operator=(DBBatch&&) noexcept = default;
@@ -38,7 +57,13 @@ DBBatch& DBBatch::operator=(DBBatch&&) noexcept = default;
 void DBBatch::Write(std::string_view key, std::string_view value)
 {
     assert(m_batch);
-    m_batch->Put(ToSlice(key), ToSlice(value));
+    if (m_obfuscation) {
+        m_masked.assign(value);
+        m_obfuscation(AsBytes(m_masked));
+        m_batch->Put(ToSlice(key), ToSlice(m_masked));
+    } else {
+        m_batch->Put(ToSlice(key), ToSlice(value));
+    }
     m_queued = true;
 }
 
@@ -63,7 +88,8 @@ size_t DBBatch::Size() const
 
 // DBIterator
 
-DBIterator::DBIterator(std::unique_ptr<leveldb::Iterator> iter) noexcept : m_iter{std::move(iter)}
+DBIterator::DBIterator(std::unique_ptr<leveldb::Iterator> iter, const Obfuscation& obfuscation) noexcept
+    : m_iter{std::move(iter)}, m_obfuscation{obfuscation}
 {
 }
 
@@ -127,7 +153,10 @@ std::string_view DBIterator::Value() const
 {
     if (!Valid()) return {};
     const leveldb::Slice value = m_iter->value();
-    return {value.data(), value.size()};
+    if (!m_obfuscation) return {value.data(), value.size()};
+    m_value.assign(value.data(), value.size());
+    m_obfuscation(AsBytes(m_value));
+    return m_value;
 }
 
 // DBWrapper
@@ -164,6 +193,28 @@ DBWrapper::DBWrapper(const std::string& path, const Options& options)
     const leveldb::Status status = leveldb::DB::Open(loptions, path, &opened);
     if (!status.ok()) throw DBError{status.ToString()};
     m_db.reset(opened);
+
+    // A database with a key is read with it; an empty one asked to mask its
+    // values gets a new one; one asked to that holds data but no key is not
+    // one this wrapper made so, and is refused.
+    std::string record;
+    if (Read(OBFUSCATION_KEY_KEY, record)) {
+        if (record.size() != 1 + Obfuscation::KEY_SIZE || record[0] != OBFUSCATION_KEY_LENGTH) {
+            throw DBError{"the obfuscation key is malformed"};
+        }
+        m_obfuscation = Obfuscation{std::span<const uint8_t, Obfuscation::KEY_SIZE>{
+            reinterpret_cast<const uint8_t*>(record.data()) + 1, Obfuscation::KEY_SIZE}};
+    } else if (options.obfuscate) {
+        DBIterator it = MakeIterator();
+        it.SeekToFirst();
+        if (it.Valid()) throw DBError{"the database holds data but no obfuscation key"};
+        std::array<uint8_t, Obfuscation::KEY_SIZE> key;
+        GetRandBytes(key);
+        record.assign(1, OBFUSCATION_KEY_LENGTH);
+        record.append(reinterpret_cast<const char*>(key.data()), key.size());
+        Write(OBFUSCATION_KEY_KEY, record);
+        m_obfuscation = Obfuscation{key};
+    }
 }
 
 // Defined out of line: Options{} is not nameable inside the class.
@@ -180,7 +231,10 @@ bool DBWrapper::Read(std::string_view key, std::string& value) const
     // data rotted on disk is a failure and not a coin that changed itself.
     options.verify_checksums = true;
     const leveldb::Status status = m_db->Get(options, ToSlice(key), &value);
-    if (status.ok()) return true;
+    if (status.ok()) {
+        m_obfuscation(AsBytes(value));
+        return true;
+    }
     // A key that was never there is LevelDB's NotFound with no message. A
     // table that is gone, or a block that failed its checksum, carries a
     // message and is a failure: the chainstate must not read either as an
@@ -192,7 +246,13 @@ bool DBWrapper::Read(std::string_view key, std::string& value) const
 void DBWrapper::Write(std::string_view key, std::string_view value)
 {
     const leveldb::WriteOptions options;
-    RaiseOnFailure(m_db->Put(options, ToSlice(key), ToSlice(value)));
+    if (!m_obfuscation) {
+        RaiseOnFailure(m_db->Put(options, ToSlice(key), ToSlice(value)));
+        return;
+    }
+    std::string masked{value};
+    m_obfuscation(AsBytes(masked));
+    RaiseOnFailure(m_db->Put(options, ToSlice(key), ToSlice(masked)));
 }
 
 void DBWrapper::Erase(std::string_view key)
@@ -204,6 +264,9 @@ void DBWrapper::Erase(std::string_view key)
 void DBWrapper::WriteBatch(DBBatch& batch, bool sync)
 {
     assert(batch.m_batch);
+    if (batch.m_obfuscation != m_obfuscation) {
+        throw std::logic_error{"WriteBatch: the batch was made for a database with another obfuscation key"};
+    }
     leveldb::WriteOptions options;
     options.sync = sync;
     RaiseOnFailure(m_db->Write(options, batch.m_batch.get()));
@@ -213,7 +276,7 @@ DBIterator DBWrapper::MakeIterator() const
 {
     leveldb::ReadOptions options;
     options.verify_checksums = true;
-    return DBIterator{std::unique_ptr<leveldb::Iterator>(m_db->NewIterator(options))};
+    return DBIterator{std::unique_ptr<leveldb::Iterator>(m_db->NewIterator(options)), m_obfuscation};
 }
 
 size_t DBWrapper::EstimateSize(std::string_view begin, std::string_view end) const

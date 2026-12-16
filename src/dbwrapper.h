@@ -17,6 +17,7 @@
 #include <leveldb/slice.h>
 #include <leveldb/status.h>
 #include <leveldb/write_batch.h>
+#include <util/obfuscation.h>
 
 #include <cstddef>
 #include <memory>
@@ -25,6 +26,8 @@
 #include <string_view>
 
 namespace flow {
+
+class DBWrapper;
 
 /** A database failure that is not a missing key: a read, write or flush that
  *  the database could not carry out. The chainstate stops on it, as a node
@@ -39,11 +42,15 @@ public:
 /** One atomic batch of writes: the puts and erases accumulated between
  *  WriteBatch calls, applied together or not at all, after Bitcoin Core's
  *  CDBBatch. A batch is move-only and holds no reference to a database, so it
- *  outlives the DBWrapper it is applied with and can be made before it. */
+ *  outlives the DBWrapper it is applied with. It masks the values it is given
+ *  with the obfuscation key of the database it was made for, and only a
+ *  database with that key takes it; a batch made with no database is for
+ *  one that masks nothing. */
 class DBBatch
 {
 public:
     DBBatch() = default;
+    explicit DBBatch(const DBWrapper& db);
     ~DBBatch();
     DBBatch(DBBatch&&) noexcept;
     DBBatch& operator=(DBBatch&&) noexcept;
@@ -67,15 +74,19 @@ private:
     friend class DBWrapper;
     std::unique_ptr<leveldb::WriteBatch> m_batch{std::make_unique<leveldb::WriteBatch>()};
     bool m_queued{false};
+    Obfuscation m_obfuscation;
+    std::string m_masked;
 };
 
 /** An ordered cursor over a database, after Bitcoin Core's DBIterator. The
  *  keys and values it returns are views into the iterator, valid until the
- *  next Seek, Next or Prev. An iterator borrows the database it was made
- *  from: it must be destroyed before that DBWrapper, or LevelDB trips an
- *  assert on the way down. Seek, Next and Prev throw DBError when a block
- *  read fails — LevelDB's iterator would record the error and skip the block,
- *  and a rotted block must be a failure, not a key quietly passed over. */
+ *  next Seek, Next or Prev, and a value until the next Value. An iterator
+ *  unmasks the values of a database that masks them. It borrows the database
+ *  it was made from: it must be destroyed before that DBWrapper, or LevelDB
+ *  trips an assert on the way down. Seek, Next and Prev throw DBError when a
+ *  block read fails — LevelDB's iterator would record the error and skip the
+ *  block, and a rotted block must be a failure, not a key quietly passed
+ *  over. */
 class DBIterator
 {
 public:
@@ -101,8 +112,10 @@ public:
 
 private:
     friend class DBWrapper;
-    explicit DBIterator(std::unique_ptr<leveldb::Iterator> iter) noexcept;
+    DBIterator(std::unique_ptr<leveldb::Iterator> iter, const Obfuscation& obfuscation) noexcept;
     std::unique_ptr<leveldb::Iterator> m_iter;
+    Obfuscation m_obfuscation;
+    mutable std::string m_value;
 };
 
 /** A LevelDB database, after Bitcoin Core's DBWrapper: the constructor opens
@@ -124,7 +137,10 @@ public:
      *  wrapper owns, 0 leaving LevelDB's own 8 MiB. ForCache sizes the write
      *  buffer and the block cache from the memory given to the database.
      *  Compression is none whatever the build machine has, so any build
-     *  reads what any other wrote. */
+     *  reads what any other wrote. With obfuscate, a new database draws a
+     *  random 8-byte key and masks every value with it, as Bitcoin Core does
+     *  for its chainstate, and a database that holds data but no key is
+     *  refused. A database with a key is read with it either way. */
     struct Options {
         bool create_if_missing{true};
         bool error_if_exists{false};
@@ -134,6 +150,7 @@ public:
         size_t max_file_size{32u << 20};
         int bloom_bits_per_key{10};
         size_t block_cache_size{8u << 20};
+        bool obfuscate{false};
 
         /** The defaults, with cache_bytes of memory split as Bitcoin Core
          *  splits it: half to the block cache, and a quarter to the write
@@ -141,7 +158,9 @@ public:
         static Options ForCache(size_t cache_bytes) noexcept;
     };
 
-    /** Open or create the database at path. Throws DBError when it cannot. */
+    /** Open or create the database at path. Throws DBError when it cannot,
+     *  and when its obfuscation key is malformed or, with obfuscate, absent
+     *  from a database that holds data. */
     explicit DBWrapper(const std::string& path, const Options& options);
     /** Open with the default Options. Defined out of line: Options{} is not
      *  nameable inside the class, whose defaults are not ready before the
@@ -164,7 +183,8 @@ public:
     /** Apply a batch of writes to this database, together or not at all.
      *  Throws DBError on failure; the batch keeps its writes either way. With
      *  sync the write is flushed through to stable storage first, as the
-     *  block index needs and the coins do not. */
+     *  block index needs and the coins do not. Throws std::logic_error for a
+     *  batch made for a database with another obfuscation key. */
     void WriteBatch(DBBatch& batch, bool sync = false);
     /** An iterator over this database. It is on no key until a Seek. */
     DBIterator MakeIterator() const;
@@ -172,6 +192,8 @@ public:
      *  take: LevelDB's estimate from its tables, so roughly, and without
      *  what is still in the write buffer. */
     size_t EstimateSize(std::string_view begin, std::string_view end) const;
+    /** The key the values are masked with; all zeros when they are not. */
+    const Obfuscation& GetObfuscation() const noexcept { return m_obfuscation; }
 
 private:
     // The block cache and the filter policy, when the Options ask for them,
@@ -181,6 +203,7 @@ private:
     std::unique_ptr<leveldb::Cache> m_block_cache;
     std::unique_ptr<const leveldb::FilterPolicy> m_filter_policy;
     std::unique_ptr<leveldb::DB> m_db;
+    Obfuscation m_obfuscation;
 };
 
 } // namespace flow

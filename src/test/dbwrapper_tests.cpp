@@ -10,10 +10,15 @@
 // works in a temporary directory of its own.
 
 #include <test/util/framework.h>
+#include <test/util/rawdb.h>
 #include <test/util/tempdir.h>
 
 #include <dbwrapper.h>
+#include <util/obfuscation.h>
 
+#include <algorithm>
+#include <array>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -21,7 +26,7 @@
 #include <vector>
 
 using namespace flow;
-using flow::test::TempDir;
+using namespace flow::test;
 
 namespace {
 
@@ -97,6 +102,77 @@ FLOW_TEST(dbwrapper, options_for_cache_and_estimate_size)
     const size_t inside = db.EstimateSize("a", "c");
     FLOW_CHECK(inside >= 500'000 && inside <= 1'100'000);
     FLOW_CHECK_EQUAL(db.EstimateSize("c", "d"), 0u);
+}
+
+FLOW_TEST(dbwrapper, obfuscation)
+{
+    // A new database asked to mask its values draws a random key and keeps
+    // it, unmasked, under Bitcoin Core's record. Every other value lies on
+    // disk masked, and reads and iterators see it plain; reopened without
+    // obfuscate, the database is still read with its key.
+    const TempDir dir{"obfuscation"};
+    const std::string single{"the value of a single write"};
+    const std::string batched{"a value in a batch, longer than a word"};
+    std::array<uint8_t, 8> key{};
+    {
+        DBWrapper db{dir.Path(), DBWrapper::Options{.obfuscate = true}};
+        FLOW_CHECK(static_cast<bool>(db.GetObfuscation()));
+        std::ranges::copy(db.GetObfuscation().Key(), key.begin());
+        db.Write("single", single);
+        DBBatch batch{db};
+        batch.Write("batched", batched);
+        db.WriteBatch(batch);
+        std::string value;
+        FLOW_CHECK(db.Read("single", value) && value == single);
+        FLOW_CHECK(db.Read("batched", value) && value == batched);
+        DBIterator it = db.MakeIterator();
+        it.Seek("a");
+        FLOW_CHECK(it.Valid() && it.Key() == "batched" && it.Value() == batched);
+        it.Next();
+        FLOW_CHECK(it.Valid() && it.Key() == "single" && it.Value() == single);
+    }
+    const std::map<std::string, std::string> raw = RawRecords(dir.Path());
+    const std::string key_bytes{reinterpret_cast<const char*>(key.data()), key.size()};
+    FLOW_CHECK_EQUAL(raw.size(), 3u);
+    FLOW_CHECK(raw.at(OBFUSCATION_KEY_RECORD) == "\x08" + key_bytes);
+    FLOW_CHECK(raw.at("single") == Masked(single, key) && raw.at("single") != single);
+    FLOW_CHECK(raw.at("batched") == Masked(batched, key));
+    {
+        DBWrapper db{dir.Path()};
+        FLOW_CHECK(db.GetObfuscation() == Obfuscation{key});
+        std::string value;
+        FLOW_CHECK(db.Read("single", value) && value == single);
+    }
+    // Not asked to, a database keeps no key; asked to, one that already
+    // holds data and no key is refused, and so is a key record of the
+    // wrong size or with the wrong length before the key.
+    const TempDir plain{"obfuscation_plain"};
+    {
+        DBWrapper db{plain.Path()};
+        FLOW_CHECK(!db.GetObfuscation());
+        db.Write("k", "v");
+    }
+    FLOW_CHECK(!RawRecords(plain.Path()).contains(OBFUSCATION_KEY_RECORD));
+    FLOW_CHECK_THROWS((DBWrapper{plain.Path(), DBWrapper::Options{.obfuscate = true}}), DBError);
+    const TempDir short_key{"obfuscation_short"}, bad_length{"obfuscation_length"};
+    RawWrite(short_key.Path(), OBFUSCATION_KEY_RECORD, "\x08" "1234567");
+    FLOW_CHECK_THROWS((DBWrapper{short_key.Path()}), DBError);
+    RawWrite(bad_length.Path(), OBFUSCATION_KEY_RECORD, "\x07" "12345678");
+    FLOW_CHECK_THROWS((DBWrapper{bad_length.Path()}), DBError);
+    // A batch masks with the key of the database it was made for, and only
+    // that database takes it: not another one, and not a batch made for none.
+    const TempDir dir_a{"obfuscation_a"}, dir_b{"obfuscation_b"};
+    DBWrapper db_a{dir_a.Path(), DBWrapper::Options{.obfuscate = true}};
+    DBWrapper db_b{dir_b.Path(), DBWrapper::Options{.obfuscate = true}};
+    DBBatch for_a{db_a};
+    for_a.Write("k", "v");
+    FLOW_CHECK_THROWS(db_b.WriteBatch(for_a), std::logic_error);
+    DBBatch for_none;
+    for_none.Write("k", "v");
+    FLOW_CHECK_THROWS(db_a.WriteBatch(for_none), std::logic_error);
+    db_a.WriteBatch(for_a);
+    std::string value;
+    FLOW_CHECK(db_a.Read("k", value) && value == "v" && !db_b.Read("k", value));
 }
 
 FLOW_TEST(dbwrapper, write_and_read)

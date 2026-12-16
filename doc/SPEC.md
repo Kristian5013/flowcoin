@@ -1009,6 +1009,28 @@ in silence. Compression is none whatever the build machine has, LevelDB's CMake
 is pinned to build without snappy, crc32c or tcmalloc, and LevelDB builds with
 RTTI on, which the sanitizers' vptr check needs in order to link.
 
+A database opened with `obfuscate` masks its values, as Bitcoin Core masks its
+chainstate's. One found empty draws a random 8-byte key and writes it,
+unmasked, under Bitcoin Core's record: the string "\0obfuscate_key" with its
+length before it, holding the key with its length before it. Every value
+written after is XORed with the key, repeated from the value's first byte, and
+unmasked as it is read, by `Read` or by an iterator; keys are not masked, so
+the records sort as they would without it. A database that has the record is
+read with its key whether `obfuscate` is asked for or not, as in Bitcoin Core,
+and a record that is not the length 8 followed by eight bytes is a `DBError`.
+Bitcoin Core leaves a database that holds data but no key unmasked, as its chainstates
+from before the key were; FlowCoin has none such to keep, and refuses one with
+`DBError`. A batch takes the key of the database it is made for and masks the
+values as they are put into it, so `WriteBatch` throws `std::logic_error` for a
+batch made for a database with another key, or made for none and given to one
+that has a key. The key lies next to the data, so the mask keeps nothing from
+anyone who can read the directory: it is there so that bytes from the chain,
+which anyone can choose, do not lie on disk as they came, for a virus scanner
+to find a signature in and quarantine a file of the node's. The XOR is
+`Obfuscation`, which takes eight bytes at a time and the position in its stream
+at which a piece starts, so that a stream masked in pieces is the stream
+masked at once.
+
 LevelDB maps up to 1,000 tables into memory, about 33 GB at 32 MiB a table,
 and keeps no mapped block in its block cache, which therefore serves only the
 tables past those. Every read of a coin parses its 4 KiB block again and,
@@ -1024,16 +1046,26 @@ first. The CRC therefore stays in software. bench_flowcoin measures the CRC,
 a coin read through `CoinsViewDB`, and a read through LevelDB with the check
 and without it.
 
-Implementation: `src/test/dbwrapper_tests.cpp` constructs and opens, reads and
-writes, batches, erases, clears and sizes a batch and writes one in sync,
-iterates forward, back and by seek, keeps binary keys whole, reopens, opens
-with the bloom filter and block cache turned off, sizes the options from a
-cache and estimates the size of a range, and fails a read on data
-rotted under it, an iteration on a rotted block, a read of a table removed from
-under an open database, and a write into the database's own removed directory.
-Those failures do not depend on file permissions, so they happen under root and
-in CI exactly as they do under a user. 23 typical slips in the wrapper were
-introduced one at a time, and each was caught.
+Implementation: `src/dbwrapper.{h,cpp}` and `src/util/obfuscation.h`.
+`src/test/dbwrapper_tests.cpp` constructs and opens, reads and writes,
+batches, erases, clears and sizes a batch and writes one in sync, iterates
+forward, back and by seek, keeps binary keys whole, reopens, opens with the
+bloom filter and block cache turned off, sizes the options from a cache and
+estimates the size of a range, and fails a read on data rotted under it, an
+iteration on a rotted block, a read of a table removed from under an open
+database, and a write into the database's own removed directory. Those
+failures do not depend on file permissions, so they happen under root and in
+CI exactly as they do under a user. It checks the masking on disk byte for
+byte: the key record, and values written alone and in a batch, which reads and
+iterators give back plain, as they do after a reopen without `obfuscate`; and
+it refuses a database with data but no key, a key record cut short or with the
+wrong length, and a batch made for another key or for none. 36 typical slips
+in the wrapper were introduced one at a time, and each was caught.
+`src/test/obfuscation_tests.cpp` checks `Obfuscation` against a byte-by-byte
+XOR at every offset into the key and at lengths across the word boundaries,
+and a stream masked in pieces at their offsets against the stream masked at
+once; 5 typical slips in it were introduced one at a time, and each was
+caught.
 
 The UTXO set is read and changed through views, after Bitcoin Core's
 coins.h. A `CoinsViewCache` sits over another view, a cache or the database,
@@ -1095,12 +1127,15 @@ in between over coins that the flush cut short may already have written, so it
 will add them without FRESH, as Bitcoin Core's `possible_overwrite` does. A
 record that does not parse is a `DBError`, as a read that fails is; Bitcoin
 Core's wrapper reads such a record as an absent key. Batches are written
-without sync, as in Bitcoin Core, and the coins are stored as they are,
-without Bitcoin Core's XOR obfuscation for now: it is to be decided together
-with the format of the block files.
+without sync, as in Bitcoin Core, and the values are masked, as Bitcoin Core
+masks its chainstate's: the coins database opens with `obfuscate` whatever
+options it is given, so a new one draws its key, and one that holds data but
+no key is refused.
 
 Implementation: `src/txdb.{h,cpp}`. `src/test/txdb_tests.cpp` checks the
-records on disk byte for byte; reading, writing and spending coins, directly
+records on disk byte for byte, unmasked with the key the database drew, and
+that a database with data but no key does not open; reading, writing and
+spending coins, directly
 and through a cache; a flush in 4 KiB batches, with the database between any
 two of them at no best block and naming the two blocks; a flush cut short,
 which survives a reopen, refuses a flush to another block, is cut short again
@@ -1109,7 +1144,7 @@ of the new block; records and keys that do not parse; the cursor, which visits
 every coin and nothing else; the size estimate, which leaves out what sorts
 next to the coins; and 20,000 random adds, spends and reads through a cache
 over the database, flushed and synced in 1 KiB batches and reopened more than
-a hundred times, against a reference map. 29 typical slips in the database
+a hundred times, against a reference map. 31 typical slips in the database
 were introduced one at a time, and each was caught.
 
 Undo data, after Bitcoin Core's undo.h, is what disconnecting a block needs

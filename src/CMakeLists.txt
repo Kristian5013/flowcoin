@@ -64,7 +64,7 @@ add_library(flowcoin_db STATIC
   dbwrapper.cpp
 )
 target_include_directories(flowcoin_db PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(flowcoin_db PUBLIC leveldb PRIVATE flowcoin_warnings)
+target_link_libraries(flowcoin_db PUBLIC leveldb flowcoin_util PRIVATE flowcoin_warnings)
 
 # The chainstate (SPEC, section 4): the views of the UTXO set, the cache over
 # them and the coins database beneath.

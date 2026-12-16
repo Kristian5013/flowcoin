@@ -26,6 +26,7 @@ add_executable(test_flowcoin
   crypto_slhdsa_tests.cpp
   dbwrapper_tests.cpp
   merkle_tests.cpp
+  obfuscation_tests.cpp
   pow_tests.cpp
   random_tests.cpp
   serialize_tests.cpp
