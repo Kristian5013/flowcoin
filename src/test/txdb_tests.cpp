@@ -337,10 +337,10 @@ FLOW_TEST(txdb, cursor)
 
 FLOW_TEST(txdb, estimate_size)
 {
-    // The size counts the coins' tables and nothing else: none at first,
-    // whatever sorts just before or after the coins. LevelDB moves its write
-    // buffer to a table only when a write finds it full, so the writes here
-    // go in small pieces.
+    // The size counts the coins' tables and nothing else: next to none at
+    // first, whatever sorts just before or after the coins. LevelDB moves its
+    // write buffer to a table only when a write finds it full, so the writes
+    // here go in small pieces.
     const TempDir dir{"txdb_size"};
     TestRng rng{"txdb size"};
     {
@@ -356,7 +356,13 @@ FLOW_TEST(txdb, estimate_size)
     }
     const CoinsViewDB::Options options{.batch_write_bytes = 16u << 10, .after_partial_write = {}};
     CoinsViewDB db{dir.Path(), DBWrapper::Options::ForCache(256u << 10), options};
-    FLOW_CHECK_EQUAL(db.EstimateSize(), 0u);
+    // LevelDB estimates from each table's index, and in a table that holds
+    // keys on both sides of the coins the separator after the last 'B'
+    // block is "C", which sorts among the coins: that block, about 5 KB,
+    // counts. How many tables hold both sides depends on when the
+    // background compaction ran, so the estimate is a few such blocks at
+    // most, against 500 KB on either side.
+    FLOW_CHECK(db.EstimateSize() < 100'000);
     std::map<OutPoint, Coin> coins;
     for (int i = 0; i < 10'000; ++i) coins.emplace(RandomOutPoint(rng), RandomCoin(rng));
     CoinsMap map = Changes(coins, {});
