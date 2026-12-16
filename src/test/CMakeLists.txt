@@ -10,6 +10,7 @@ add_executable(test_flowcoin
   block_tests.cpp
   chain_tests.cpp
   chainparams_tests.cpp
+  coin_tests.cpp
   constant_time_tests.cpp
   crypto_chacha20_tests.cpp
   crypto_chacha20poly1305_tests.cpp

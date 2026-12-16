@@ -20,10 +20,12 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -159,6 +161,120 @@ uint64_t ReadCompactSize(S& s, bool range_check = true)
     }
     if (range_check && n > MAX_SIZE) throw DeserializeError{"CompactSize above MAX_SIZE"};
     return n;
+}
+
+/** Write an integer as Bitcoin Core's varint: most significant byte first,
+ *  seven bits to a byte, the high bit set on every byte but the last. The
+ *  groups come off the bottom by the recurrence Core's varint uses, which is
+ *  why a height like 100000 takes three bytes here and five as a CompactSize. */
+template <WriteStream S>
+void WriteVarInt(S& s, uint64_t n)
+{
+    uint64_t groups[10];
+    size_t count = 0;
+    while (n > 0x7F) {
+        groups[count++] = n & 0x7F;
+        n = (n >> 7) - 1;
+    }
+    groups[count++] = n;
+    for (size_t i = count; i-- > 0;) {
+        uint8_t byte = static_cast<uint8_t>(groups[i]);
+        if (i != 0) byte |= 0x80;
+        s.write(std::span<const uint8_t>{&byte, 1});
+    }
+}
+
+/** Read Bitcoin Core's varint back, most significant first. The reconstruction
+ *  inverts the encoding's recurrence; a value too wide for uint64_t is an
+ *  error rather than a silent truncation. */
+template <ReadStream S>
+uint64_t ReadVarInt(S& s)
+{
+    uint64_t m = 0;
+    uint8_t byte = 0;
+    bool first = true;
+    do {
+        s.read(std::span<uint8_t>{&byte, 1});
+        const uint64_t group = byte & 0x7F;
+        if (first) {
+            m = group;
+            first = false;
+        } else {
+            if (m >= (UINT64_MAX >> 7)) throw DeserializeError{"varint overflow"};
+            m = ((m + 1) << 7) | group;
+        }
+    } while (byte & 0x80);
+    return m;
+}
+
+/** Bitcoin Core's compact amount: an amount's decimal zeros move into an
+ *  exponent, so 50 FLC is a single byte and the round amounts a chain is full
+ *  of stay short. The code is written as a varint. */
+template <WriteStream S, FixedWidthInteger T>
+void CompressAmount(S& s, T amount)
+{
+    if constexpr (std::is_signed_v<T>) assert(amount >= 0);
+    uint64_t n = static_cast<uint64_t>(amount);
+    uint64_t code = 0;
+    if (n != 0) {
+        int e = 0;
+        while (n % 10 == 0 && e < 9) { n /= 10; ++e; }
+        if (e < 9) {
+            const uint64_t d = n % 10;
+            n /= 10;
+            code = 1 + (n * 9 + d - 1) * 10 + e;
+        } else {
+            code = 1 + (n - 1) * 10 + 9;
+        }
+    }
+    WriteVarInt(s, code);
+}
+
+/** Read a compact amount back. A code whose amount does not fit in 64 bits
+ *  is an error: Bitcoin Core lets the multiplication wrap, which would give
+ *  that amount a second code. With the overflow refused, every code read is
+ *  the one CompressAmount writes, as the last digit before the zeros is never
+ *  0 and the exponent never passes 9. The caller judges the amount's range. */
+template <FixedWidthInteger T, ReadStream S>
+T DecompressAmount(S& s)
+{
+    constexpr uint64_t POWERS_OF_TEN[10] = {1, 10, 100, 1'000, 10'000, 100'000, 1'000'000, 10'000'000,
+                                            100'000'000, 1'000'000'000};
+    const uint64_t code = ReadVarInt(s);
+    if (code == 0) return static_cast<T>(0);
+    const uint64_t e = (code - 1) % 10;
+    const uint64_t rest = (code - 1) / 10;
+    const uint64_t mantissa = e < 9 ? (rest / 9) * 10 + (rest % 9) + 1 : rest + 1;
+    if (mantissa > UINT64_MAX / POWERS_OF_TEN[e]) throw DeserializeError{"compact amount overflow"};
+    return static_cast<T>(mantissa * POWERS_OF_TEN[e]);
+}
+
+/** An integer serialized as Bitcoin Core's VARINT, for a field inside
+ *  READWRITE(VARINT(field)): the wrapper holds a reference, const when
+ *  serializing a const object and not when unserializing, so one name serves
+ *  both. Reading checks the value fits the field's type. */
+template <typename T>
+struct VarInt {
+    T& value;
+};
+template <typename T>
+VarInt(T&) -> VarInt<T>;
+
+#define VARINT(value) ::flow::VarInt{value}
+
+template <WriteStream S, typename T>
+void Serialize(S& s, const VarInt<T>& varint)
+{
+    if constexpr (std::is_signed_v<T>) assert(varint.value >= 0);
+    WriteVarInt(s, static_cast<uint64_t>(varint.value));
+}
+
+template <ReadStream S, typename T>
+void Unserialize(S& s, VarInt<T>& varint)
+{
+    const uint64_t value = ReadVarInt(s);
+    if (value > static_cast<uint64_t>(std::numeric_limits<T>::max())) throw DeserializeError{"VARINT overflow"};
+    varint.value = static_cast<T>(value);
 }
 
 template <WriteStream S, FixedWidthInteger T>

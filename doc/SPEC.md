@@ -704,15 +704,33 @@ exceed 2^25, as in Bitcoin Core. A transaction is serialized as
 The txid covers the bytes up to and including the locktime, the wtxid
 covers all of them.
 
+A coin of the UTXO set (`src/primitives/coin.h`) is stored the way
+Bitcoin Core's coins database stores one: the amount as Core's compact
+amount, the program as it is (version, length, bytes), then height * 2 +
+coinbase as a varint. The compact amount moves an amount's decimal zeros
+into an exponent, so 50 FLC is one byte. The varint is Core's, most
+significant byte first and seven bits to a byte, so a height of 100,000
+takes three bytes where a CompactSize would take five. Height and flag
+share a uint32_t, so a height runs to 2^31 - 1, some forty thousand years
+of blocks. A v0 coinbase of 50 FLC is 38 bytes, where an int64 amount and
+a uint32_t height would take 46. Reading refuses an amount outside
+MoneyRange, a code wider than a uint32_t, and a compact amount whose
+decoding overflows 64 bits; Core's decoder lets that one wrap into a
+second code for a smaller amount, so here every code read is the one the
+encoder writes.
+
 Implementation: `src/serialize.h`, after Bitcoin Core's, with the streams
 in `src/streams.h`, `HashWriter` in `src/hash.h` and `uint256` in
 `src/uint256.h`. A vector is read in pieces of at most 5 MB, so a false
 length makes a node allocate no more than the data it received plus 5 MB.
-The tests check exact encodings and the refusal of non-canonical
+The tests check exact encodings, the varint and the compact amount against
+the vectors of Bitcoin Core's tests, and the refusal of non-canonical
 CompactSize and bool values. Of 20,000 damaged encodings, every one the
 reader accepts is written back byte for byte, so no value has two
-encodings. 31 typical slips were introduced one at a time, and each was
-caught.
+encodings, and of 200,000 compact amount codes, every one the reader
+accepts is the code its amount compresses to. 31 typical slips
+in the serialization, and 25 in the varint, the compact amount and the
+coin, were introduced one at a time, and each was caught.
 
 ### 3.5 Throughput and storage
 
