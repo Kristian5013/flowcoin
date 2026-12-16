@@ -2,9 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit
 
-// The dbwrapper (doc/SPEC.md, section 4): batched writes and iterators over
-// the vendored LevelDB, the storage of the block index, the UTXO set and the
-// coins. After Bitcoin Core's dbwrapper, narrowed to what the chainstate
+// The dbwrapper (doc/SPEC.md, section 4): the FlowCoin face over the vendored
+// LevelDB. After Bitcoin Core's dbwrapper, narrowed to what the chainstate
 // needs; it grows with steps 3b to 3d.
 
 #ifndef FLOWCOIN_DBWRAPPER_H
@@ -19,15 +18,26 @@
 
 #include <cstddef>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
 namespace flow {
 
+/** A database failure that is not a missing key: a read, write or flush that
+ *  the database could not carry out. The chainstate stops on it, as a node
+ *  stops on Bitcoin Core's dbwrapper_error, rather than carrying on as if the
+ *  key were simply absent. */
+class DBError : public std::runtime_error
+{
+public:
+    explicit DBError(const std::string& message) : std::runtime_error{message} {}
+};
+
 /** One atomic batch of writes: the puts and erases accumulated between
- *  MakeBatch and Flush, applied together or not at all, after Bitcoin
- *  Core's DBBatch. A batch is move-only and belongs to the DBWrapper it came
- *  from, so it must be flushed before that wrapper is closed. */
+ *  WriteBatch calls, applied together or not at all, after Bitcoin Core's
+ *  CDBBatch. A batch is move-only and holds no reference to a database, so it
+ *  outlives the DBWrapper it is applied with and can be made before it. */
 class DBBatch
 {
 public:
@@ -42,25 +52,20 @@ public:
     void Write(std::string_view key, std::string_view value);
     /** Queue the erasure of key. */
     void Erase(std::string_view key);
-    /** Whether nothing has been queued since the batch was made. */
+    /** Whether nothing has been queued. */
     bool Empty() const noexcept { return !m_queued; }
-
-    /** Apply the batch to the database it came from. False when the database
-     *  is gone or the write failed; the batch keeps its writes either way. */
-    bool Flush();
 
 private:
     friend class DBWrapper;
-    DBBatch(std::unique_ptr<leveldb::WriteBatch> batch, leveldb::DB* db) noexcept;
-    std::unique_ptr<leveldb::WriteBatch> m_batch;
-    leveldb::DB* m_db{nullptr};
+    std::unique_ptr<leveldb::WriteBatch> m_batch{std::make_unique<leveldb::WriteBatch>()};
     bool m_queued{false};
 };
 
 /** An ordered cursor over a database, after Bitcoin Core's DBIterator. The
  *  keys and values it returns are views into the iterator, valid until the
- *  next Seek, Next or Prev. An iterator must not outlive the DBWrapper it
- *  came from. */
+ *  next Seek, Next or Prev. An iterator borrows the database it was made
+ *  from: it must be destroyed before that DBWrapper, or LevelDB trips an
+ *  assert on the way down. */
 class DBIterator
 {
 public:
@@ -78,7 +83,7 @@ public:
     void Next();
     void Prev();
     /** Whether the iterator sits on a key. False once it has run off either
-     *  end, and false for an iterator of a database that is not open. */
+     *  end, and false for an iterator that was moved from. */
     bool Valid() const;
     /** The key and value at the iterator, empty when it is not Valid. */
     std::string_view Key() const;
@@ -90,54 +95,52 @@ private:
     std::unique_ptr<leveldb::Iterator> m_iter;
 };
 
-/** A LevelDB database: open it, read a key, write a batch, iterate it. The
- *  storage of the chainstate (doc/SPEC.md, section 4), after Bitcoin Core's
- *  DBWrapper. */
+/** A LevelDB database, after Bitcoin Core's DBWrapper: the constructor opens
+ *  it and throws DBError when it cannot, and there is no Close, so a database
+ *  lives exactly as long as the wrapper that holds it. The storage of the
+ *  chainstate (doc/SPEC.md, section 4). */
 class DBWrapper
 {
 public:
-    DBWrapper() = default;
+    /** How to open the database. create_if_missing makes a new one at a path
+     *  that is not there yet; error_if_exists refuses one that is. The rest
+     *  are LevelDB's own tuning knobs at LevelDB's own defaults: 1000 open
+     *  files, which is what Bitcoin Core leaves on 64-bit, and a 4 MiB write
+     *  buffer. Compression is none whatever the build machine happens to have,
+     *  set here so that any build reads what any other wrote. */
+    struct Options {
+        bool create_if_missing{true};
+        bool error_if_exists{false};
+        bool paranoid_checks{true};
+        size_t write_buffer_size{4u << 20};
+        int max_open_files{1000};
+    };
+
+    /** Open or create the database at path. Throws DBError when it cannot. */
+    explicit DBWrapper(const std::string& path, const Options& options);
+    /** Open with the default Options. Defined out of line: Options{} is not
+     *  nameable inside the class, whose defaults are not ready before the
+     *  enclosing class is complete. */
+    explicit DBWrapper(const std::string& path);
+
     ~DBWrapper();
     DBWrapper(DBWrapper&&) noexcept;
     DBWrapper& operator=(DBWrapper&&) noexcept;
     DBWrapper(const DBWrapper&) = delete;
     DBWrapper& operator=(const DBWrapper&) = delete;
 
-    /** How to open the database. create_if_missing makes a new one at a path
-     *  that is not there yet; error_if_exists refuses one that is. The rest
-     *  are LevelDB's own tuning knobs at their defaults. */
-    struct Options {
-        bool create_if_missing{true};
-        bool error_if_exists{false};
-        bool paranoid_checks{true};
-        size_t write_buffer_size{4u << 20};
-        int max_open_files{-1};
-    };
-
-    /** Open or create the database at path. False when it cannot be opened,
-     *  which Close also reports through IsOpen. Closes any database this
-     *  wrapper already holds. */
-    bool Open(const std::string& path, const Options& options);
-    /** Open with the default Options. A default argument could not name
-     *  Options{} here, whose defaults are not ready before the enclosing
-     *  class is complete; the body of this member is. */
-    bool Open(const std::string& path) { return Open(path, Options{}); }
-    /** Close the database, invalidating its batches and iterators. */
-    void Close();
-    bool IsOpen() const noexcept { return m_db != nullptr; }
-
-    /** Read key into value. False when the key is absent or the read fails;
-     *  value is untouched then. */
+    /** Read key into value. False when the key is absent, and value is
+     *  untouched then; DBError when the read fails, and value is untouched
+     *  then too. An unreadable coin is a failure, not an absent one. */
     bool Read(std::string_view key, std::string& value) const;
-    /** Write one key, on its own and atomically. */
-    bool Write(std::string_view key, std::string_view value);
-    /** Erase one key, on its own and atomically. */
-    bool Erase(std::string_view key);
-
-    /** A batch of writes against this database. */
-    DBBatch MakeBatch();
-    /** An iterator over this database, at its first key until moved. Empty
-     *  when the database is not open. */
+    /** Write one key, on its own and atomically. Throws DBError on failure. */
+    void Write(std::string_view key, std::string_view value);
+    /** Erase one key, on its own and atomically. Throws DBError on failure. */
+    void Erase(std::string_view key);
+    /** Apply a batch of writes to this database, together or not at all.
+     *  Throws DBError on failure; the batch keeps its writes either way. */
+    void WriteBatch(DBBatch& batch);
+    /** An iterator over this database, at its first key until moved. */
     DBIterator MakeIterator();
 
 private:

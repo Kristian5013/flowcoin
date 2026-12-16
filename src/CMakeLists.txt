@@ -11,7 +11,17 @@ add_subdirectory(crypto)
 set(LEVELDB_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(LEVELDB_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
 set(LEVELDB_INSTALL OFF CACHE BOOL "" FORCE)
+# The storage format must not depend on what the build machine happens to
+# have: no snappy (the dbwrapper sets kNoCompression, as Bitcoin Core does),
+# and no system crc32c or tcmalloc.
+set(HAVE_SNAPPY OFF CACHE BOOL "" FORCE)
+set(HAVE_CRC32C OFF CACHE BOOL "" FORCE)
+set(HAVE_TCMALLOC OFF CACHE BOOL "" FORCE)
 add_subdirectory(leveldb)
+# LevelDB's own CMake builds with -fno-rtti, but the sanitizers' vptr check
+# needs typeinfo for leveldb::DB and leveldb::Iterator to link, and Bitcoin
+# Core builds its LevelDB with RTTI too.
+target_compile_options(leveldb PRIVATE -frtti)
 
 # The RNG (random.h), uint256, the bech32 codec and string helpers. The
 # serialization headers (serialize.h, streams.h, hash.h) need no sources.

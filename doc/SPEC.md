@@ -938,18 +938,28 @@ it alone, and its CMake builds the library with its tests, benchmarks and
 install turned off.
 
 The chainstate reaches LevelDB only through `src/dbwrapper.{h,cpp}`, after
-Bitcoin Core's dbwrapper and narrowed to what the chainstate needs: a
-`DBWrapper` that owns the database, a move-only `DBBatch` whose writes are
-applied together at `Flush`, and a `DBIterator` whose keys and values are
-views into the iterator. LevelDB's `Status` and `Slice` stay behind it, and
-the chainstate works with `bool` and `string_view`. An iterator and a batch
-belong to the wrapper that made them: the iterator must not outlive the
-wrapper, and the batch must be flushed before it is closed.
+Bitcoin Core's dbwrapper and narrowed to what the chainstate needs. A
+`DBWrapper`'s constructor opens the database and throws `DBError` when it
+cannot, and there is no Close: a database lives exactly as long as the wrapper
+that holds it. A move-only `DBBatch` accumulates writes and the wrapper applies
+one with `WriteBatch`; a batch holds no reference to a database, so it outlives
+the wrapper it was made for. A `DBIterator`'s keys and values are views into
+the iterator, and an iterator borrows the database, so it must be destroyed
+before the wrapper or LevelDB trips an assert on the way down. LevelDB's
+`Status` and `Slice` stay behind the wrapper, and the chainstate works with
+`bool`, `string_view` and `DBError`.
 
-Implementation: `src/test/dbwrapper_tests.cpp` opens and closes, reads and
+`Read` returns false for a missing key and throws `DBError` for any other
+failure, so a coin the database could not read is never mistaken for a spent
+one; `Write`, `Erase` and `WriteBatch` throw the same way. Compression is none
+whatever the build machine happens to have, LevelDB's CMake is pinned to build
+without snappy, crc32c or tcmalloc, and LevelDB builds with RTTI on, which the
+sanitizers' vptr check needs in order to link.
+
+Implementation: `src/test/dbwrapper_tests.cpp` constructs and opens, reads and
 writes, batches and erases, iterates forward, back and by seek, keeps binary
-keys whole, reopens, and works a closed database. 14 typical slips in the
-wrapper were introduced one at a time, and each was caught.
+keys whole, reopens, and fails a read and a write on purpose. 15 typical slips
+in the wrapper were introduced one at a time, and each was caught.
 
 ## 5. P2P network
 

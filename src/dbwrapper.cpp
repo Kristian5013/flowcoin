@@ -3,9 +3,8 @@
 // file LICENSE or https://opensource.org/license/mit
 
 // The dbwrapper (doc/SPEC.md, section 4): the FlowCoin face over the vendored
-// LevelDB. It owns the database, a batch of writes and an iterator, and turns
-// LevelDB's Status and Slice into the bool and string_view the chainstate
-// works with.
+// LevelDB. It owns the database and turns LevelDB's Status and Slice into the
+// bool, string_view and DBError the chainstate works with.
 
 #include <dbwrapper.h>
 
@@ -20,14 +19,16 @@ leveldb::Slice ToSlice(std::string_view view)
     return leveldb::Slice(view.data(), view.size());
 }
 
+// A status that is not ok is a failure of the database, not an absent key:
+// the chainstate stops on it instead of carrying on.
+void RaiseOnFailure(const leveldb::Status& status)
+{
+    if (!status.ok()) throw DBError{status.ToString()};
+}
+
 } // namespace
 
 // DBBatch
-
-DBBatch::DBBatch(std::unique_ptr<leveldb::WriteBatch> batch, leveldb::DB* db) noexcept
-    : m_batch{std::move(batch)}, m_db{db}
-{
-}
 
 DBBatch::~DBBatch() = default;
 DBBatch::DBBatch(DBBatch&&) noexcept = default;
@@ -45,13 +46,6 @@ void DBBatch::Erase(std::string_view key)
     assert(m_batch);
     m_batch->Delete(ToSlice(key));
     m_queued = true;
-}
-
-bool DBBatch::Flush()
-{
-    if (!m_batch || !m_db) return false;
-    const leveldb::WriteOptions options;
-    return m_db->Write(options, m_batch.get()).ok();
 }
 
 // DBIterator
@@ -110,60 +104,63 @@ std::string_view DBIterator::Value() const
 
 // DBWrapper
 
-DBWrapper::~DBWrapper() = default;
-DBWrapper::DBWrapper(DBWrapper&&) noexcept = default;
-DBWrapper& DBWrapper::operator=(DBWrapper&&) noexcept = default;
-
-bool DBWrapper::Open(const std::string& path, const Options& options)
+DBWrapper::DBWrapper(const std::string& path, const Options& options)
 {
-    Close();
     leveldb::Options loptions;
     loptions.create_if_missing = options.create_if_missing;
     loptions.error_if_exists = options.error_if_exists;
     loptions.paranoid_checks = options.paranoid_checks;
     loptions.write_buffer_size = options.write_buffer_size;
     loptions.max_open_files = options.max_open_files;
+    // No compression, as in Bitcoin Core: a database one build writes is
+    // readable by any other, whether or not that build machine has snappy.
+    loptions.compression = leveldb::kNoCompression;
     leveldb::DB* opened = nullptr;
     const leveldb::Status status = leveldb::DB::Open(loptions, path, &opened);
-    if (!status.ok()) return false;
+    if (!status.ok()) throw DBError{status.ToString()};
     m_db.reset(opened);
-    return true;
 }
 
-void DBWrapper::Close()
+// Defined out of line: Options{} is not nameable inside the class.
+DBWrapper::DBWrapper(const std::string& path) : DBWrapper(path, Options{})
 {
-    m_db.reset();
 }
+
+DBWrapper::~DBWrapper() = default;
+DBWrapper::DBWrapper(DBWrapper&&) noexcept = default;
+DBWrapper& DBWrapper::operator=(DBWrapper&&) noexcept = default;
 
 bool DBWrapper::Read(std::string_view key, std::string& value) const
 {
-    if (!m_db) return false;
     const leveldb::ReadOptions options;
-    return m_db->Get(options, ToSlice(key), &value).ok();
+    const leveldb::Status status = m_db->Get(options, ToSlice(key), &value);
+    // An absent key is a false; a read the database could not carry out is an
+    // error, and the chainstate must not read a failed coin as a spent one.
+    if (!status.ok() && !status.IsNotFound()) throw DBError{status.ToString()};
+    return status.ok();
 }
 
-bool DBWrapper::Write(std::string_view key, std::string_view value)
+void DBWrapper::Write(std::string_view key, std::string_view value)
 {
-    if (!m_db) return false;
     const leveldb::WriteOptions options;
-    return m_db->Put(options, ToSlice(key), ToSlice(value)).ok();
+    RaiseOnFailure(m_db->Put(options, ToSlice(key), ToSlice(value)));
 }
 
-bool DBWrapper::Erase(std::string_view key)
+void DBWrapper::Erase(std::string_view key)
 {
-    if (!m_db) return false;
     const leveldb::WriteOptions options;
-    return m_db->Delete(options, ToSlice(key)).ok();
+    RaiseOnFailure(m_db->Delete(options, ToSlice(key)));
 }
 
-DBBatch DBWrapper::MakeBatch()
+void DBWrapper::WriteBatch(DBBatch& batch)
 {
-    return DBBatch{std::make_unique<leveldb::WriteBatch>(), m_db.get()};
+    assert(batch.m_batch);
+    const leveldb::WriteOptions options;
+    RaiseOnFailure(m_db->Write(options, batch.m_batch.get()));
 }
 
 DBIterator DBWrapper::MakeIterator()
 {
-    if (!m_db) return DBIterator{};
     const leveldb::ReadOptions options;
     return DBIterator{std::unique_ptr<leveldb::Iterator>(m_db->NewIterator(options))};
 }
