@@ -633,7 +633,8 @@ is the part of block validation to speed up first (section 7, step 3).
   extranonce or a pool's tag.
 - Every transaction, whatever the chain holds, has at least one input and
   one output, is no larger than a block, and spends no outpoint twice.
-- Addresses: bech32m with HRP `flc` (mainnet), `tflc` (testnet), `rflc` (regtest).
+- Addresses: bech32m with HRP `flc` (mainnet), `tflc` (testnet), `rflc`
+  (regtest); section 3.10 specifies them.
 
 Implementation: `src/primitives/transaction.h` and
 `src/consensus/tx_check.cpp`, after Bitcoin Core's. A `Transaction`
@@ -869,6 +870,56 @@ with an independent cSHAKE256, and check that it follows the rules of
 section 3.1 and anchors the schedule of section 3.7. Eight typical
 slips in the parameters were introduced one at a time, and each was
 caught.
+
+### 3.10 Addresses
+
+- An address is the Bech32m encoding (BIP 350) of a witness program under
+  the human-readable part of its chain: `flc` for mainnet, `tflc` for
+  testnet and `rflc` for regtest (section 3.2). It is an encoding, not a
+  consensus rule; what a program means is the witness rules' (section 2.3),
+  and an address decodes to any program the format holds.
+- The encoding: the witness version as a single 5-bit value, the program
+  regrouped from 8 to 5 bits, and a 6-character Bech32m checksum, the
+  constant 0x2bc830a3 that BIP 350 puts in place of Bech32's 1. FlowCoin has
+  no Bech32 legacy, so every address, a version 0 included, is Bech32m.
+- An address holds a version 0 to 16, the range BIP 350 assigns. A version 0
+  program is a pay-to-public-key of 32 bytes and a version 1 a script hash;
+  2 to 16 are reserved for the signature schemes a soft fork may add. A
+  program of version 17 to 255 is valid but has no address; the 5-bit field
+  holds up to 31, so raising this bound needs no fork.
+- The program is 2 to 64 bytes, the range of section 3.2. The address layer
+  does not judge it: a version 0 of 2 bytes encodes and decodes, though no
+  witness spends it.
+- FlowCoin sets its own length limit, 115 characters, the longest address
+  any of its human-readable parts allows: 4 for the part, 1 for the
+  separator, 1 for the version, 103 for a 64-byte program and 6 for the
+  checksum. BIP 173 limits a string to 90, which covers Bitcoin's programs
+  of at most 40 bytes; FlowCoin keeps its whole 2 to 64 byte range
+  addressable instead. The checksum is the same BCH code either way: it
+  detects up to 4 errors within a window of 89 characters and up to 3 within
+  1023, and BIP 352 already encodes silent payments to 1023 with it. The
+  limit is an encoding choice, and it changes without a fork.
+- Decoding accepts a string of one case in either case: the BIP 173
+  reference lowercases it, so an upper-case address, as a QR code holds one,
+  is the address of its lower-case form. A mixed case is not an address. The
+  human-readable part must be the chain's and the checksum must be a
+  Bech32m one.
+- The address of the genesis output and of a script hash, from the test
+  vectors:
+
+      v0  flc1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq2gd2u7
+      v1  flc1pq5jyxc5p5zlaalgu8dd8nx9h6m63gv6jwxg2lnhdps4556vg5lrqrpasrp
+
+Implementation: `src/bech32.{h,cpp}`, the codec after Bitcoin Core's, and
+`src/script/address.{h,cpp}`, the addresses. The tests check the codec
+against the valid and invalid vectors of BIP 350 and against the Bech32
+checksum of BIP 173, the convertbits at their padding, the case rules and
+the length limit, and the addresses by round-tripping every program at the
+bounds of the version and of the program on all three chains and against the
+vectors of `src/test/data/bech32m_vectors.txt`, which
+`contrib/testgen/gen_bech32m_vectors.py` writes from a Python Bech32m that
+checks itself against the BIP first. 13 typical slips in the codec and the
+addresses were introduced one at a time, and each was caught.
 
 ## 4. Storage
 

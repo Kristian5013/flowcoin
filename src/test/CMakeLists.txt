@@ -4,7 +4,9 @@
 
 add_executable(test_flowcoin
   main.cpp
+  address_tests.cpp
   arith_uint256_tests.cpp
+  bech32_tests.cpp
   block_tests.cpp
   chain_tests.cpp
   chainparams_tests.cpp
@@ -36,6 +38,7 @@ target_link_libraries(test_flowcoin PRIVATE
 embed_test_data(test_flowcoin
   arith_uint256_vectors.txt
   asert_vectors.txt
+  bech32m_vectors.txt
   bip324_packets.txt
   hmac_sha3_acvp.txt
   mlkem768_acvp.txt
