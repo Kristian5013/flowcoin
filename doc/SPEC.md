@@ -931,6 +931,26 @@ addresses were introduced one at a time, and each was caught.
 - Block index and UTXO set (chainstate) in LevelDB, vendored and pinned in the
   repository. In-memory UTXO cache with batched flushes.
 
+The pin is `src/leveldb`: a snapshot of the copy Bitcoin Core itself vendors,
+bitcoin-core/leveldb-subtree at `e267773` on its `bitcoin-fork` branch, minus
+`.github` and `.gitignore`. It keeps its own license and style, the lint leaves
+it alone, and its CMake builds the library with its tests, benchmarks and
+install turned off.
+
+The chainstate reaches LevelDB only through `src/dbwrapper.{h,cpp}`, after
+Bitcoin Core's dbwrapper and narrowed to what the chainstate needs: a
+`DBWrapper` that owns the database, a move-only `DBBatch` whose writes are
+applied together at `Flush`, and a `DBIterator` whose keys and values are
+views into the iterator. LevelDB's `Status` and `Slice` stay behind it, and
+the chainstate works with `bool` and `string_view`. An iterator and a batch
+belong to the wrapper that made them: the iterator must not outlive the
+wrapper, and the batch must be flushed before it is closed.
+
+Implementation: `src/test/dbwrapper_tests.cpp` opens and closes, reads and
+writes, batches and erases, iterates forward, back and by seek, keeps binary
+keys whole, reopens, and works a closed database. 14 typical slips in the
+wrapper were introduced one at a time, and each was caught.
+
 ## 5. P2P network
 
 - Transport: ML-KEM-768 handshake (initiator sends the encapsulation key,

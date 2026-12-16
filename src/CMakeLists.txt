@@ -5,6 +5,14 @@
 # The cryptography: Keccak, SHA-3, ChaCha20-Poly1305, SLH-DSA and ML-KEM.
 add_subdirectory(crypto)
 
+# LevelDB, Bitcoin Core's vendored copy pinned in src/leveldb (SPEC, section
+# 4). Its own CMake builds the leveldb library; FlowCoin turns off its tests,
+# benchmarks and install, and its storage goes through the dbwrapper below.
+set(LEVELDB_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(LEVELDB_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+set(LEVELDB_INSTALL OFF CACHE BOOL "" FORCE)
+add_subdirectory(leveldb)
+
 # The RNG (random.h), uint256, the bech32 codec and string helpers. The
 # serialization headers (serialize.h, streams.h, hash.h) need no sources.
 add_library(flowcoin_util STATIC
@@ -39,6 +47,14 @@ add_library(flowcoin_consensus STATIC
 )
 target_include_directories(flowcoin_consensus PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(flowcoin_consensus PUBLIC flowcoin_util flowcoin_crypto PRIVATE flowcoin_slhdsa flowcoin_warnings)
+
+# The dbwrapper (dbwrapper.h): batched writes and iterators over LevelDB, the
+# storage of the block index, the UTXO set and the coins (SPEC, section 4).
+add_library(flowcoin_db STATIC
+  dbwrapper.cpp
+)
+target_include_directories(flowcoin_db PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(flowcoin_db PUBLIC leveldb PRIVATE flowcoin_warnings)
 
 if(FLOWCOIN_BUILD_TESTS)
   add_subdirectory(test)

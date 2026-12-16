@@ -92,6 +92,8 @@ def main():
     for path in sorted(set(paths)):
         if not os.path.isfile(path) or path.endswith(BINARY):
             continue
+        if path.startswith("src/leveldb/"):
+            continue  # the vendored LevelDB keeps its own license and style
         with open(path, "rb") as f:
             data = f.read()
         lines = check_text(path, data, problems)
