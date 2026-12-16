@@ -23,6 +23,7 @@ still need a final decision.
 | P2P key encapsulation    | ML-KEM-768                              | FIPS 203        |
 | P2P AEAD                 | ChaCha20-Poly1305                       | RFC 8439        |
 | Random numbers           | cSHAKE256 pool, ChaCha20 (section 2.7)  | SP 800-185, RFC 8439 |
+| Node-local hash tables   | SipHash-2-4, a key per node (section 2.8) | SipHash (2012) |
 
 ### 2.1 Keccak
 
@@ -497,6 +498,23 @@ RDRAND takes 284 of the 482 ns of `GetRandBytes`, a cost Bitcoin Core
 accepts too. Code that needs many random values takes them from a
 FastRandomContext, which needs no lock or system call after seeding
 itself once.
+
+
+### 2.8 Hash tables
+
+The node's in-memory hash tables whose keys peers choose, first the UTXO
+cache (section 4), hash their keys with SipHash-2-4 (Aumasson and
+Bernstein, 2012) under a 128-bit key the node draws at random, as Bitcoin
+Core does: without the key nobody can grind outpoints into one bucket and
+slow every lookup. It is not a consensus hash, and no peer sees its output.
+
+Implementation: `src/crypto/siphash.{h,cpp}`, after Bitcoin Core's, with
+`SipHashUint256Extra` hashing an outpoint, a txid and an index, in one
+pass. The tests check the 64 vectors of the SipHash reference as OpenSSL
+4.0.3 computes them, the same messages written in pieces and in words,
+and `SipHashUint256Extra` against the general hasher. 19 typical slips
+were introduced one at a time, and each was caught. An outpoint hashes in
+12.5 ns (65 cycles) on one core of the Core Ultra 9 275HX.
 
 ## 3. Consensus
 

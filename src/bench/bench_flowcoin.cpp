@@ -23,6 +23,7 @@
 #include <crypto/mlkem/mlkem.h>
 #include <crypto/poly1305.h>
 #include <crypto/sha3.h>
+#include <crypto/siphash.h>
 #include <crypto/slhdsa/slhdsa.h>
 #include <pow.h>
 #include <primitives/block.h>
@@ -150,6 +151,17 @@ int main(int argc, char** argv)
             bench::DoNotOptimize(out.data());
         }, 1.0, 5);
         bench::PrintRow(name, r, static_cast<double>(out.size()));
+    }
+    // SipHash-2-4 of an outpoint, the hash of every UTXO cache lookup.
+    if (const std::string name = "SipHash-2-4: an outpoint (txid and index)"; want(name)) {
+        uint256 txid;
+        txid.data()[0] = 0x11;
+        uint64_t acc = 0;
+        const auto r = bench::Measure(counter, [&](uint64_t n) {
+            for (uint64_t i = 0; i < n; ++i) acc += SipHashUint256Extra(0x0123, 0x4567, txid, static_cast<uint32_t>(i));
+            bench::DoNotOptimize(&acc);
+        });
+        bench::PrintRow(name, r);
     }
     // Transactions: a payment with one input, whose witness is an SLH-DSA
     // signature, and two outputs to v0 programs.

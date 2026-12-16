@@ -20,6 +20,7 @@ add_executable(test_flowcoin
   crypto_mlkem_tests.cpp
   crypto_poly1305_tests.cpp
   crypto_sha3_tests.cpp
+  crypto_siphash_tests.cpp
   crypto_slhdsa_internal_tests.cpp
   crypto_slhdsa_tests.cpp
   dbwrapper_tests.cpp

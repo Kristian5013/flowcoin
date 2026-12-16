@@ -3,7 +3,7 @@
 # file LICENSE or https://opensource.org/license/mit
 
 # Keccak-f[1600] with its back ends, SHA-3, SHAKE and cSHAKE, HMAC-SHA3,
-# PBKDF2, ChaCha20, Poly1305 and the AEAD built from them.
+# PBKDF2, ChaCha20, Poly1305 and the AEAD built from them, and SipHash.
 add_library(flowcoin_crypto STATIC
   chacha20.cpp
   chacha20poly1305.cpp
@@ -13,6 +13,7 @@ add_library(flowcoin_crypto STATIC
   keccak.cpp
   poly1305.cpp
   sha3.cpp
+  siphash.cpp
 )
 target_include_directories(flowcoin_crypto PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(flowcoin_crypto PRIVATE flowcoin_warnings)
