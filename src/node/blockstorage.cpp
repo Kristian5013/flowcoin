@@ -4,6 +4,7 @@
 
 #include <node/blockstorage.h>
 
+#include <arith_uint256.h>
 #include <consensus/consensus.h>
 #include <crypto/sha3.h>
 #include <hash.h>
@@ -237,8 +238,156 @@ void BlockFileInfo::AddBlock(uint32_t height, uint64_t time) noexcept
 BlockManager::BlockManager(const ChainParams& params, Options options)
     : m_params{params}, m_opts{std::move(options)}, m_obfuscation{InitXorKey(m_opts.blocks_dir, m_opts.use_xor)},
       m_block_files{m_opts.blocks_dir, "blk", BLOCKFILE_CHUNK_SIZE, m_obfuscation},
-      m_undo_files{m_opts.blocks_dir, "rev", UNDOFILE_CHUNK_SIZE, m_obfuscation}
+      m_undo_files{m_opts.blocks_dir, "rev", UNDOFILE_CHUNK_SIZE, m_obfuscation},
+      m_block_tree_db{(m_opts.blocks_dir / "index").string(), m_opts.block_tree_db}
 {
+}
+
+BlockIndex* BlockManager::LookupBlockIndex(const uint256& hash)
+{
+    const auto it = m_block_index.find(hash);
+    return it == m_block_index.end() ? nullptr : &it->second;
+}
+
+const BlockIndex* BlockManager::LookupBlockIndex(const uint256& hash) const
+{
+    const auto it = m_block_index.find(hash);
+    return it == m_block_index.end() ? nullptr : &it->second;
+}
+
+std::vector<BlockIndex*> BlockManager::GetAllBlockIndices()
+{
+    std::vector<BlockIndex*> blocks;
+    blocks.reserve(m_block_index.size());
+    for (auto& [hash, block] : m_block_index) blocks.push_back(&block);
+    return blocks;
+}
+
+BlockIndex* BlockManager::InsertBlockIndex(const uint256& hash)
+{
+    if (hash.IsNull()) return nullptr;
+    const auto [it, inserted] = m_block_index.try_emplace(hash);
+    if (inserted) it->second.phash_block = &it->first;
+    return &it->second;
+}
+
+BlockIndex* BlockManager::AddToBlockIndex(const BlockHeader& header, BlockIndex*& best_header)
+{
+    const uint256 hash = header.GetHash();
+    if (BlockIndex* known = LookupBlockIndex(hash)) return known;
+    BlockIndex* parent = nullptr;
+    if (header.prev_hash.IsNull()) {
+        if (hash != m_params.GetConsensus().hash_genesis_block) {
+            throw std::logic_error{"AddToBlockIndex: a block without a parent must be the genesis block"};
+        }
+    } else {
+        parent = LookupBlockIndex(header.prev_hash);
+        if (parent == nullptr) throw std::logic_error{"AddToBlockIndex: the parent is not in the block index"};
+    }
+
+    const auto [it, inserted] = m_block_index.try_emplace(hash, header);
+    BlockIndex& block = it->second;
+    block.phash_block = &it->first;
+    if (parent != nullptr) {
+        block.pprev = parent;
+        block.height = parent->height + 1;
+        block.BuildSkip();
+    }
+    block.time_max = parent != nullptr ? std::max(parent->time_max, block.time) : block.time;
+    block.chain_work = (parent != nullptr ? parent->chain_work : arith_uint256{}) + GetBlockProof(block);
+    block.RaiseValidity(BLOCK_VALID_TREE);
+    if (best_header == nullptr || best_header->chain_work < block.chain_work) best_header = &block;
+    m_dirty_blockindex.insert(&block);
+    return &block;
+}
+
+void BlockManager::LoadBlockIndex()
+{
+    m_block_tree_db.LoadBlockIndexGuts(m_params.GetConsensus(),
+                                       [this](const uint256& hash) { return InsertBlockIndex(hash); });
+
+    // In height order, so that each parent is done before its children.
+    std::vector<BlockIndex*> sorted = GetAllBlockIndices();
+    std::ranges::sort(sorted, {}, &BlockIndex::height);
+    for (BlockIndex* block : sorted) {
+        const std::string what = "block index database: the block " + block->GetBlockHash().ToHex();
+        // A parent with no record of its own was made empty by its child's.
+        if (block->GetBlockHeader().GetHash() != block->GetBlockHash()) throw DBError{what + " has no record"};
+        if (block->pprev == nullptr) {
+            if (block->GetBlockHash() != m_params.GetConsensus().hash_genesis_block) {
+                throw DBError{what + " has no parent and is not this chain's genesis block"};
+            }
+        } else if (block->height != block->pprev->height + 1) {
+            throw DBError{what + " is not at the height after its parent's"};
+        }
+
+        block->chain_work = (block->pprev != nullptr ? block->pprev->chain_work : arith_uint256{}) +
+                            GetBlockProof(*block);
+        block->time_max = block->pprev != nullptr ? std::max(block->pprev->time_max, block->time) : block->time;
+        // The chain's transactions are counted up to a block once its own
+        // and every ancestor's are; a block whose own are counted but an
+        // ancestor's not waits under its parent.
+        if (block->tx_count > 0) {
+            if (block->pprev == nullptr) {
+                block->chain_tx_count = block->tx_count;
+            } else if (block->pprev->chain_tx_count > 0) {
+                block->chain_tx_count = block->pprev->chain_tx_count + block->tx_count;
+            } else {
+                block->chain_tx_count = 0;
+                m_blocks_unlinked.emplace(block->pprev, block);
+            }
+        }
+        if ((block->status & BLOCK_FAILED_MASK) == 0 && block->pprev != nullptr &&
+            (block->pprev->status & BLOCK_FAILED_MASK) != 0) {
+            block->status |= BLOCK_FAILED_CHILD;
+            m_dirty_blockindex.insert(block);
+        }
+        block->BuildSkip();
+    }
+}
+
+void BlockManager::LoadBlockIndexDB()
+{
+    if (!m_block_index.empty() || !m_blockfile_info.empty()) {
+        throw std::logic_error{"LoadBlockIndexDB: the block index is loaded before anything is added or written"};
+    }
+    LoadBlockIndex();
+
+    // The files up to the last, each with what it holds or, as in Bitcoin
+    // Core, nothing.
+    if (const std::optional<int> last = m_block_tree_db.ReadLastBlockFile()) {
+        for (int file = 0; file <= *last; ++file) {
+            m_blockfile_info.push_back(m_block_tree_db.ReadBlockFileInfo(file).value_or(BlockFileInfo{}));
+        }
+        m_cursor = Cursor{*last, 0};
+    }
+
+    std::set<int> files;
+    for (const auto& [hash, block] : m_block_index) {
+        if ((block.status & BLOCK_HAVE_DATA) == 0) continue;
+        if (block.file > MaxBlockfileNum()) {
+            throw DBError{"block index database: the block " + hash.ToHex() + " is in a file past the last"};
+        }
+        files.insert(block.file);
+    }
+    for (const int file : files) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(m_block_files.FileName(FlatFilePos{file, 0}), ec)) {
+            throw BlockFileError{"block file " + std::to_string(file) + " holds blocks and is missing"};
+        }
+    }
+}
+
+void BlockManager::WriteBlockIndexDB()
+{
+    std::vector<std::pair<int, const BlockFileInfo*>> files;
+    files.reserve(m_dirty_fileinfo.size());
+    for (const int file : m_dirty_fileinfo) files.emplace_back(file, &FileInfo(file));
+    const std::vector<const BlockIndex*> blocks(m_dirty_blockindex.begin(), m_dirty_blockindex.end());
+    // Before the first block, file 0, as in Bitcoin Core.
+    m_block_tree_db.WriteBatchSync(files, std::max(MaxBlockfileNum(), 0), blocks);
+    m_dirty_fileinfo.clear();
+    m_dirty_blockindex.clear();
 }
 
 const BlockFileInfo* BlockManager::GetBlockFileInfo(int file) const
@@ -276,6 +425,7 @@ FlatFilePos BlockManager::FindNextBlockPos(uint32_t add_size, int height, uint64
     if (out_of_space) throw BlockFileError{"the disk is too full for block file " + std::to_string(file)};
     info.AddBlock(static_cast<uint32_t>(height), time);
     info.size += add_size;
+    m_dirty_fileinfo.insert(file);
     return pos;
 }
 
@@ -290,6 +440,7 @@ FlatFilePos BlockManager::FindUndoPos(int file, uint32_t add_size)
     m_undo_files.Allocate(pos, add_size, out_of_space);
     if (out_of_space) throw BlockFileError{"the disk is too full for undo file " + std::to_string(file)};
     info.undo_size += add_size;
+    m_dirty_fileinfo.insert(file);
     return pos;
 }
 
@@ -359,6 +510,30 @@ BlockUndo BlockManager::ReadBlockUndo(const FlatFilePos& pos, const uint256& pre
         throw BlockFileError{"the undo data at " + Describe(pos) + " does not match its checksum"};
     }
     return Parse<BlockUndo>(data, pos, "the undo data");
+}
+
+Block BlockManager::ReadBlock(const BlockIndex& index) const
+{
+    return ReadBlock(index.GetBlockPos(), index.GetBlockHash());
+}
+
+void BlockManager::WriteBlockUndo(const BlockUndo& undo, BlockIndex& index)
+{
+    if (!index.GetUndoPos().IsNull()) return;
+    if (index.pprev == nullptr) throw std::logic_error{"WriteBlockUndo: the genesis block has no undo data"};
+    if ((index.status & BLOCK_HAVE_DATA) == 0) throw std::logic_error{"WriteBlockUndo: the block is not on disk"};
+    const FlatFilePos pos = WriteBlockUndo(undo, index.pprev->GetBlockHash(), index.file, index.height);
+    index.undo_pos = pos.pos;
+    index.status |= BLOCK_HAVE_UNDO;
+    m_dirty_blockindex.insert(&index);
+}
+
+BlockUndo BlockManager::ReadBlockUndo(const BlockIndex& index) const
+{
+    if (index.GetUndoPos().IsNull() || index.pprev == nullptr) {
+        throw BlockFileError{"the block " + index.GetBlockHash().ToHex() + " has no undo data"};
+    }
+    return ReadBlockUndo(index.GetUndoPos(), index.pprev->GetBlockHash());
 }
 
 bool BlockManager::FlushUndoFile(int file, bool finalize)

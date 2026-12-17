@@ -29,6 +29,7 @@
 #include <filesystem>
 #include <format>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -257,7 +258,9 @@ FLOW_TEST(blockstorage, block_read_failures)
     // that meets its target, and the hash asked for.
     const auto params = ChainParams::RegTest();
     const TempDir dir{"blockstorage_read"};
-    BlockManager manager{*params, {.blocks_dir = dir.Path()}};
+    // One manager at a time holds a blocks directory.
+    std::optional<BlockManager> owned{std::in_place, *params, BlockManager::Options{.blocks_dir = dir.Path()}};
+    BlockManager& manager = *owned;
     const Block& genesis = params->GenesisBlock();
     const FlatFilePos pos = manager.WriteBlock(genesis, 0);
     const uint32_t size = static_cast<uint32_t>(Ser(genesis).size());
@@ -266,8 +269,6 @@ FLOW_TEST(blockstorage, block_read_failures)
     FLOW_CHECK(FailsFor([&] { manager.ReadBlock(FlatFilePos{}); }, "no record"));
     FLOW_CHECK(FailsFor([&] { manager.ReadBlock(FlatFilePos{5, 8}); }, "cannot open"));
     FLOW_CHECK(FailsFor([&] { manager.ReadBlock(pos, HashFrom(1)); }, "not the one expected"));
-    const auto main = ChainParams::Main();
-    FLOW_CHECK(FailsFor([&] { BlockManager(*main, {.blocks_dir = dir.Path()}).ReadBlock(pos); }, "message start"));
     Flip(file, 3, Hex("01"));
     FLOW_CHECK(FailsFor([&] { manager.ReadBlock(pos); }, "message start"));
     Flip(file, 3, Hex("01"));
@@ -289,6 +290,9 @@ FLOW_TEST(blockstorage, block_read_failures)
     FLOW_CHECK(FailsFor([&] { manager.ReadBlock(pos); }, "does not parse"));
     Flip(file, 4, longer);
     FLOW_CHECK(Ser(manager.ReadBlock(pos)) == Ser(genesis));
+    owned.reset();
+    const auto main = ChainParams::Main();
+    FLOW_CHECK(FailsFor([&] { BlockManager(*main, {.blocks_dir = dir.Path()}).ReadBlock(pos); }, "message start"));
 
     // The main chain's genesis block meets a real target, which one changed
     // bit of its nonce misses.
@@ -308,7 +312,8 @@ FLOW_TEST(blockstorage, undo_records)
     // as it was written.
     const auto params = ChainParams::RegTest();
     const TempDir dir{"blockstorage_undo"};
-    BlockManager manager{*params, {.blocks_dir = dir.Path()}};
+    std::optional<BlockManager> owned{std::in_place, *params, BlockManager::Options{.blocks_dir = dir.Path()}};
+    BlockManager& manager = *owned;
     manager.WriteBlock(params->GenesisBlock(), 0);
     const BlockUndo undo = MakeUndo(3, 4), other = MakeUndo(9, 1);
     const uint256 parent = HashFrom(7);
@@ -344,9 +349,6 @@ FLOW_TEST(blockstorage, undo_records)
     Flip(file, 4, past_file);
     FLOW_CHECK(manager.ReadBlockUndo(pos, parent) == undo);
     FLOW_CHECK(FailsFor([&] { manager.ReadBlockUndo(FlatFilePos{0, 4}, parent); }, "no record"));
-    const auto main = ChainParams::Main();
-    FLOW_CHECK(FailsFor([&] { BlockManager(*main, {.blocks_dir = dir.Path()}).ReadBlockUndo(pos, parent); },
-                        "message start"));
     // A record whose checksum holds over bytes that are no undo data,
     // written in after the others, masked for its place in the file.
     const Bytes junk = Hex("05ffffffff");
@@ -362,6 +364,10 @@ FLOW_TEST(blockstorage, undo_records)
     FLOW_CHECK(FailsFor([&] { manager.ReadBlockUndo(FlatFilePos{0, static_cast<uint32_t>(at + 8)}, parent); },
                         "does not parse"));
     FLOW_CHECK_THROWS(manager.WriteBlockUndo(undo, parent, 1, 3), std::logic_error);
+    owned.reset();
+    const auto main = ChainParams::Main();
+    FLOW_CHECK(FailsFor([&] { BlockManager(*main, {.blocks_dir = dir.Path()}).ReadBlockUndo(pos, parent); },
+                        "message start"));
 }
 
 FLOW_TEST(blockstorage, next_file)

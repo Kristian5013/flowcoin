@@ -1308,6 +1308,39 @@ reason, and the index loaded back field by field with its links. 50
 typical slips in this code were introduced one at a time, and each was
 caught.
 
+The node keeps the block index in memory, every block under its hash, as
+Bitcoin Core's `BlockManager` does. The hash table hashes a block hash to
+eight of its bytes: Bitcoin Core takes the first eight, the low ones in its
+byte order, and FlowCoin the last, since its hashes compare as big-endian
+numbers and proof of work zeros the first. A header is added under its
+parent, which must be there unless it is the genesis block, one higher,
+with the chain's work and latest time so far, at `BLOCK_VALID_TREE`. The
+blocks and files changed since the last write go to the database with the
+next, in one synced batch; before the first block the last file is file 0,
+with nothing in it, as in Bitcoin Core.
+
+A load reads every block, then goes through them in height order: it works
+out each block's chain work, latest time and count of the chain's
+transactions, sets its skip pointer, and marks a block under a failed one
+`BLOCK_FAILED_CHILD`, written back with the next write, as Bitcoin Core
+does. Where Bitcoin Core checks only that the heights leave no gap, it
+refuses a block whose header, rebuilt from the index, does not hash to its
+key, which is how a parent with no record of its own shows, a block without
+a parent that is not this chain's genesis block, a height that does not
+follow the parent's, and a block in a file past the last; and, as Bitcoin
+Core does, a block file that holds blocks and is missing. Blocks then go on
+in the last file, where they stopped.
+
+Implementation: `BlockManager` in `src/node/blockstorage.{h,cpp}`.
+`src/test/blockindex_tests.cpp` checks, after Bitcoin Core's
+blockmanager_tests, the adding of headers; headers, then blocks, then undo
+data written with a write of the index after each and loaded back with all
+a load works out; an index written before the first block; the files going
+on after a load; the count of transactions through ancestors without
+theirs; failed blocks' descendants marked and the mark written back; and
+each refusal above by its reason. 51 typical slips in this code were
+introduced one at a time, and each was caught.
+
 ## 5. P2P network
 
 - Transport: ML-KEM-768 handshake (initiator sends the encapsulation key,

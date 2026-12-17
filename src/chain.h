@@ -92,6 +92,12 @@ public:
     /** The number of transactions in the block, once
      *  BLOCK_VALID_TRANSACTIONS is reached; 0 before. */
     uint32_t tx_count{0};
+    /** The number of transactions in the chain up to and including this
+     *  block, once this block and every ancestor have theirs counted; 0
+     *  before. */
+    uint64_t chain_tx_count{0};
+    /** The latest time of a block in the chain up to and including this one. */
+    uint64_t time_max{0};
 
     // The header's fields; its prev_hash is the parent's hash.
     uint32_t version{0};

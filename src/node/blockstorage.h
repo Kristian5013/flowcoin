@@ -14,6 +14,7 @@
 
 #include <chain.h>
 #include <consensus/params.h>
+#include <crypto/common.h>
 #include <dbwrapper.h>
 #include <flatfile.h>
 #include <kernel/chainparams.h>
@@ -27,11 +28,14 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -140,16 +144,33 @@ private:
     DBWrapper m_db;
 };
 
+/** A block hash's hash for the block index, after Bitcoin Core's
+ *  BlockHasher: eight of its bytes, which proof of work leaves random.
+ *  Bitcoin Core takes the first eight, the low ones in its byte order;
+ *  FlowCoin's hashes compare as big-endian numbers (uint256.h), so proof of
+ *  work zeros the first bytes, and the last eight are taken. */
+struct BlockHasher {
+    size_t operator()(const uint256& hash) const noexcept
+    {
+        return static_cast<size_t>(crypto::ReadLE64(hash.data() + uint256::SIZE - 8));
+    }
+};
+
+/** Every block the node knows, under its hash. */
+using BlockMap = std::unordered_map<uint256, BlockIndex, BlockHasher>;
+
 /**
- * The block and undo files, after the file half of Bitcoin Core's
- * BlockManager. A block is appended to the last block file, or to a new one
- * when it would not fit, and its undo data to the undo file of the same
- * number once the block is connected. Each record is the chain's message
- * start, the length of the data as 4 bytes, and the data; an undo record
- * ends with cSHAKE256(S = "FLC/undo") of the parent block's hash and the
- * data. Reads only read files and may run on any thread; writes and flushes
- * must be serialized by the caller, as cs_main serializes them in Bitcoin
- * Core.
+ * The block files and the block index, after Bitcoin Core's BlockManager. A
+ * block is appended to the last block file, or to a new one when it would
+ * not fit, and its undo data to the undo file of the same number once the
+ * block is connected. Each record is the chain's message start, the length
+ * of the data as 4 bytes, and the data; an undo record ends with
+ * cSHAKE256(S = "FLC/undo") of the parent block's hash and the data. The
+ * block index lives in memory, every block under its hash, and the blocks
+ * and files changed since its last write go to the block index database,
+ * blocks/index, with the next. Reads of the files only read files and may
+ * run on any thread; everything else must be serialized by the caller, as
+ * cs_main serializes it in Bitcoin Core.
  */
 class BlockManager
 {
@@ -162,14 +183,54 @@ public:
         /** Smaller files for tests, as Bitcoin Core's -fastprune makes. A
          *  block that does not fit gets a file of its own. */
         uint32_t max_blockfile_size{MAX_BLOCKFILE_SIZE};
+        /** The block index database's, blocks_dir/index. */
+        DBWrapper::Options block_tree_db{};
     };
 
     /** Set up the blocks directory, creating it and the key file xor.dat
-     *  when they are missing. Throws BlockFileError for a key file that is
-     *  not 8 bytes, a directory that holds files but no key file, and a key
-     *  that masks anything when use_xor is off. params must outlive the
-     *  manager. */
+     *  when they are missing, and open the block index database. Throws
+     *  BlockFileError for a key file that is not 8 bytes, a directory that
+     *  holds files but no key file, and a key that masks anything when
+     *  use_xor is off; DBError when the database cannot be opened. params
+     *  must outlive the manager. */
     BlockManager(const ChainParams& params, Options options);
+
+    /**
+     * Load the block index and what the block files hold from the block
+     * index database, after Bitcoin Core's LoadBlockIndexDB, before anything
+     * is added or written: std::logic_error after. Each block's chain work,
+     * latest time, chain transaction count and skip pointer are worked out;
+     * a block whose parent failed is marked BLOCK_FAILED_CHILD, to be
+     * written with the next write. Throws DBError for a block whose header,
+     * rebuilt from the index, does not hash to its key (a parent with no
+     * record of its own), a block without a parent that is not this chain's
+     * genesis block, a height that does not follow the parent's, or a block
+     * in a file past the last; BlockFileError for a block file that holds
+     * blocks and is missing.
+     */
+    void LoadBlockIndexDB();
+    /** Write the blocks and files changed since the last write, and the last
+     *  block file, to the block index database in one batch, synced. */
+    void WriteBlockIndexDB();
+
+    /** The block under hash; null if there is none. */
+    BlockIndex* LookupBlockIndex(const uint256& hash);
+    const BlockIndex* LookupBlockIndex(const uint256& hash) const;
+    /** Every block, in no order. */
+    std::vector<BlockIndex*> GetAllBlockIndices();
+    /**
+     * Add header to the block index, after Bitcoin Core's AddToBlockIndex,
+     * under its parent, which must be there unless header is this chain's
+     * genesis block (std::logic_error otherwise), and raised to
+     * BLOCK_VALID_TREE; the block already there if it is. best_header
+     * becomes the block if it is null or the block has more work.
+     */
+    BlockIndex* AddToBlockIndex(const BlockHeader& header, BlockIndex*& best_header);
+    /** Write block with the next WriteBlockIndexDB. */
+    void SetDirty(BlockIndex& block) { m_dirty_blockindex.insert(&block); }
+    /** Blocks whose transactions are counted while an ancestor's are not,
+     *  under their parent, after Bitcoin Core's m_blocks_unlinked. */
+    std::multimap<BlockIndex*, BlockIndex*>& BlocksUnlinked() noexcept { return m_blocks_unlinked; }
 
     const Obfuscation& GetObfuscation() const noexcept { return m_obfuscation; }
 
@@ -190,6 +251,16 @@ public:
      *  against its checksum. */
     BlockUndo ReadBlockUndo(const FlatFilePos& pos, const uint256& prev_hash) const;
 
+    /** The block of index, checked against its hash. */
+    Block ReadBlock(const BlockIndex& index) const;
+    /** Write the undo data of the block of index unless it has some, after
+     *  Bitcoin Core's WriteBlockUndo: index gets its position and is written
+     *  with the next WriteBlockIndexDB. The block must be on disk and not be
+     *  the genesis block (std::logic_error otherwise). */
+    void WriteBlockUndo(const BlockUndo& undo, BlockIndex& index);
+    /** The undo data of the block of index; BlockFileError if it has none. */
+    BlockUndo ReadBlockUndo(const BlockIndex& index) const;
+
     /** Commit block file file and, unless finalize comes without
      *  finalize_undo, its undo file to stable storage; finalizing cuts each
      *  back to its data first. False if any of it failed; true with nothing
@@ -202,6 +273,11 @@ public:
     int MaxBlockfileNum() const noexcept { return static_cast<int>(m_blockfile_info.size()) - 1; }
 
 private:
+    /** The block under hash, made if need be; null for the null hash. */
+    BlockIndex* InsertBlockIndex(const uint256& hash);
+    /** The block index half of LoadBlockIndexDB. */
+    void LoadBlockIndex();
+
     /** Where add_size bytes of the block at height go: the next file if
      *  they do not fit in the last one, which is then finalized. */
     FlatFilePos FindNextBlockPos(uint32_t add_size, int height, uint64_t time);
@@ -215,7 +291,13 @@ private:
     const Obfuscation m_obfuscation;
     const FlatFileSeq m_block_files;
     const FlatFileSeq m_undo_files;
+    BlockTreeDB m_block_tree_db;
     std::vector<BlockFileInfo> m_blockfile_info;
+    BlockMap m_block_index;
+    /** What changed since the last WriteBlockIndexDB. */
+    std::set<BlockIndex*> m_dirty_blockindex;
+    std::set<int> m_dirty_fileinfo;
+    std::multimap<BlockIndex*, BlockIndex*> m_blocks_unlinked;
     /** The block file blocks are appended to, and the highest height whose
      *  undo data is in its undo file, so that the undo file is finalized
      *  with the block file when it has caught up. */
