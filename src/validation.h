@@ -13,6 +13,7 @@
 
 #include <arith_uint256.h>
 #include <chain.h>
+#include <coins.h>
 #include <consensus/amount.h>
 #include <consensus/params.h>
 #include <consensus/validation.h>
@@ -22,17 +23,17 @@
 #include <node/blockstorage.h>
 #include <primitives/block.h>
 #include <sync.h>
+#include <txdb.h>
 #include <undo.h>
 
+#include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <set>
 #include <span>
 
 namespace flow {
-
-class CoinsView;
-class CoinsViewCache;
 
 /** How far ahead of the tip a block that nobody asked for may be and still
  *  be stored, after Bitcoin Core's MIN_BLOCKS_TO_KEEP, the blocks below the
@@ -147,13 +148,13 @@ void ReplayBlocks(CoinsView& db, const node::BlockManager& blockman);
 class ChainstateManager;
 
 /**
- * The chain the node follows and the blocks its tip may move to, after
- * Bitcoin Core's Chainstate. The candidates are every block with as much
- * work as the tip or more, by BlockIndexWorkComparator, whose transactions,
- * and every ancestor's, are counted: the tip and the blocks it may move to.
- * A candidate may have failed since it was added, or descend from one that
- * did; what moves the tip drops it when it comes to it, as in Bitcoin Core.
- * Everything here is guarded by cs_main.
+ * The chain the node follows, its UTXO set, and the blocks its tip may move
+ * to, after Bitcoin Core's Chainstate. The candidates are every block with
+ * as much work as the tip or more, by BlockIndexWorkComparator, whose
+ * transactions, and every ancestor's, are counted: the tip and the blocks it
+ * may move to. A candidate may have failed since it was added, or descend
+ * from one that did; FindMostWorkChain drops it when it comes to it, as in
+ * Bitcoin Core. Everything here is guarded by cs_main.
  */
 class Chainstate
 {
@@ -180,7 +181,82 @@ public:
      *  written with the next write of the block index. */
     void SetBlockFailureFlags(BlockIndex* invalid_block) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
+    /**
+     * Open the UTXO set's database, in the chainstate directory of the data
+     * directory, after Bitcoin Core's InitCoinsDB, with cache_bytes of
+     * memory for LevelDB and its values masked, as Bitcoin Core masks them.
+     * The cache in front of it comes with InitCoinsCache, once the database
+     * is known to be sound. Throws DBError when it cannot be opened.
+     */
+    void InitCoinsDB(size_t cache_bytes, CoinsViewDB::Options options = {});
+    /** Put the cache of the UTXO set in front of its database, after Bitcoin
+     *  Core's InitCoinsCache. */
+    void InitCoinsCache() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    /** The cache of the UTXO set, which stands at the tip. */
+    CoinsViewCache& CoinsTip() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    /** The UTXO set's database. */
+    CoinsViewDB& CoinsDB() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+    /**
+     * Move the tip to the best candidate, after Bitcoin Core's
+     * ActivateBestChain: take the chain's blocks off down to the fork with
+     * it, connect the candidate's blocks, and, when one breaks a consensus
+     * rule, which marks it and its descendants failed, go on to the best
+     * candidate left, until the tip is the best candidate. cs_main is let go
+     * of between steps, once the tip is no worse than it was when it was
+     * taken, so that other threads are not held up for long, and
+     * m_chainstate_mutex keeps a second caller out meanwhile. block, when
+     * given, is the block of a candidate, connected without being read back
+     * from disk. A system failure, such as a block or undo data that cannot
+     * be read, throws where Bitcoin Core shuts the node down, the tip and
+     * the UTXO set at the last block connected or taken off.
+     */
+    void ActivateBestChain(std::shared_ptr<const Block> block = nullptr) LOCKS_EXCLUDED(m_chainstate_mutex, cs_main);
+
+    /**
+     * Take the tip's block off the UTXO set and off the chain, with its undo
+     * data, after Bitcoin Core's DisconnectTip. The tip must not be the
+     * genesis block. Throws BlockFileError when the block or its undo data
+     * cannot be read or disagree in size, and DBError when the UTXO set does
+     * not hold what the undo data says; nothing changes then.
+     */
+    void DisconnectTip() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
 private:
+    /**
+     * Connect index's block, whose parent is the tip, after Bitcoin Core's
+     * ConnectTip: read it from disk unless block is given, and apply it to
+     * the UTXO set through a cache of its own, written to CoinsTip only if
+     * the block passes; write its undo data and raise it to
+     * BLOCK_VALID_SCRIPTS, except the genesis block, whose coinbase is never
+     * spent; and make it the tip. A block that breaks a consensus rule is
+     * marked failed (InvalidBlockFound), and false returned with state
+     * saying why. A block that comes out mutated was damaged on disk, since
+     * ProcessNewBlock passes only blocks that passed CheckBlock:
+     * BlockFileError.
+     */
+    bool ConnectTip(BlockValidationState& state, BlockIndex* index, std::shared_ptr<const Block> block)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    /**
+     * The candidate with the most work that has no failed block off the
+     * chain, after Bitcoin Core's FindMostWorkChain. A candidate over a
+     * failed block is dropped, with the blocks down to it, and may become
+     * the best failed block. Null when no candidate is left.
+     */
+    BlockIndex* FindMostWorkChain() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    /**
+     * Move the tip towards most_work, after Bitcoin Core's
+     * ActivateBestChainStep: take the chain's blocks off down to the fork
+     * with it, then connect its ancestors up from there, 32 at a time, until
+     * the tip has more work than it had, most_work is the tip, or a block
+     * fails: then invalid_found is set, the tip stays at the failed block's
+     * parent, and InvalidChainFound takes the highest block of the 32, the
+     * failed block or a descendant, so that the best failed block has as
+     * much work as they have.
+     */
+    void ActivateBestChainStep(BlockIndex& most_work, const std::shared_ptr<const Block>& block, bool& invalid_found)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
     /** Mark block BLOCK_FAILED_VALID for the reason in state, unless it was
      *  BLOCK_MUTATED, which says nothing about the block its hash names; drop
      *  it from the candidates, and go on as InvalidChainFound does. */
@@ -192,8 +268,12 @@ private:
 
     node::BlockManager& m_blockman;
     ChainstateManager& m_chainman;
+    /** Held through ActivateBestChain, which lets go of cs_main between steps. */
+    Mutex m_chainstate_mutex;
     Chain m_chain GUARDED_BY(cs_main);
     std::set<BlockIndex*, node::BlockIndexWorkComparator> m_candidates GUARDED_BY(cs_main);
+    std::unique_ptr<CoinsViewDB> m_coins_db GUARDED_BY(cs_main);
+    std::unique_ptr<CoinsViewCache> m_coins_tip GUARDED_BY(cs_main);
 
     friend ChainstateManager;
 };
@@ -215,6 +295,9 @@ class ChainstateManager
 public:
     struct Options {
         const ChainParams& chainparams;
+        /** The node's data directory, whose chainstate directory holds the
+         *  UTXO set's database. */
+        std::filesystem::path datadir{};
         /** Check every invariant of the block index after each change to it
          *  (CheckBlockIndex), as Bitcoin Core does on regtest and with
          *  -checkblockindex: slow, for tests. */
@@ -289,6 +372,21 @@ public:
      */
     bool AcceptBlock(const std::shared_ptr<const Block>& block, BlockValidationState& state, BlockIndex** ppindex,
                      bool requested, bool* new_block, bool min_pow_checked) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+    /**
+     * Take a block in and move the tip, after Bitcoin Core's
+     * ProcessNewBlock: CheckBlock, then AcceptBlock, force_processing for
+     * requested, then ActivateBestChain. A block that fails CheckBlock, as a
+     * mutated copy of a valid block does, is neither stored nor marked, as
+     * in Bitcoin Core: false then, as when AcceptBlock refuses the block.
+     * CheckBlock runs before cs_main is taken: Bitcoin Core runs it under
+     * cs_main only for the mark it leaves on a block it checked, which
+     * FlowCoin's blocks do not carry. new_block, when given, is set to
+     * whether the block was written. A system failure throws, as
+     * ActivateBestChain's do.
+     */
+    bool ProcessNewBlock(const std::shared_ptr<const Block>& block, bool force_processing, bool min_pow_checked,
+                         bool* new_block = nullptr) LOCKS_EXCLUDED(cs_main);
 
     /**
      * Record that block, at pos in the block files, is the data of index,

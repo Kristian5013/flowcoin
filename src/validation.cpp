@@ -16,14 +16,19 @@
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <sync.h>
+#include <txdb.h>
 #include <uint256.h>
+#include <undo.h>
 #include <util/time.h>
 
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <cstddef>
 #include <deque>
 #include <map>
+#include <memory>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -321,6 +326,178 @@ void Chainstate::InvalidChainFound(BlockIndex* block)
     if (best_header != nullptr && best_header->GetAncestor(block->height) == block) m_chainman.RecalculateBestHeader();
 }
 
+void Chainstate::InitCoinsDB(size_t cache_bytes, CoinsViewDB::Options options)
+{
+    // CoinsViewDB masks the values whatever the options say.
+    auto db = std::make_unique<CoinsViewDB>((m_chainman.m_options.datadir / "chainstate").string(),
+                                            DBWrapper::Options::ForCache(cache_bytes), std::move(options));
+    LOCK(cs_main);
+    m_coins_db = std::move(db);
+}
+
+void Chainstate::InitCoinsCache()
+{
+    AssertLockHeld(cs_main);
+    assert(m_coins_db != nullptr);
+    m_coins_tip = std::make_unique<CoinsViewCache>(m_coins_db.get());
+}
+
+CoinsViewCache& Chainstate::CoinsTip()
+{
+    AssertLockHeld(cs_main);
+    assert(m_coins_tip != nullptr);
+    return *m_coins_tip;
+}
+
+CoinsViewDB& Chainstate::CoinsDB()
+{
+    AssertLockHeld(cs_main);
+    assert(m_coins_db != nullptr);
+    return *m_coins_db;
+}
+
+bool Chainstate::ConnectTip(BlockValidationState& state, BlockIndex* index, std::shared_ptr<const Block> block)
+{
+    AssertLockHeld(cs_main);
+    assert(index->pprev == m_chain.Tip());
+    if (block == nullptr) block = std::make_shared<const Block>(m_blockman.ReadBlock(*index));
+    {
+        CoinsViewCache view{&CoinsTip()};
+        BlockUndo undo;
+        if (!ConnectBlock(*block, *index, view, undo, m_chainman.GetConsensus(), state)) {
+            if (state.GetResult() == BlockValidationResult::BLOCK_MUTATED) {
+                throw node::BlockFileError{"the block " + index->GetBlockHash().ToHex() + " on disk is damaged: " +
+                                           state.GetRejectReason()};
+            }
+            InvalidBlockFound(index, state);
+            return false;
+        }
+        // The genesis block's coinbase is never spent: it has no undo data,
+        // and stays at BLOCK_VALID_TRANSACTIONS, as in Bitcoin Core.
+        if (index->pprev != nullptr) {
+            m_blockman.WriteBlockUndo(undo, *index);
+            if (index->RaiseValidity(BLOCK_VALID_SCRIPTS)) m_blockman.SetDirty(*index);
+        }
+        view.Flush();
+    }
+    m_chain.SetTip(*index);
+    return true;
+}
+
+void Chainstate::DisconnectTip()
+{
+    AssertLockHeld(cs_main);
+    BlockIndex* const tip = m_chain.Tip();
+    assert(tip != nullptr && tip->pprev != nullptr);
+    const Block block = m_blockman.ReadBlock(*tip);
+    const BlockUndo undo = m_blockman.ReadBlockUndo(*tip);
+    {
+        CoinsViewCache view{&CoinsTip()};
+        assert(view.GetBestBlock() == tip->GetBlockHash());
+        switch (DisconnectBlock(block, *tip, undo, view)) {
+        case DisconnectResult::OK:
+            break;
+        case DisconnectResult::UNCLEAN:
+            throw DBError{"the UTXO set does not hold what the undo data of block " + tip->GetBlockHash().ToHex() +
+                          " says"};
+        case DisconnectResult::FAILED:
+            throw node::BlockFileError{"the undo data of block " + tip->GetBlockHash().ToHex() +
+                                       " does not fit the block"};
+        }
+        view.Flush();
+    }
+    m_chain.SetTip(*tip->pprev);
+}
+
+BlockIndex* Chainstate::FindMostWorkChain()
+{
+    AssertLockHeld(cs_main);
+    while (!m_candidates.empty()) {
+        BlockIndex* const most_work = *m_candidates.rbegin();
+        // The chain's blocks passed; none of those between it and the
+        // candidate may have failed.
+        BlockIndex* failed = nullptr;
+        for (BlockIndex* block = most_work; block != nullptr && !m_chain.Contains(*block); block = block->pprev) {
+            assert(block->HaveNumChainTxs());
+            if ((block->status & BLOCK_FAILED_VALID) != 0) {
+                failed = block;
+                break;
+            }
+        }
+        if (failed == nullptr) return most_work;
+        BlockIndex*& best_invalid = m_chainman.m_best_invalid;
+        if (best_invalid == nullptr || most_work->chain_work > best_invalid->chain_work) best_invalid = most_work;
+        for (BlockIndex* block = most_work; block != failed; block = block->pprev) m_candidates.erase(block);
+        m_candidates.erase(failed);
+    }
+    return nullptr;
+}
+
+void Chainstate::ActivateBestChainStep(BlockIndex& most_work, const std::shared_ptr<const Block>& block,
+                                       bool& invalid_found)
+{
+    AssertLockHeld(cs_main);
+    const BlockIndex* const old_tip = m_chain.Tip();
+    const BlockIndex* const fork = m_chain.FindFork(&most_work);
+    while (m_chain.Tip() != nullptr && m_chain.Tip() != fork) DisconnectTip();
+
+    // The blocks up to most_work, 32 at a time, as Bitcoin Core connects
+    // them, so as not to look up the whole way when a few blocks will do.
+    int height = fork != nullptr ? fork->height : -1;
+    std::vector<BlockIndex*> to_connect;
+    while (height != most_work.height) {
+        const int target_height = std::min(height + 32, most_work.height);
+        to_connect.clear();
+        for (BlockIndex* next = most_work.GetAncestor(target_height); next != nullptr && next->height != height;
+             next = next->pprev) {
+            to_connect.push_back(next);
+        }
+        height = target_height;
+        for (BlockIndex* next : to_connect | std::views::reverse) {
+            BlockValidationState state;
+            if (!ConnectTip(state, next, next == &most_work ? block : nullptr)) {
+                InvalidChainFound(to_connect.front());
+                invalid_found = true;
+                return;
+            }
+            PruneBlockIndexCandidates();
+            // Better off than before: ActivateBestChain may let go of
+            // cs_main for a moment.
+            if (old_tip == nullptr || m_chain.Tip()->chain_work > old_tip->chain_work) return;
+        }
+    }
+}
+
+void Chainstate::ActivateBestChain(std::shared_ptr<const Block> block)
+{
+    AssertLockNotHeld(m_chainstate_mutex);
+    AssertLockNotHeld(cs_main);
+    LOCK(m_chainstate_mutex);
+    BlockIndex* most_work = nullptr;
+    BlockIndex* new_tip = nullptr;
+    do {
+        LOCK(cs_main);
+        const BlockIndex* const starting_tip = m_chain.Tip();
+        bool blocks_connected = false;
+        // cs_main is not let go of until the tip is at least as good as it
+        // was: a reorganization takes blocks off first.
+        do {
+            if (most_work == nullptr) most_work = FindMostWorkChain();
+            if (most_work == nullptr || most_work == m_chain.Tip()) break;
+            bool invalid_found = false;
+            const bool is_block = block != nullptr && block->header.GetHash() == most_work->GetBlockHash();
+            ActivateBestChainStep(*most_work, is_block ? block : nullptr, invalid_found);
+            blocks_connected = true;
+            // Another candidate may be the best now.
+            if (invalid_found) most_work = nullptr;
+            new_tip = m_chain.Tip();
+        } while (m_chain.Tip() == nullptr ||
+                 (starting_tip != nullptr && node::BlockIndexWorkComparator{}(m_chain.Tip(), starting_tip)));
+        if (!blocks_connected) return;
+    } while (new_tip != most_work);
+    m_chainman.CheckBlockIndex();
+}
+
 // ChainstateManager
 
 ChainstateManager::ChainstateManager(Options options, node::BlockManager::Options blockman_options)
@@ -438,6 +615,26 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const Block>& block, B
     const FlatFilePos pos = m_blockman.WriteBlock(*block, index->height);
     ReceivedBlockTransactions(*block, index, pos);
     CheckBlockIndex();
+    return true;
+}
+
+bool ChainstateManager::ProcessNewBlock(const std::shared_ptr<const Block>& block, bool force_processing,
+                                        bool min_pow_checked, bool* new_block)
+{
+    AssertLockNotHeld(cs_main);
+    if (new_block != nullptr) *new_block = false;
+    BlockValidationState state;
+    // A block that fails CheckBlock is not marked failed, as in Bitcoin
+    // Core: a mutated copy of a valid block fails it, and a way to mutate a
+    // block nobody knows of yet would then mark the valid block failed too.
+    // CheckBlock is cheap enough that remembering such a block would not
+    // save much.
+    if (!CheckBlock(*block, state, GetConsensus())) return false;
+    {
+        LOCK(cs_main);
+        if (!AcceptBlock(block, state, nullptr, force_processing, new_block, min_pow_checked)) return false;
+    }
+    ActiveChainstate().ActivateBestChain(block);
     return true;
 }
 

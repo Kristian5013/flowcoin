@@ -1555,6 +1555,69 @@ nothing they can see: six checks of the walk that, without snapshots and
 pruning, other checks imply, and which of two failed blocks of the same
 work a load takes for the best failed one, which no rule settles.
 
+The chainstate holds the UTXO set as Bitcoin Core's does: a database in
+the `chainstate` directory of the data directory, masked with a key of its
+own, under a cache of the coins changed since the last flush.
+ActivateBestChain moves the tip to the best candidate: it takes the
+chain's blocks off down to the fork with the candidate's chain, then
+connects the candidate's blocks 32 at a time, as Bitcoin Core does. Each
+block is connected in a cache of its own over the UTXO set's, which takes
+the changes only if the block passes; it is then raised to
+`BLOCK_VALID_SCRIPTS` with its undo data written. The genesis block, whose
+coinbase is never spent, has no undo data and stays at
+`BLOCK_VALID_TRANSACTIONS`, as in Bitcoin Core. A block taken off keeps its
+data, its undo data and its level. One thread at a time moves the tip,
+under `m_chainstate_mutex`, which comes before `cs_main`; it lets go of
+`cs_main` between steps only once the tip is no worse than when it took
+it, so a reorganization holds it from the first block taken off until the
+tip is at least as good as before.
+
+A block that fails to connect is marked failed with its descendants, and
+the tip goes to the best candidate left: the chain the reorganization
+left, connected again, or the failed branch up to the failure if that has
+more work. The failed candidates are dropped as the search for the best
+one comes to them, which keeps the best failed block the failed one of
+most work. ProcessNewBlock takes a block from a peer as Bitcoin Core's
+does: CheckBlock first, without `cs_main`, then AcceptBlock, then
+ActivateBestChain. A block that fails CheckBlock is not stored, nor its
+header, nor marked: a mutated copy of a valid block fails it, and marking
+it would let anyone mark the valid block failed.
+
+A failure while connecting a block or taking one off that is not the
+block's own is the node's, and throws where Bitcoin Core shuts the node
+down: a block read back from disk that comes out mutated, damaged there,
+and undo data that does not fit its block, as `node::BlockFileError`; a
+UTXO set without a coin that a block's undo data says the block made, as
+`DBError`. The tip stays where the reorganization had got to, and the
+block is not marked.
+
+Implementation: `ActivateBestChain`, `ConnectTip`, `DisconnectTip`,
+`FindMostWorkChain` and `ProcessNewBlock` in `src/validation.{h,cpp}`.
+`src/test/validation_chainstate_tests.cpp` checks, on mined regtest blocks
+(`src/test/util/mining.h`), with the walk of the block index after each
+change and the UTXO set against the one the chain's blocks make: the
+genesis block connected; blocks connected in turn, each at
+`BLOCK_VALID_SCRIPTS` with its undo data; the UTXO set's database, where it
+lies, masked, with the options it was opened with; reorganizations to a
+branch and back, with transactions that spend one coin on both branches
+and an output of the same block, and one 70 blocks deep; a block that
+fails to connect after blocks of as much work as the chain, after blocks
+of more, and deep in a branch that came all at once, headers first;
+blocks that ProcessNewBlock refuses or keeps only the header of;
+DisconnectTip and its failures, and the walk once ActivateBestChain moved
+the tip, and not when it moved nothing; a block damaged on disk; and a
+tree of 61 blocks, some failing, taken in by four threads at once, each in
+an order of its own.
+68 typical slips in this code were introduced one at a time. The tests
+catch the 53 that change a result. Of the other 15, seven change only the
+work done: how many blocks a batch looks up, whether a block in hand is
+read back from disk, whether the best candidate is looked for again each
+round, and where a step stops so that `cs_main` can be let go of. Six are
+checks and marks that other code implies, as the walk below a candidate,
+which has failed itself whenever a block below it has. And two let a second
+thread move the tip at the same time, or let go of `cs_main` while the tip
+is worse, which only a race at the right moment would show.
+
 ## 5. P2P network
 
 - Transport: ML-KEM-768 handshake (initiator sends the encapsulation key,

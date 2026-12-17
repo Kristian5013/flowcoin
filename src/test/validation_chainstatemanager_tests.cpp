@@ -17,18 +17,17 @@
 
 #include <test/util/abort.h>
 #include <test/util/framework.h>
+#include <test/util/mining.h>
 #include <test/util/primitives.h>
 #include <test/util/tempdir.h>
 
 #include <arith_uint256.h>
 #include <chain.h>
 #include <consensus/amount.h>
-#include <consensus/merkle.h>
 #include <consensus/validation.h>
 #include <kernel/chainparams.h>
 #include <kernel/cs_main.h>
 #include <node/blockstorage.h>
-#include <pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <streams.h>
@@ -56,93 +55,6 @@ using namespace flow::test;
 using namespace std::chrono_literals;
 
 namespace {
-
-const ChainParams& RegTest()
-{
-    static const std::unique_ptr<const ChainParams> params = ChainParams::RegTest();
-    return *params;
-}
-
-const Block& Genesis() { return RegTest().GenesisBlock(); }
-
-/** The node's clock a year past the genesis block while it lives, so that
- *  no block a test mines is too far ahead of it. */
-class Clock
-{
-public:
-    Clock() { SetMockTime(std::chrono::seconds{static_cast<int64_t>(Genesis().header.time)} + 24h * 365); }
-    ~Clock() { SetMockTime(0s); }
-    Clock(const Clock&) = delete;
-    Clock& operator=(const Clock&) = delete;
-};
-
-/** Grind the nonce until the header meets its target or, with fail, until
- *  it does not. */
-void Grind(BlockHeader& header, bool fail = false)
-{
-    while (CheckProofOfWork(header.GetHash(), header.bits, RegTest().GetConsensus()) == fail) ++header.nonce;
-}
-
-/** Set the merkle root to the transactions' and mine the block again. */
-void Remine(Block& block)
-{
-    block.header.merkle_root = BlockMerkleRoot(block);
-    Grind(block.header);
-}
-
-/** A coinbase whose locktime is height, paying the subsidy to a program of
- *  tag, which tells blocks at one height apart. */
-TransactionRef Coinbase(int height, uint8_t tag)
-{
-    MutableTransaction coinbase;
-    coinbase.inputs.resize(1); // the null outpoint
-    coinbase.locktime = static_cast<uint64_t>(height);
-    coinbase.outputs = {TxOut{50 * COIN, Program{5, Run(tag, 32)}}};
-    return MakeTransactionRef(std::move(coinbase));
-}
-
-/** A block at height on parent, holding a coinbase of tag, mined. */
-Block Mine(const BlockHeader& parent, int height, uint8_t tag)
-{
-    Block block;
-    block.header.version = 1;
-    block.header.prev_hash = parent.GetHash();
-    block.header.time = parent.time + 600;
-    block.header.bits = parent.bits;
-    block.transactions.push_back(Coinbase(height, tag));
-    Remine(block);
-    return block;
-}
-
-/** count blocks of tag, each on the one before, the first at first_height
- *  on parent. */
-std::vector<Block> MineChain(const BlockHeader& parent, int first_height, int count, uint8_t tag)
-{
-    std::vector<Block> blocks;
-    for (int i = 0; i < count; ++i) {
-        blocks.push_back(Mine(i == 0 ? parent : blocks.back().header, first_height + i, tag));
-    }
-    return blocks;
-}
-
-/** A payment of a coin that need not exist: nothing before a block is
- *  connected looks at what a transaction spends. */
-TransactionRef Payment(uint8_t tag)
-{
-    MutableTransaction tx;
-    tx.inputs.resize(1);
-    tx.inputs[0].prevout = OutPoint{TxidFrom(tag), 0};
-    tx.inputs[0].witness = {Hex("deadbeef")};
-    tx.outputs = {TxOut{COIN, Program{5, Run(tag, 32)}}};
-    return MakeTransactionRef(std::move(tx));
-}
-
-std::vector<BlockHeader> HeadersOf(const std::vector<Block>& blocks)
-{
-    std::vector<BlockHeader> headers;
-    for (const Block& block : blocks) headers.push_back(block.header);
-    return headers;
-}
 
 std::vector<uint8_t> Serialized(const Block& block)
 {
@@ -287,7 +199,7 @@ FLOW_TEST(validation_chainstatemanager, candidate_order)
 
 FLOW_TEST(validation_chainstatemanager, genesis_block)
 {
-    Clock clock;
+    MockClock clock;
     TestChainstate chain{"chainstatemanager_genesis", {.tip_at_genesis = false}};
     ChainstateManager& chainman = chain.Chainman();
     const BlockIndex* genesis = chain.Index(Genesis());
@@ -348,7 +260,7 @@ FLOW_TEST(validation_chainstatemanager, genesis_block)
 
 FLOW_TEST(validation_chainstatemanager, headers)
 {
-    Clock clock;
+    MockClock clock;
     TestChainstate chain{"chainstatemanager_headers"};
     const std::vector<Block> blocks = MineChain(Genesis().header, 1, 10, 0x01);
 
@@ -436,7 +348,7 @@ FLOW_TEST(validation_chainstatemanager, headers)
 
 FLOW_TEST(validation_chainstatemanager, best_header)
 {
-    Clock clock;
+    MockClock clock;
     TestChainstate chain{"chainstatemanager_best_header"};
     // Every regtest block has the same work, so a chain's work goes with
     // its height.
@@ -486,7 +398,7 @@ FLOW_TEST(validation_chainstatemanager, best_header)
 
 FLOW_TEST(validation_chainstatemanager, blocks)
 {
-    Clock clock;
+    MockClock clock;
     // Each block in a file of its own, after the genesis block's.
     TestChainstate chain{"chainstatemanager_blocks", {.max_blockfile_size = 1}};
     ChainstateManager& chainman = chain.Chainman();
@@ -531,7 +443,7 @@ FLOW_TEST(validation_chainstatemanager, blocks)
 
 FLOW_TEST(validation_chainstatemanager, blocks_out_of_order)
 {
-    Clock clock;
+    MockClock clock;
     TestChainstate chain{"chainstatemanager_out_of_order"};
     const std::vector<Block> a = MineChain(Genesis().header, 1, 4, 0x01);
     BlockValidationState state;
@@ -583,7 +495,7 @@ FLOW_TEST(validation_chainstatemanager, blocks_out_of_order)
 
 FLOW_TEST(validation_chainstatemanager, unrequested_blocks)
 {
-    Clock clock;
+    MockClock clock;
     TestChainstate chain{"chainstatemanager_unrequested"};
     const std::vector<Block> a = MineChain(Genesis().header, 1, 3, 0x01);
     chain.AcceptAll(a);
@@ -630,7 +542,7 @@ FLOW_TEST(validation_chainstatemanager, unrequested_blocks)
 
 FLOW_TEST(validation_chainstatemanager, invalid_blocks)
 {
-    Clock clock;
+    MockClock clock;
     TestChainstate chain{"chainstatemanager_invalid"};
     const std::vector<Block> a = MineChain(Genesis().header, 1, 3, 0x01);
     chain.AcceptAll(a);
@@ -710,7 +622,7 @@ FLOW_TEST(validation_chainstatemanager, best_header_without_tip)
 {
     // Before the tip is first set, a failure finds the best header among
     // all the blocks that did not fail.
-    Clock clock;
+    MockClock clock;
     TestChainstate chain{"chainstatemanager_no_tip", {.tip_at_genesis = false, .check_block_index = false}};
     std::vector<Block> x{Mine(Genesis().header, 5, 0x01)}; // the coinbase's height is wrong
     for (const Block& block : MineChain(x[0].header, 2, 2, 0x01)) x.push_back(block);
@@ -722,7 +634,7 @@ FLOW_TEST(validation_chainstatemanager, best_header_without_tip)
 
 FLOW_TEST(validation_chainstatemanager, reload)
 {
-    Clock clock;
+    MockClock clock;
     TempDir dir{"chainstatemanager_reload"};
     const std::vector<Block> a = MineChain(Genesis().header, 1, 5, 0x01);
     // A failed branch of more work than a, and seven more tips of a's work.
@@ -801,7 +713,7 @@ FLOW_TEST(validation_chainstatemanager, reload_past_failure)
 {
     // Headers of more work than a failed block's, loaded back: they make the
     // best header, and the best failed block is still the failed one.
-    Clock clock;
+    MockClock clock;
     TempDir dir{"chainstatemanager_reload_past"};
     const Block failed = Mine(Genesis().header, 9, 0x01); // the coinbase's height is wrong
     const std::vector<Block> a = MineChain(Genesis().header, 1, 2, 0x02);
@@ -826,7 +738,7 @@ FLOW_TEST(validation_chainstatemanager, check_block_index)
 {
     // CheckBlockIndex, which every other test runs after each change, must
     // abort on each invariant broken.
-    Clock clock;
+    MockClock clock;
     TestChainstate chain{"chainstatemanager_check"};
     ChainstateManager& chainman = chain.Chainman();
     // The tip at the genesis block; a1 and a2 with their data, a3 a header,
