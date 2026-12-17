@@ -55,11 +55,12 @@ enum BlockStatus : uint32_t {
     BLOCK_HAVE_UNDO = 16,
     BLOCK_HAVE_MASK = BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO,
 
-    /** It failed validation itself. */
+    /** It failed validation, or descends from a block that did: as Bitcoin
+     *  Core now does, a failure marks every descendant too. */
     BLOCK_FAILED_VALID = 32,
-    /** It descends from a block that failed. */
+    /** Unused: Bitcoin Core once marked a failed block's descendants with
+     *  it, and a load reads it as BLOCK_FAILED_VALID, as Core's does. */
     BLOCK_FAILED_CHILD = 64,
-    BLOCK_FAILED_MASK = BLOCK_FAILED_VALID | BLOCK_FAILED_CHILD,
 };
 
 /**

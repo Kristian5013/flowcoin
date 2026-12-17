@@ -71,14 +71,14 @@ FlatFilePos BlockIndex::GetUndoPos() const noexcept
 bool BlockIndex::IsValid(BlockStatus up_to) const
 {
     assert((up_to & ~BLOCK_VALID_MASK) == 0);
-    if ((status & BLOCK_FAILED_MASK) != 0) return false;
+    if ((status & BLOCK_FAILED_VALID) != 0) return false;
     return (status & BLOCK_VALID_MASK) >= up_to;
 }
 
 bool BlockIndex::RaiseValidity(BlockStatus up_to)
 {
     assert((up_to & ~BLOCK_VALID_MASK) == 0);
-    if ((status & BLOCK_FAILED_MASK) != 0) return false;
+    if ((status & BLOCK_FAILED_VALID) != 0) return false;
     if ((status & BLOCK_VALID_MASK) >= up_to) return false;
     status = (status & ~BLOCK_VALID_MASK) | up_to;
     return true;

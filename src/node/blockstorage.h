@@ -200,13 +200,14 @@ public:
      * index database, after Bitcoin Core's LoadBlockIndexDB, before anything
      * is added or written: std::logic_error after. Each block's chain work,
      * latest time, chain transaction count and skip pointer are worked out;
-     * a block whose parent failed is marked BLOCK_FAILED_CHILD, to be
-     * written with the next write. Throws DBError for a block whose header,
-     * rebuilt from the index, does not hash to its key (a parent with no
-     * record of its own), a block without a parent that is not this chain's
-     * genesis block, a height that does not follow the parent's, or a block
-     * in a file past the last; BlockFileError for a block file that holds
-     * blocks and is missing.
+     * a block whose parent failed is marked BLOCK_FAILED_VALID, as is one
+     * marked BLOCK_FAILED_CHILD, which loses that flag, to be written with
+     * the next write. Throws DBError for a block whose header, rebuilt from
+     * the index, does not hash to its key (a parent with no record of its
+     * own), a block without a parent that is not this chain's genesis block,
+     * a height that does not follow the parent's, or a block in a file past
+     * the last; BlockFileError for a block file that holds blocks and is
+     * missing.
      */
     void LoadBlockIndexDB();
     /** Write the blocks and files changed since the last write, and the last

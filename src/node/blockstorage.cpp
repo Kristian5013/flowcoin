@@ -91,7 +91,9 @@ bool ParseDBFlag(std::string_view bytes, const std::string& what)
  *  it has. */
 bool KnownStatus(uint32_t status) noexcept
 {
-    if ((status & ~uint32_t{BLOCK_VALID_MASK | BLOCK_HAVE_MASK | BLOCK_FAILED_MASK}) != 0) return false;
+    if ((status & ~uint32_t{BLOCK_VALID_MASK | BLOCK_HAVE_MASK | BLOCK_FAILED_VALID | BLOCK_FAILED_CHILD}) != 0) {
+        return false;
+    }
     return (status & BLOCK_VALID_MASK) <= BLOCK_VALID_SCRIPTS;
 }
 
@@ -337,9 +339,16 @@ void BlockManager::LoadBlockIndex()
                 m_blocks_unlinked.emplace(block->pprev, block);
             }
         }
-        if ((block->status & BLOCK_FAILED_MASK) == 0 && block->pprev != nullptr &&
-            (block->pprev->status & BLOCK_FAILED_MASK) != 0) {
-            block->status |= BLOCK_FAILED_CHILD;
+        // As in Bitcoin Core, BLOCK_FAILED_CHILD becomes BLOCK_FAILED_VALID,
+        // and a failed block's descendants are failed too, either change
+        // written back with the next write.
+        if ((block->status & BLOCK_FAILED_CHILD) != 0) {
+            block->status = (block->status & ~uint32_t{BLOCK_FAILED_CHILD}) | BLOCK_FAILED_VALID;
+            m_dirty_blockindex.insert(block);
+        }
+        if ((block->status & BLOCK_FAILED_VALID) == 0 && block->pprev != nullptr &&
+            (block->pprev->status & BLOCK_FAILED_VALID) != 0) {
+            block->status |= BLOCK_FAILED_VALID;
             m_dirty_blockindex.insert(block);
         }
         block->BuildSkip();

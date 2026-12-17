@@ -276,7 +276,7 @@ FLOW_TEST(blocktreedb, load_block_index)
         FLOW_CHECK(load_fails_with(key1, Ser(unknown), "has an unknown status"));
     }
     DiskBlockIndex known{*blocks[1]};
-    known.status = BLOCK_VALID_SCRIPTS | BLOCK_HAVE_MASK | BLOCK_FAILED_MASK;
+    known.status = BLOCK_VALID_SCRIPTS | BLOCK_HAVE_MASK | BLOCK_FAILED_VALID | BLOCK_FAILED_CHILD;
     FLOW_CHECK(load_with(key1, Ser(known)) == std::nullopt);
 
     BlockHeader unmined = headers[1];

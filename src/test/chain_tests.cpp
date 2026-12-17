@@ -374,13 +374,11 @@ FLOW_TEST(chain, block_status)
     FLOW_CHECK(!block.RaiseValidity(BLOCK_VALID_CHAIN));
     FLOW_CHECK_EQUAL(block.status, uint32_t{BLOCK_VALID_SCRIPTS | BLOCK_HAVE_DATA});
     FLOW_CHECK(block.IsValid() && block.IsValid(BLOCK_VALID_CHAIN) && block.IsValid(BLOCK_VALID_SCRIPTS));
-    for (const uint32_t failure : {uint32_t{BLOCK_FAILED_VALID}, uint32_t{BLOCK_FAILED_CHILD}}) {
-        BlockIndex failed;
-        failed.status = BLOCK_VALID_TREE | failure;
-        FLOW_CHECK(!failed.IsValid(BLOCK_VALID_TREE));
-        FLOW_CHECK(!failed.RaiseValidity(BLOCK_VALID_CHAIN));
-        FLOW_CHECK_EQUAL(failed.status, uint32_t{BLOCK_VALID_TREE} | failure);
-    }
+    BlockIndex failed;
+    failed.status = BLOCK_VALID_TREE | BLOCK_FAILED_VALID;
+    FLOW_CHECK(!failed.IsValid(BLOCK_VALID_TREE));
+    FLOW_CHECK(!failed.RaiseValidity(BLOCK_VALID_CHAIN));
+    FLOW_CHECK_EQUAL(failed.status, uint32_t{BLOCK_VALID_TREE | BLOCK_FAILED_VALID});
 }
 
 FLOW_TEST(chain, block_positions)

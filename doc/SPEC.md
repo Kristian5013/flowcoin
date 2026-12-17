@@ -1396,7 +1396,10 @@ there, the last version it wrote, and never reads it. FlowCoin writes its
 own, so that a later format can tell records apart, and reads it without a
 check. The status flags have Bitcoin Core's values, without its
 BLOCK_OPT_WITNESS (128), which means nothing where every block has its
-witnesses.
+witnesses. As Bitcoin Core now does, a failure marks the failed block and
+every descendant `BLOCK_FAILED_VALID`; `BLOCK_FAILED_CHILD` (64), which
+Core once set on the descendants, is unused and read as
+`BLOCK_FAILED_VALID`.
 
 The database is not masked, as in Bitcoin Core: it holds headers, counts
 and positions, nothing a transaction chose, which is what the masking of
@@ -1433,8 +1436,9 @@ with nothing in it, as in Bitcoin Core.
 A load reads every block, then goes through them in height order: it works
 out each block's chain work, latest time and count of the chain's
 transactions, sets its skip pointer, and marks a block under a failed one
-`BLOCK_FAILED_CHILD`, written back with the next write, as Bitcoin Core
-does. Where Bitcoin Core checks only that the heights leave no gap, it
+`BLOCK_FAILED_VALID`, as it does one marked `BLOCK_FAILED_CHILD`, which
+loses that flag, either change written back with the next write, as Bitcoin
+Core does. Where Bitcoin Core checks only that the heights leave no gap, it
 refuses a block whose header, rebuilt from the index, does not hash to its
 key, which is how a parent with no record of its own shows, a block without
 a parent that is not this chain's genesis block, a height that does not
@@ -1448,9 +1452,12 @@ blockmanager_tests, the adding of headers; headers, then blocks, then undo
 data written with a write of the index after each and loaded back with all
 a load works out; an index written before the first block; the files going
 on after a load; the count of transactions through ancestors without
-theirs; failed blocks' descendants marked and the mark written back; and
-each refusal above by its reason. 51 typical slips in this code were
-introduced one at a time, and each was caught.
+theirs; failed blocks' descendants marked and the mark written back; a
+record marked `BLOCK_FAILED_CHILD` read as `BLOCK_FAILED_VALID`, with its
+descendants, and written back so; and each refusal above by its reason. 51
+typical slips in this code were introduced one at a time, and 11 more in
+the failure flags when they followed Bitcoin Core's change, and each was
+caught.
 
 The chain a node follows is a `Chain`, after Bitcoin Core's `CChain`: its
 blocks from the genesis block to the tip, by height, so that the block at

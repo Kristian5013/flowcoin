@@ -375,8 +375,8 @@ FLOW_TEST(blockindex, counts_and_failures)
         FLOW_CHECK(loaded.BlocksUnlinked() == unlinked);
         FLOW_CHECK_EQUAL(status_of(loaded, 2), uint32_t{BLOCK_VALID_TREE});
         FLOW_CHECK_EQUAL(status_of(loaded, 3), uint32_t{BLOCK_VALID_TREE | BLOCK_FAILED_VALID});
-        FLOW_CHECK_EQUAL(status_of(loaded, 4), uint32_t{BLOCK_VALID_TREE | BLOCK_FAILED_CHILD});
-        FLOW_CHECK_EQUAL(status_of(loaded, 5), uint32_t{BLOCK_VALID_TREE | BLOCK_FAILED_CHILD});
+        FLOW_CHECK_EQUAL(status_of(loaded, 4), uint32_t{BLOCK_VALID_TREE | BLOCK_FAILED_VALID});
+        FLOW_CHECK_EQUAL(status_of(loaded, 5), uint32_t{BLOCK_VALID_TREE | BLOCK_FAILED_VALID});
         FLOW_CHECK_EQUAL(status_of(loaded, 6), uint32_t{BLOCK_VALID_TREE | BLOCK_FAILED_VALID});
         loaded.WriteBlockIndexDB();
     }
@@ -397,7 +397,49 @@ FLOW_TEST(blockindex, counts_and_failures)
     BlockManager reloaded{*params, {.blocks_dir = dir.Path()}};
     reloaded.LoadBlockIndexDB();
     FLOW_CHECK_EQUAL(status_of(reloaded, 3), uint32_t{BLOCK_VALID_TREE});
-    FLOW_CHECK_EQUAL(status_of(reloaded, 4), uint32_t{BLOCK_VALID_TREE | BLOCK_FAILED_CHILD});
+    FLOW_CHECK_EQUAL(status_of(reloaded, 4), uint32_t{BLOCK_VALID_TREE | BLOCK_FAILED_VALID});
+}
+
+FLOW_TEST(blockindex, failed_child_replaced)
+{
+    // BLOCK_FAILED_CHILD, which Bitcoin Core no longer sets, loads as
+    // BLOCK_FAILED_VALID, as in Core, with the block's descendants failed
+    // too, and the record is written back so.
+    const auto params = ChainParams::RegTest();
+    const TempDir dir{"blockindex_failed_child"};
+    const BlockHeader& genesis = params->GenesisBlock().header;
+    std::vector<BlockHeader> headers{genesis};
+    for (int i = 1; i < 4; ++i) headers.push_back(MakeBlock(*params, headers.back(), genesis.time + 600 * i).header);
+    IndexMap records;
+    BlockIndex* parent = nullptr;
+    std::vector<const BlockIndex*> written;
+    for (size_t i = 0; i < headers.size(); ++i) {
+        BlockIndex& index = records.Add(headers[i], parent, static_cast<int>(i));
+        if (i == 2) index.status |= BLOCK_FAILED_CHILD;
+        written.push_back(&index);
+        parent = &index;
+    }
+    WriteIndex(*params, dir.Path(), written);
+    {
+        BlockManager manager{*params, {.blocks_dir = dir.Path()}};
+        manager.LoadBlockIndexDB();
+        auto status_of = [&](size_t height) { return manager.LookupBlockIndex(headers[height].GetHash())->status; };
+        FLOW_CHECK_EQUAL(status_of(1), uint32_t{BLOCK_VALID_TREE});
+        FLOW_CHECK_EQUAL(status_of(2), uint32_t{BLOCK_VALID_TREE | BLOCK_FAILED_VALID});
+        FLOW_CHECK_EQUAL(status_of(3), uint32_t{BLOCK_VALID_TREE | BLOCK_FAILED_VALID});
+        manager.WriteBlockIndexDB();
+    }
+    std::map<uint256, BlockIndex> read;
+    BlockTreeDB db{(Path{dir.Path()} / "index").string(), {}};
+    db.LoadBlockIndexGuts(params->GetConsensus(), [&](const uint256& hash) -> BlockIndex* {
+        if (hash.IsNull()) return nullptr;
+        auto [it, inserted] = read.try_emplace(hash);
+        if (inserted) it->second.phash_block = &it->first;
+        return &it->second;
+    });
+    FLOW_CHECK_EQUAL(read.at(headers[1].GetHash()).status, uint32_t{BLOCK_VALID_TREE});
+    FLOW_CHECK_EQUAL(read.at(headers[2].GetHash()).status, uint32_t{BLOCK_VALID_TREE | BLOCK_FAILED_VALID});
+    FLOW_CHECK_EQUAL(read.at(headers[3].GetHash()).status, uint32_t{BLOCK_VALID_TREE | BLOCK_FAILED_VALID});
 }
 
 FLOW_TEST(blockindex, load_failures)
