@@ -96,10 +96,18 @@ bool CheckTxInputs(const Transaction& tx, TxValidationState& state, const CoinsV
         }
         value_in += coin->out.amount;
     }
-    fee = value_in - tx.GetValueOut();
+    const Amount value_out = tx.GetValueOut();
+    if (value_in < value_out) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-in-belowout",
+                             "transaction " + tx.GetTxid().ToHex() + " spends " + std::to_string(value_out) +
+                                 " but its inputs are worth " + std::to_string(value_in));
+    }
+    // After the checks above the fee cannot leave MoneyRange; Bitcoin Core
+    // checks it all the same, and so does this.
+    fee = value_in - value_out;
     if (!MoneyRange(fee)) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-fee-outofrange",
-                             "transaction " + tx.GetTxid().ToHex() + " spends more than its inputs are worth");
+                             "transaction " + tx.GetTxid().ToHex() + " has a fee out of MoneyRange");
     }
     return true;
 }

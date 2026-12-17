@@ -122,9 +122,11 @@ void CoinsViewCache::AddCoin(const OutPoint& outpoint, Coin&& coin, bool possibl
     // view beneath may still hold the old coin unspent: the new coin cannot
     // be FRESH, or spending it would drop that spend. A spent coin comes
     // back this way when a reorganization disconnects the block that spent
-    // it. A new entry can be FRESH: outpoints are unique, so nothing beneath
-    // holds this one.
-    const bool fresh = !it->second.IsDirty();
+    // it. Otherwise the new coin is FRESH, as outpoints are unique and nothing
+    // beneath holds it, unless the caller says it may overwrite a coin: then
+    // the view beneath may hold one, and the new coin is never FRESH, as in
+    // Bitcoin Core.
+    const bool fresh = !possible_overwrite && !it->second.IsDirty();
     it->second.coin = std::move(coin);
     it->second.flags |= CoinsCacheEntry::DIRTY | (fresh ? CoinsCacheEntry::FRESH : 0);
 }

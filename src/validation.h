@@ -65,12 +65,12 @@ bool ContextualCheckBlock(const Block& block, BlockValidationState& state, const
  * - a coinbase's output is spent only COINBASE_MATURITY blocks or more after
  *   the block that created it;
  * - every amount, and the sum of the inputs, stay within MoneyRange;
- * - the fee, what the inputs are worth over the outputs, is within
- *   MoneyRange, so a transaction spends no more than it takes in.
+ * - the inputs are worth at least the outputs, so the transaction spends no
+ *   more than it takes in.
  *
- * It hands the fee back. A coinbase spends no coin and passes with a fee of
- * zero; what it claims against the subsidy and the fees is a block-level
- * check.
+ * It hands back the fee, what the inputs are worth over the outputs. A
+ * coinbase spends no coin and passes with a fee of zero; what it claims
+ * against the subsidy and the fees is a block-level check.
  */
 bool CheckTxInputs(const Transaction& tx, TxValidationState& state, const CoinsViewCache& coins, int height,
                    Amount& fee);

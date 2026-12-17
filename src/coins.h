@@ -117,6 +117,9 @@ protected:
  * doc/SPEC.md, section 3.6), so a coin is never added over an unspent one,
  * where Bitcoin Core has to allow it for its duplicate coinbases. AddCoin
  * relies on that and does not read the view beneath: a new coin is FRESH.
+ * The one exception is a block taken back over coins that a flush cut short
+ * left behind: AddCoin then takes possible_overwrite, as in Bitcoin Core,
+ * and the coin is not FRESH.
  */
 class CoinsViewCache : public CoinsViewBacked
 {
@@ -141,12 +144,14 @@ public:
      *  the view beneath. */
     bool HaveCoinInCache(const OutPoint& outpoint) const;
 
-    /** Add an unspent coin at outpoint, which no view beneath may hold
-     *  unspent. Throws std::logic_error if this cache holds an unspent coin
-     *  there and possible_overwrite is not set, in which case the coin is
-     *  replaced; the views beneath are not read to check. DisconnectBlock
-     *  overwrites, as Bitcoin Core's does, when a coin it puts back is already
-     *  there. */
+    /** Add an unspent coin at outpoint. Outpoints are unique, so no view
+     *  beneath may hold one there, and the coin is FRESH unless the cache
+     *  holds a spend there that it has not written down. Throws
+     *  std::logic_error if the cache holds an unspent coin there; the views
+     *  beneath are not read to check. With possible_overwrite, as in Bitcoin
+     *  Core, a coin there, here or beneath, is replaced, and the new one is
+     *  never FRESH: DisconnectBlock passes it when a coin it puts back is
+     *  already there, after a flush cut short. */
     void AddCoin(const OutPoint& outpoint, Coin&& coin, bool possible_overwrite = false);
     /** Spend the coin at outpoint, moving it to moved_out if given. False,
      *  and nothing changes, when there is no unspent coin there. */

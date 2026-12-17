@@ -796,24 +796,25 @@ CBlockIndex, whose skip pointers reach any ancestor in O(log n) steps;
 `src/consensus/tx_verify.cpp`; and `src/validation.cpp`, after Bitcoin
 Core's ContextualCheckBlockHeader, ContextualCheckBlock and CheckTxInputs.
 CheckTxInputs is the chainstate half of the rules above: every input
-spends an output that exists and is unspent — TX_MISSING_INPUTS, so the
-mempool can orphan a transaction by it — a coinbase's output
-(COINBASE_MATURITY, 100 blocks) is spent only after it has aged, every
-amount and the sum of the inputs stay within MoneyRange, and the fee,
-what the inputs are worth over the outputs, is within MoneyRange, so a
-transaction spends no more than it takes in. It hands the fee back. A
-coinbase spends no coin and passes; what it claims against the subsidy
-and the fees is a block-level check. The tests check the skip list on a
-chain of 100,000 blocks, with Bitcoin Core's skip heights; the median
-time past of one to twelve blocks out of order; the work of a block
-against Python's integers; finality at the bounds of each kind of
-locktime; each rule at its bounds, down to a time 2 hours and 1 second
-past the clock; and CheckTxInputs at the maturity boundary, on a missing
-and on a spent output, on an input or a sum out of MoneyRange, on the fee
-it hands back, and on a transaction that spends more than it takes in. 46
-typical slips in this code were introduced one at a time. The tests catch
-the 44 that change a result; of the other two, one changes nothing, and
-one makes GetAncestor take a few more steps.
+spends an output that exists and is unspent, refused as TX_MISSING_INPUTS
+so that the mempool can hold the transaction as an orphan; a coinbase's
+output (COINBASE_MATURITY, 100 blocks) is spent only after it has aged;
+every amount and the sum of the inputs stay within MoneyRange; and the
+inputs are worth at least the outputs (bad-txns-in-belowout). It hands
+back the fee, what the inputs are worth over the outputs. A coinbase
+spends no coin and passes; what it claims against the subsidy and the
+fees is a block-level check. The tests check the skip list on a chain of
+100,000 blocks, with Bitcoin Core's skip heights; the median time past of
+one to twelve blocks out of order; the work of a block against Python's
+integers; finality at the bounds of each kind of locktime; each rule at
+its bounds, down to a time 2 hours and 1 second past the clock; and
+CheckTxInputs at the maturity boundary, on a missing and on a spent
+output, on an input of a negative amount and on an input or a sum out of
+MoneyRange, on the fee it hands back, nothing included, and on a
+transaction that spends one unit more than it takes in. 50 typical slips
+in this code were introduced one at a time. The tests catch the 48 that
+change a result; of the other two, one changes nothing, and one makes
+GetAncestor take a few more steps.
 
 ### 3.7 Difficulty adjustment
 
@@ -1101,16 +1102,20 @@ the view beneath does not have leaves no entry, so a spent entry is always a
 spend not yet written down.
 
 Outpoints are unique in FlowCoin, as the coinbase's locktime is its height
-(sections 3.2 and 3.6), so no coin is ever added over an unspent one, where
-Bitcoin Core has to allow it for the duplicate coinbases BIP 30 lets stand.
-`AddCoin` therefore does not read the view beneath, and a new coin is FRESH,
-unless it comes back over a spend that has not been written down, as when a
-reorganization disconnects the block that spent it: the old coin may still
-be unspent beneath, so the new one is only DIRTY. A coin added over an
-unspent one in the same cache, and a FRESH coin written into a parent that
-holds it unspent, throw `std::logic_error`: each is a bug, never an outcome of
-consensus. The cache's memory is its map's nodes and bucket array, each
-counted as glibc's malloc takes it: an 8-byte header, in steps of 16, at least
+(sections 3.2 and 3.6), so no block ever adds a coin over an unspent one,
+where Bitcoin Core has to allow it for the duplicate coinbases BIP 30 lets
+stand. `AddCoin` therefore does not read the view beneath, and a new coin is
+FRESH, unless it comes back over a spend that has not been written down, as
+when a reorganization disconnects the block that spent it: the old coin may
+still be unspent beneath, so the new one is only DIRTY. The one exception is
+a block taken back over the coins a flush cut short left behind, below:
+`AddCoin` then takes `possible_overwrite`, as Bitcoin Core's does, replaces
+a coin that may be there, in the cache or beneath it, and never makes the
+new one FRESH. Without it, a coin added over an unspent one in the same
+cache, and a FRESH coin written into a parent that holds it unspent, throw
+`std::logic_error`: each is a bug, never an outcome of consensus. The
+cache's memory is its map's nodes and bucket array, each counted as
+glibc's malloc takes it: an 8-byte header, in steps of 16, at least
 32, as `malloc_usable_size` shows on glibc 2.44. Bitcoin Core's formula
 counts 16 bytes more for half the sizes. A coin's program is held inline, so
 a coin is one node of 144 bytes, 160 with malloc's share, and allocates
@@ -1187,32 +1192,58 @@ applied to a UTXO set and taken off again with nothing but their undo data,
 read back from its bytes, which gives back the set exactly. 5 typical slips
 in UpdateCoins were introduced one at a time, and each was caught.
 
-ConnectBlock and DisconnectBlock, in src/connect.{h,cpp}, after Bitcoin
-Core's, apply a block to the UTXO set and put it back off. ConnectBlock
-checks each transaction's inputs and verifies its witnesses, spends the
-inputs into the undo data and adds the outputs through UpdateCoins, a
-coinbase spending nothing, and refuses a coinbase claiming more than the
-subsidy and the fees; the cache must stand at the block's parent, and
-connecting moves its best block to the block. The genesis block's coinbase
-is never spent, so connecting it only moves the best block. On a failure
-the cache is left half applied, as in Core, for the caller applies a block
-into a temporary cache over the main one. DisconnectBlock takes back the
-coins the block's transactions created and puts back the ones they spent,
-from the undo data, in the reverse of the order they spent them, and moves
-the best block back to the parent. It returns DisconnectResult — OK,
-UNCLEAN for a coin missing, not the one expected, or already there, FAILED
-for undo data that disagrees in size with the block — as Core's, for
-ReplayBlocks relies on UNCLEAN after a flush cut short, and its AddCoin
-overwrites an occupied spot by possible_overwrite as Core's does.
+ConnectBlock and DisconnectBlock, after Bitcoin Core's, apply a block to
+the UTXO set and take it back off. ConnectBlock checks the block again
+with CheckBlock, as Core does: a block read back from the block files is
+guarded against damage there only by its header's hash and by the merkle
+root, so a damaged one comes out BLOCK_MUTATED, which says nothing about
+the block its hash names. It then checks each transaction's inputs with
+CheckTxInputs, verifies their witnesses over the coins they spend, spends
+the inputs into the undo data and adds the outputs through UpdateCoins, a
+coinbase spending nothing, and refuses fees that add up past MoneyRange
+and a coinbase that claims more than the subsidy and the fees. It does
+not run ContextualCheckBlock again, as Core's does not. The block must be
+the one its index names, and the cache must stand at its parent, at no
+block for the genesis block: either mistake is the caller's, a
+`std::logic_error`. The genesis block's coinbase is never spent (section
+3.8), so connecting the genesis block only moves the cache's best block.
+On a failure the cache is left half applied, as in Core: the caller
+applies a block into a temporary cache over the main one.
+Checking a full block again costs the 5.8 ms of CheckBlock (section
+3.1), 0.25% of verifying its signatures, so FlowCoin has no counterpart of
+Core's fChecked, which skips the check for a block checked once.
 
-Implementation: `src/connect.{h,cpp}` and `src/test/connect_tests.cpp`.
-The tests check a block applied to a UTXO set and put back off it with the
-set exactly as it was; a chain of transactions within one block; the
-coinbase at the subsidy and the fees and one unit over; a witness that
-does not verify; the genesis block; undo data of the wrong size; each
-UNCLEAN case; the cache not standing at the parent; and the undo data
-cleared. 14 typical slips in this code were introduced one at a time, and
-each was caught.
+DisconnectBlock takes back the coins the block's transactions created and
+puts back the ones they spent, from the undo data, in the reverse of the
+order they spent them, and moves the cache's best block back to the
+parent. It returns Core's DisconnectResult: OK; UNCLEAN for a coin that is
+missing, not the one expected in its output, height or coinbase flag, or
+already there; or FAILED for undo data that disagrees in size with the
+block. UNCLEAN is what ReplayBlocks relies on when it takes blocks back
+over the coins a flush cut short left in the database. A coin already
+there is looked for beneath the cache too, as Core's HaveCoin does, and
+the coin put back replaces it through `possible_overwrite`, never FRESH:
+were it FRESH, a later spend would forget it in the cache while the
+database still held the old coin, and a spent coin would come back to
+life. The genesis block is never disconnected.
+
+Implementation: `src/connect.{h,cpp}` and `src/test/connect_tests.cpp`, on
+mined regtest blocks. The tests check a block whose payment spends two
+coins to two outputs, applied to a UTXO set and taken back off it, with the
+set exactly as it was; a chain of transactions within one block, and a coin
+spent twice; the coinbase at the subsidy and the fees and one unit over,
+at heights 1, 149 and 150, where regtest halves the subsidy; a coinbase's
+output spent at 99 and at 100 blocks deep; fees that add up past
+MoneyRange; a signature over the coins spent, one over a coin worth one
+unit more, and bytes that are no signature; a block whose transactions are
+not the ones its header commits to; the genesis block; each of the
+caller's mistakes; undo data of the wrong size; each UNCLEAN case; and a
+block taken back over a database that a flush cut short, with the coin the
+block spent still unspent there, beneath the cache or read into it
+already, then connected again and flushed, which leaves that coin spent in
+the database.
+48 typical slips in ConnectBlock, DisconnectBlock and AddCoin's overwrite
+were introduced one at a time, and each was caught.
 
 The blocks and their undo data are stored in flat files, after Bitcoin
 Core's flatfile.h. A `FlatFileSeq` names the files of one sequence by a
