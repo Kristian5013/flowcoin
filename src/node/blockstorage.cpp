@@ -237,6 +237,19 @@ void BlockFileInfo::AddBlock(uint32_t height, uint64_t time) noexcept
     if (time > time_last) time_last = time;
 }
 
+bool BlockIndexWorkComparator::operator()(const BlockIndex* a, const BlockIndex* b) const
+{
+    // The most work first...
+    if (a->chain_work > b->chain_work) return false;
+    if (a->chain_work < b->chain_work) return true;
+    // ...then the one that could be connected first...
+    if (a->sequence_id < b->sequence_id) return false;
+    if (a->sequence_id > b->sequence_id) return true;
+    // ...and, for blocks loaded from disk, the lower address, as in Bitcoin
+    // Core: std::less, since raw pointers to different blocks do not compare.
+    return std::less<const BlockIndex*>{}(b, a);
+}
+
 BlockManager::BlockManager(const ChainParams& params, Options options)
     : m_params{params}, m_opts{std::move(options)}, m_obfuscation{InitXorKey(m_opts.blocks_dir, m_opts.use_xor)},
       m_block_files{m_opts.blocks_dir, "blk", BLOCKFILE_CHUNK_SIZE, m_obfuscation},
@@ -262,6 +275,14 @@ std::vector<BlockIndex*> BlockManager::GetAllBlockIndices()
     std::vector<BlockIndex*> blocks;
     blocks.reserve(m_block_index.size());
     for (auto& [hash, block] : m_block_index) blocks.push_back(&block);
+    return blocks;
+}
+
+std::vector<const BlockIndex*> BlockManager::GetAllBlockIndices() const
+{
+    std::vector<const BlockIndex*> blocks;
+    blocks.reserve(m_block_index.size());
+    for (const auto& [hash, block] : m_block_index) blocks.push_back(&block);
     return blocks;
 }
 

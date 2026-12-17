@@ -25,9 +25,13 @@ enum class TxValidationResult {
 enum class BlockValidationResult {
     BLOCK_RESULT_UNSET = 0, ///< it has not failed
     BLOCK_CONSENSUS,        ///< the block its header commits to breaks a consensus rule
+    BLOCK_CACHED_INVALID,   ///< it failed before, and the reason was not kept
     BLOCK_INVALID_HEADER,   ///< the header itself is invalid, such as its proof of work
     BLOCK_MUTATED,          ///< the transactions are not the ones the header commits to
+    BLOCK_MISSING_PREV,     ///< its parent is not known
+    BLOCK_INVALID_PREV,     ///< its parent, or an ancestor of it, failed
     BLOCK_TIME_FUTURE,      ///< its time is too far past the node's clock, for now
+    BLOCK_HEADER_LOW_WORK,  ///< its header may be on a chain of too little work
 };
 
 /**

@@ -10,13 +10,20 @@
 #include <consensus/block_check.h>
 #include <consensus/tx_verify.h>
 #include <dbwrapper.h>
+#include <kernel/cs_main.h>
 #include <node/blockstorage.h>
 #include <pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <sync.h>
 #include <uint256.h>
+#include <util/time.h>
 
 #include <cassert>
+#include <chrono>
+#include <cstddef>
+#include <deque>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -255,6 +262,401 @@ void ReplayBlocks(CoinsView& db, const node::BlockManager& blockman)
     }
     cache.SetBestBlock(new_tip->GetBlockHash());
     cache.Flush();
+}
+
+// Chainstate
+
+Chainstate::Chainstate(node::BlockManager& blockman, ChainstateManager& chainman)
+    : m_blockman{blockman}, m_chainman{chainman}
+{
+}
+
+void Chainstate::TryAddBlockIndexCandidate(BlockIndex* block)
+{
+    AssertLockHeld(cs_main);
+    // Only a block with as much work as the tip or more may become the tip.
+    if (m_chain.Tip() != nullptr && m_candidates.value_comp()(block, m_chain.Tip())) return;
+    m_candidates.insert(block);
+}
+
+void Chainstate::PruneBlockIndexCandidates()
+{
+    AssertLockHeld(cs_main);
+    auto it = m_candidates.begin();
+    while (it != m_candidates.end() && m_candidates.value_comp()(*it, m_chain.Tip())) it = m_candidates.erase(it);
+    // The tip is left, or a better block the tip is on its way to.
+    assert(!m_candidates.empty());
+}
+
+void Chainstate::SetBlockFailureFlags(BlockIndex* invalid_block)
+{
+    AssertLockHeld(cs_main);
+    for (BlockIndex* block : m_blockman.GetAllBlockIndices()) {
+        if (block != invalid_block && block->GetAncestor(invalid_block->height) == invalid_block) {
+            block->status |= BLOCK_FAILED_VALID;
+            m_blockman.SetDirty(*block);
+        }
+    }
+}
+
+void Chainstate::InvalidBlockFound(BlockIndex* block, const BlockValidationState& state)
+{
+    AssertLockHeld(cs_main);
+    // A mutated block says nothing about the block its hash names, which may
+    // yet come and be valid.
+    if (state.GetResult() == BlockValidationResult::BLOCK_MUTATED) return;
+    block->status |= BLOCK_FAILED_VALID;
+    m_blockman.SetDirty(*block);
+    m_candidates.erase(block);
+    InvalidChainFound(block);
+}
+
+void Chainstate::InvalidChainFound(BlockIndex* block)
+{
+    AssertLockHeld(cs_main);
+    BlockIndex*& best_invalid = m_chainman.m_best_invalid;
+    if (best_invalid == nullptr || block->chain_work > best_invalid->chain_work) best_invalid = block;
+    SetBlockFailureFlags(block);
+    const BlockIndex* best_header = m_chainman.m_best_header;
+    if (best_header != nullptr && best_header->GetAncestor(block->height) == block) m_chainman.RecalculateBestHeader();
+}
+
+// ChainstateManager
+
+ChainstateManager::ChainstateManager(Options options, node::BlockManager::Options blockman_options)
+    : m_options{std::move(options)}, m_blockman{m_options.chainparams, std::move(blockman_options)},
+      m_active_chainstate{std::make_unique<Chainstate>(m_blockman, *this)}
+{
+}
+
+void ChainstateManager::LoadBlockIndex()
+{
+    AssertLockHeld(cs_main);
+    m_blockman.LoadBlockIndexDB();
+    for (BlockIndex* block : m_blockman.GetAllBlockIndices()) {
+        if ((block->status & BLOCK_FAILED_VALID) != 0 &&
+            (m_best_invalid == nullptr || block->chain_work > m_best_invalid->chain_work)) {
+            m_best_invalid = block;
+        }
+        if (block->IsValid(BLOCK_VALID_TREE) &&
+            (m_best_header == nullptr || node::BlockIndexWorkComparator{}(m_best_header, block))) {
+            m_best_header = block;
+        }
+    }
+}
+
+void ChainstateManager::LoadGenesisBlock()
+{
+    LOCK(cs_main);
+    // The block index holds every block with its ancestors, so it holds the
+    // genesis block unless it is empty.
+    if (m_blockman.LookupBlockIndex(GetConsensus().hash_genesis_block) != nullptr) return;
+    const Block& genesis = GetParams().GenesisBlock();
+    const FlatFilePos pos = m_blockman.WriteBlock(genesis, 0);
+    BlockIndex* index = m_blockman.AddToBlockIndex(genesis.header, m_best_header);
+    ReceivedBlockTransactions(genesis, index, pos);
+}
+
+bool ChainstateManager::AcceptBlockHeader(const BlockHeader& header, BlockValidationState& state, BlockIndex** ppindex,
+                                          bool min_pow_checked)
+{
+    AssertLockHeld(cs_main);
+    const uint256 hash = header.GetHash();
+    // The chain's parameters name the genesis block, which has no parent to
+    // be checked against.
+    if (hash != GetConsensus().hash_genesis_block) {
+        if (BlockIndex* known = m_blockman.LookupBlockIndex(hash)) {
+            if (ppindex != nullptr) *ppindex = known;
+            if ((known->status & BLOCK_FAILED_VALID) != 0) {
+                return state.Invalid(BlockValidationResult::BLOCK_CACHED_INVALID, "duplicate-invalid",
+                                     "block " + hash.ToHex() + " was previously marked invalid");
+            }
+            return true;
+        }
+        if (!CheckBlockHeader(header, state, GetConsensus())) return false;
+        const BlockIndex* prev = m_blockman.LookupBlockIndex(header.prev_hash);
+        if (prev == nullptr) return state.Invalid(BlockValidationResult::BLOCK_MISSING_PREV, "prev-blk-not-found");
+        if ((prev->status & BLOCK_FAILED_VALID) != 0) {
+            return state.Invalid(BlockValidationResult::BLOCK_INVALID_PREV, "bad-prevblk");
+        }
+        const auto now = static_cast<uint64_t>(TicksSinceEpoch<std::chrono::seconds>(NodeClock::now()));
+        if (!ContextualCheckBlockHeader(header, state, *prev, GetConsensus(), now)) return false;
+    }
+    if (!min_pow_checked) return state.Invalid(BlockValidationResult::BLOCK_HEADER_LOW_WORK, "too-little-chainwork");
+    BlockIndex* index = m_blockman.AddToBlockIndex(header, m_best_header);
+    if (ppindex != nullptr) *ppindex = index;
+    return true;
+}
+
+bool ChainstateManager::ProcessNewBlockHeaders(std::span<const BlockHeader> headers, bool min_pow_checked,
+                                               BlockValidationState& state, const BlockIndex** ppindex)
+{
+    AssertLockNotHeld(cs_main);
+    LOCK(cs_main);
+    for (const BlockHeader& header : headers) {
+        BlockIndex* index = nullptr;
+        const bool accepted = AcceptBlockHeader(header, state, &index, min_pow_checked);
+        CheckBlockIndex();
+        if (!accepted) return false;
+        if (ppindex != nullptr) *ppindex = index;
+    }
+    return true;
+}
+
+bool ChainstateManager::AcceptBlock(const std::shared_ptr<const Block>& block, BlockValidationState& state,
+                                    BlockIndex** ppindex, bool requested, bool* new_block, bool min_pow_checked)
+{
+    AssertLockHeld(cs_main);
+    if (new_block != nullptr) *new_block = false;
+    BlockIndex* unused = nullptr;
+    BlockIndex*& index = ppindex != nullptr ? *ppindex : unused;
+
+    const bool accepted_header = AcceptBlockHeader(block->header, state, &index, min_pow_checked);
+    CheckBlockIndex();
+    if (!accepted_header) return false;
+
+    if ((index->status & BLOCK_HAVE_DATA) != 0) return true;
+    // A block nobody asked for is stored only if it may soon join the chain,
+    // so that nobody can fill the disk with blocks of a side or cheap chain.
+    if (!requested) {
+        const BlockIndex* tip = ActiveTip();
+        if (tip != nullptr && index->chain_work < tip->chain_work) return true;
+        if (index->height > ActiveHeight() + MIN_BLOCKS_TO_KEEP) return true;
+        if (index->chain_work < MinimumChainWork()) return true;
+    }
+
+    // The genesis block, the one block without a parent, is the chain's own,
+    // which its hash and the merkle root commit to: there is nothing to check
+    // it against.
+    if (!CheckBlock(*block, state, GetConsensus()) ||
+        (index->pprev != nullptr && !ContextualCheckBlock(*block, state, *index->pprev))) {
+        ActiveChainstate().InvalidBlockFound(index, state);
+        return false;
+    }
+
+    if (new_block != nullptr) *new_block = true;
+    const FlatFilePos pos = m_blockman.WriteBlock(*block, index->height);
+    ReceivedBlockTransactions(*block, index, pos);
+    CheckBlockIndex();
+    return true;
+}
+
+void ChainstateManager::ReceivedBlockTransactions(const Block& block, BlockIndex* index, const FlatFilePos& pos)
+{
+    AssertLockHeld(cs_main);
+    index->tx_count = static_cast<uint32_t>(block.transactions.size());
+    index->file = pos.file;
+    index->data_pos = pos.pos;
+    index->undo_pos = 0;
+    index->status |= BLOCK_HAVE_DATA;
+    index->RaiseValidity(BLOCK_VALID_TRANSACTIONS);
+    m_blockman.SetDirty(*index);
+
+    auto& unlinked = m_blockman.BlocksUnlinked();
+    if (index->pprev == nullptr || index->pprev->HaveNumChainTxs()) {
+        // The block can be connected, and so can every block that waited for
+        // it, and for those, in turn: each gets the next sequence id, in the
+        // order they came to be connectable.
+        std::deque<BlockIndex*> queue{index};
+        while (!queue.empty()) {
+            BlockIndex* next = queue.front();
+            queue.pop_front();
+            next->chain_tx_count = (next->pprev != nullptr ? next->pprev->chain_tx_count : 0) + next->tx_count;
+            next->sequence_id = m_block_sequence_id++;
+            ActiveChainstate().TryAddBlockIndexCandidate(next);
+            const auto [first, last] = unlinked.equal_range(next);
+            for (auto it = first; it != last; ++it) queue.push_back(it->second);
+            unlinked.erase(first, last);
+        }
+    } else if (index->pprev->IsValid(BLOCK_VALID_TREE)) {
+        unlinked.emplace(index->pprev, index);
+    }
+}
+
+void ChainstateManager::RecalculateBestHeader()
+{
+    AssertLockHeld(cs_main);
+    m_best_header = ActiveTip();
+    for (BlockIndex* block : m_blockman.GetAllBlockIndices()) {
+        if ((block->status & BLOCK_FAILED_VALID) == 0 &&
+            (m_best_header == nullptr || m_best_header->chain_work < block->chain_work)) {
+            m_best_header = block;
+        }
+    }
+}
+
+void ChainstateManager::CheckBlockIndex() const
+{
+    if (!m_options.check_block_index) return;
+    LOCK(cs_main);
+    const Chain& chain = ActiveChain();
+    const std::vector<const BlockIndex*> blocks = m_blockman.GetAllBlockIndices();
+    // Before the tip is first set, the index holds the genesis block at most.
+    if (chain.Height() < 0) {
+        assert(blocks.size() <= 1);
+        return;
+    }
+
+    // The best chain of headers, by height, and every other block under its
+    // parent. The two may differ: the best chain of headers may have blocks
+    // not yet validated.
+    assert(m_best_header != nullptr);
+    assert((m_best_header->status & BLOCK_FAILED_VALID) == 0);
+    Chain best_header_chain;
+    best_header_chain.SetTip(*m_best_header);
+    std::multimap<const BlockIndex*, const BlockIndex*> forward;
+    for (const BlockIndex* block : blocks) {
+        if (!best_header_chain.Contains(*block)) {
+            // Only the genesis block, of the best chain of headers, has no parent.
+            assert(block->pprev != nullptr);
+            forward.emplace(block->pprev, block);
+        }
+    }
+    const auto best_header_chain_size = static_cast<size_t>(best_header_chain.Height() + 1);
+    assert(forward.size() + best_header_chain_size == blocks.size());
+
+    // Walk the tree depth first, the branches off the best chain of headers
+    // before it, keeping the first block on the path from the genesis block
+    // that has each property below. The genesis block is not raised past
+    // BLOCK_VALID_TRANSACTIONS, as it is never connected.
+    const BlockIndex* block = best_header_chain[0];
+    assert(block != nullptr);
+    size_t visited = 0;
+    int height = 0;
+    const BlockIndex* first_invalid = nullptr;               // failed
+    const BlockIndex* first_missing = nullptr;               // without its data on disk
+    const BlockIndex* first_never_processed = nullptr;       // without its transactions counted
+    const BlockIndex* first_not_tree_valid = nullptr;        // below BLOCK_VALID_TREE, failed or not
+    const BlockIndex* first_not_transactions_valid = nullptr; // below BLOCK_VALID_TRANSACTIONS
+    const BlockIndex* first_not_chain_valid = nullptr;       // below BLOCK_VALID_CHAIN
+    const BlockIndex* first_not_scripts_valid = nullptr;     // below BLOCK_VALID_SCRIPTS
+    const node::BlockIndexWorkComparator worse;
+    const Chainstate& chainstate = ActiveChainstate();
+    const auto& unlinked = m_blockman.BlocksUnlinked();
+    while (block != nullptr) {
+        ++visited;
+        const uint32_t level = block->status & BLOCK_VALID_MASK;
+        if (first_invalid == nullptr && (block->status & BLOCK_FAILED_VALID) != 0) first_invalid = block;
+        if (first_missing == nullptr && (block->status & BLOCK_HAVE_DATA) == 0) first_missing = block;
+        if (first_never_processed == nullptr && block->tx_count == 0) first_never_processed = block;
+        if (block->pprev != nullptr) {
+            if (first_not_tree_valid == nullptr && level < BLOCK_VALID_TREE) first_not_tree_valid = block;
+            if (first_not_transactions_valid == nullptr && level < BLOCK_VALID_TRANSACTIONS) {
+                first_not_transactions_valid = block;
+            }
+            if (first_not_chain_valid == nullptr && level < BLOCK_VALID_CHAIN) first_not_chain_valid = block;
+            if (first_not_scripts_valid == nullptr && level < BLOCK_VALID_SCRIPTS) first_not_scripts_valid = block;
+        }
+
+        // The genesis block is this chain's, and the chain starts at it.
+        if (block->pprev == nullptr) {
+            assert(block->GetBlockHash() == GetConsensus().hash_genesis_block);
+            assert(chain.Genesis() == block);
+        }
+        // A block gets a sequence id of its own only once it can be connected.
+        if (!block->HaveNumChainTxs()) assert(block->sequence_id <= SEQ_ID_INIT_FROM_DISK);
+        // Without pruning, a block's data is on disk exactly when its
+        // transactions are counted, and its undo data only with it.
+        assert(((block->status & BLOCK_HAVE_DATA) != 0) == (block->tx_count > 0));
+        assert(first_missing == first_never_processed);
+        if ((block->status & BLOCK_HAVE_UNDO) != 0) assert((block->status & BLOCK_HAVE_DATA) != 0);
+        // Transactions are counted exactly from BLOCK_VALID_TRANSACTIONS on,
+        // and the chain's exactly when every block's are.
+        assert((level >= BLOCK_VALID_TRANSACTIONS) == (block->tx_count > 0));
+        assert((first_never_processed == nullptr) == block->HaveNumChainTxs());
+        assert((first_not_transactions_valid == nullptr) == block->HaveNumChainTxs());
+        assert(block->height == height);
+        assert(block->pprev == nullptr || block->chain_work >= block->pprev->chain_work);
+        assert(height < 2 || (block->pskip != nullptr && block->pskip->height < height));
+        // Every block is BLOCK_VALID_TREE, and a level implies it of every ancestor.
+        assert(first_not_tree_valid == nullptr);
+        if (level >= BLOCK_VALID_CHAIN) assert(first_not_chain_valid == nullptr);
+        if (level >= BLOCK_VALID_SCRIPTS) assert(first_not_scripts_valid == nullptr);
+        // A block is failed exactly when it or an ancestor failed.
+        assert(((block->status & BLOCK_FAILED_VALID) != 0) == (first_invalid != nullptr));
+        // The chain's count of transactions adds up.
+        if (block->pprev == nullptr) {
+            assert(block->chain_tx_count == block->tx_count);
+        } else if (block->pprev->chain_tx_count > 0 && block->tx_count > 0) {
+            assert(block->chain_tx_count == block->pprev->chain_tx_count + block->tx_count);
+        } else {
+            assert(block->chain_tx_count == 0);
+        }
+        // No block that did not fail has more work than the best header.
+        assert((block->status & BLOCK_FAILED_VALID) != 0 || block->chain_work <= m_best_header->chain_work);
+
+        // A block as good as the tip whose transactions, and every
+        // ancestor's, are counted is a candidate unless it failed; any other
+        // block is not.
+        if (!worse(block, chain.Tip()) && first_never_processed == nullptr) {
+            if (first_invalid == nullptr) assert(chainstate.m_candidates.contains(block));
+        } else {
+            assert(!chainstate.m_candidates.contains(block));
+        }
+
+        // A block waits under its parent, once, exactly when it has its data
+        // and an ancestor's transactions were never counted; a failed one may
+        // be left waiting.
+        bool found_in_unlinked = false;
+        const auto [first, last] = unlinked.equal_range(block->pprev);
+        for (auto it = first; it != last; ++it) {
+            if (it->second == block) {
+                assert(!found_in_unlinked);
+                found_in_unlinked = true;
+            }
+        }
+        if (block->pprev != nullptr && (block->status & BLOCK_HAVE_DATA) != 0 && first_never_processed != nullptr &&
+            first_invalid == nullptr) {
+            assert(found_in_unlinked);
+        }
+        if ((block->status & BLOCK_HAVE_DATA) == 0) assert(!found_in_unlinked);
+        if (first_missing == nullptr) assert(!found_in_unlinked);
+
+        // Down to the first child off the best chain of headers, or else
+        // along that chain.
+        const auto [child, children_end] = forward.equal_range(block);
+        if (child != children_end) {
+            block = child->second;
+            ++height;
+            continue;
+        }
+        if (best_header_chain.Contains(*block)) {
+            ++height;
+            block = best_header_chain[height];
+            if (block == nullptr) break; // the best chain of headers comes last
+            continue;
+        }
+        // A leaf: up to the first block with a child not yet visited.
+        while (block != nullptr) {
+            // Leaving block, which the next is not below.
+            if (block == first_invalid) first_invalid = nullptr;
+            if (block == first_missing) first_missing = nullptr;
+            if (block == first_never_processed) first_never_processed = nullptr;
+            if (block == first_not_tree_valid) first_not_tree_valid = nullptr;
+            if (block == first_not_transactions_valid) first_not_transactions_valid = nullptr;
+            if (block == first_not_chain_valid) first_not_chain_valid = nullptr;
+            if (block == first_not_scripts_valid) first_not_scripts_valid = nullptr;
+            const BlockIndex* parent = block->pprev;
+            auto [sibling, siblings_end] = forward.equal_range(parent);
+            while (sibling != siblings_end && sibling->second != block) ++sibling;
+            assert(sibling != siblings_end); // block is one of its parent's children
+            ++sibling;
+            if (sibling != siblings_end) {
+                block = sibling->second;
+                break;
+            }
+            if (parent == best_header_chain[height - 1]) {
+                // The parent's child on the best chain of headers comes last.
+                block = best_header_chain[height];
+                assert((block == nullptr) == (parent == best_header_chain.Tip()));
+                break;
+            }
+            block = parent;
+            --height;
+        }
+    }
+    // Every block was visited.
+    assert(visited == blocks.size());
 }
 
 } // namespace flow

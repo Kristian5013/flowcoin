@@ -11,15 +11,14 @@
 // lock; the orders of a mutex forgotten when it goes; and AssertLockHeld and
 // AssertLockNotHeld.
 
+#include <test/util/abort.h>
 #include <test/util/framework.h>
 
 #include <sync.h>
 
 #include <array>
 #include <atomic>
-#include <csignal>
 #include <cstddef>
-#include <cstdio>
 #include <memory>
 #include <new>
 #include <stdexcept>
@@ -27,14 +26,8 @@
 #include <thread>
 #include <vector>
 
-#include <sys/resource.h>
-#include <sys/wait.h>
-#include <unistd.h>
-#ifdef __linux__
-#include <sys/prctl.h>
-#endif
-
 using namespace flow;
+using namespace flow::test;
 
 namespace {
 
@@ -96,35 +89,6 @@ bool ThrowsLogicError(F&& f, std::string_view message)
         return std::string_view{e.what()} == message;
     }
     return false;
-}
-
-/** Whether f, run in a child process, aborts. */
-template <typename F>
-bool Aborts(F&& f)
-{
-    std::fflush(nullptr);
-    const pid_t pid = fork();
-    if (pid == 0) {
-        // Keep the child's report of the failure out of the test's output,
-        // and the child out of the tests that follow, whatever f does. Nor
-        // should its abort leave a core dump: Linux hands one to a program
-        // such as systemd-coredump whatever RLIMIT_CORE says, unless the
-        // process is not dumpable.
-        const rlimit no_core{0, 0};
-        setrlimit(RLIMIT_CORE, &no_core);
-#ifdef __linux__
-        prctl(PR_SET_DUMPABLE, 0);
-#endif
-        if (std::freopen("/dev/null", "w", stderr) == nullptr) _exit(2);
-        try {
-            f();
-        } catch (...) {
-            _exit(1);
-        }
-        _exit(0);
-    }
-    int status = 0;
-    return pid > 0 && waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
 }
 
 // Helpers that break the rules on purpose, kept from Clang's analysis.

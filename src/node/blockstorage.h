@@ -160,6 +160,19 @@ struct BlockHasher {
 using BlockMap = std::unordered_map<uint256, BlockIndex, BlockHasher>;
 
 /**
+ * Orders blocks from the worst tip to the best, after Bitcoin Core's
+ * CBlockIndexWorkComparator: by chain work, then by sequence id, the lower
+ * the better, then by address, the lower the better, for blocks loaded from
+ * disk, which share their sequence ids. Two blocks compare equal only if
+ * they are one. Transparent, so that a set of blocks can be searched for a
+ * pointer to a const block.
+ */
+struct BlockIndexWorkComparator {
+    using is_transparent = void;
+    bool operator()(const BlockIndex* a, const BlockIndex* b) const;
+};
+
+/**
  * The block files and the block index, after Bitcoin Core's BlockManager. A
  * block is appended to the last block file, or to a new one when it would
  * not fit, and its undo data to the undo file of the same number once the
@@ -219,6 +232,7 @@ public:
     const BlockIndex* LookupBlockIndex(const uint256& hash) const;
     /** Every block, in no order. */
     std::vector<BlockIndex*> GetAllBlockIndices();
+    std::vector<const BlockIndex*> GetAllBlockIndices() const;
     /**
      * Add header to the block index, after Bitcoin Core's AddToBlockIndex,
      * under its parent, which must be there unless header is this chain's
@@ -232,6 +246,7 @@ public:
     /** Blocks whose transactions are counted while an ancestor's are not,
      *  under their parent, after Bitcoin Core's m_blocks_unlinked. */
     std::multimap<BlockIndex*, BlockIndex*>& BlocksUnlinked() noexcept { return m_blocks_unlinked; }
+    const std::multimap<BlockIndex*, BlockIndex*>& BlocksUnlinked() const noexcept { return m_blocks_unlinked; }
 
     const Obfuscation& GetObfuscation() const noexcept { return m_obfuscation; }
 

@@ -63,6 +63,14 @@ enum BlockStatus : uint32_t {
     BLOCK_FAILED_CHILD = 64,
 };
 
+/** The sequence ids of blocks loaded from disk, after Bitcoin Core's: those
+ *  of the chain the node followed when it stopped get the first, which sorts
+ *  ahead of every other block of the same work, and every other block the
+ *  second. A block whose transactions, and every ancestor's, are counted
+ *  while the node runs gets the next of an increasing count from 2. */
+inline constexpr int32_t SEQ_ID_BEST_CHAIN_FROM_DISK{0};
+inline constexpr int32_t SEQ_ID_INIT_FROM_DISK{1};
+
 /**
  * A block in the tree of known headers. Each links to its parent and, for
  * GetAncestor, to an earlier ancestor (Bitcoin Core's skip list), so that
@@ -101,6 +109,13 @@ public:
     uint64_t chain_tx_count{0};
     /** The latest time of a block in the chain up to and including this one. */
     uint64_t time_max{0};
+    /** In memory only, after Bitcoin Core's nSequenceId: the order in which
+     *  blocks could first be connected, their transactions and every
+     *  ancestor's counted, which decides between blocks of the same work:
+     *  the earlier wins. A block gets it with its data, not with its header,
+     *  so that a miner gains nothing by holding a block back while it sends
+     *  the header. See SEQ_ID_INIT_FROM_DISK. */
+    int32_t sequence_id{SEQ_ID_INIT_FROM_DISK};
 
     // The header's fields; its prev_hash is the parent's hash.
     uint32_t version{0};
@@ -128,6 +143,10 @@ public:
     /** Raise the validity level to up_to, unless the block failed or is
      *  there already; whether it changed. */
     bool RaiseValidity(BlockStatus up_to);
+
+    /** Whether the chain's transactions are counted up to this block: its
+     *  own and every ancestor's are, after Bitcoin Core's HaveNumChainTxs. */
+    bool HaveNumChainTxs() const noexcept { return chain_tx_count != 0; }
 
     /**
      * The median of the times of this block and the MEDIAN_TIME_SPAN - 1

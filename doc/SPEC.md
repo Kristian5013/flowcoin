@@ -1476,6 +1476,85 @@ random against the last common ancestor found a parent at a time. 18
 typical slips in this code were introduced one at a time, and each was
 caught.
 
+The chainstate takes headers and blocks in as Bitcoin Core's
+`ChainstateManager` does, under `cs_main` (`src/kernel/cs_main.h`). A
+header already in the block index is taken as it is, unless it failed:
+then it is refused as `duplicate-invalid`. A new header must pass its own
+checks, have its parent in the index, or it is `prev-blk-not-found`, a
+parent that did not fail, or it is `bad-prevblk`, and pass the checks
+against its parent and the node's clock; and the caller must have found,
+as Bitcoin Core's anti-DoS check does before it takes a chain of headers,
+that the chain the header leads has enough work, or it is
+`too-little-chainwork`. It is then added at `BLOCK_VALID_TREE`. The genesis
+block has nothing to be checked against and needs only that last check. A
+chain of headers is taken up to the first header refused.
+
+A block's header is taken first. A block already on disk is taken as it
+is. One nobody asked for is stored only if its chain has as much work as
+the tip's, it is at most 288 blocks (`MIN_BLOCKS_TO_KEEP`) past the tip,
+and its chain has the minimum chain work, so that nobody can fill the disk
+with blocks of a side chain or a cheap one; otherwise only its header is
+kept. A block that passes its checks, alone and against its parent, is
+written to disk, at `BLOCK_VALID_TRANSACTIONS` with its count of
+transactions. Once its transactions and every ancestor's are counted, a
+block can be connected: it gets the next sequence id and is a candidate
+for the tip if it has as much work as the tip, and so, in turn, do the
+blocks that waited for it, in the order they came to be connectable;
+until then it waits under its parent. The candidates are ordered as in
+Bitcoin Core: by chain work, then by sequence id, the block that could be
+connected first ahead, then, for blocks loaded from disk, which share
+their sequence id, by address, the lower ahead. When the tip moves, the
+candidates worse than it go.
+
+A block that fails its checks is marked `BLOCK_FAILED_VALID`, and so is
+every descendant, each written so with the next write. A mutated block,
+whose transactions are not the ones its header commits to, says nothing
+about the block its hash names and marks nothing. The best failed block
+is the failed one of most work, and the best header the one of most work
+that did not fail; of two of the same work, the first stays. When the
+best header or an ancestor fails, the best header is found again: the
+tip, unless a block that did not fail has more work. A load of the block
+index finds both again, the best header by the candidates' order. Where
+Bitcoin Core stops the node, as when a block cannot be written, FlowCoin
+throws. There is one chainstate: Bitcoin Core runs a second only for a
+node started from a snapshot of the UTXO set, which FlowCoin does not
+have.
+
+With `check_block_index`, Bitcoin Core's `-checkblockindex`, each change is
+followed by a walk of the whole block index that aborts on any invariant
+broken: every block is at `BLOCK_VALID_TREE` or above, and a level implies
+it of every ancestor; a block failed exactly when it or an ancestor did,
+and none that did not fail has more work than the best header; a block's
+data is on disk exactly when its transactions are counted, its undo data
+only with its data, and the chain's count of transactions adds up; the
+candidates are exactly the blocks as good as the tip whose transactions
+and every ancestor's are counted, failed ones aside; and the blocks that
+wait are exactly those with their data under an ancestor whose
+transactions are not counted, each once. Before the tip is first set, the
+index holds the genesis block at most. The tests turn the walk on, as
+Bitcoin Core's do.
+
+Implementation: `Chainstate` and `ChainstateManager` in
+`src/validation.{h,cpp}`, and the candidates' order in
+`src/node/blockstorage.{h,cpp}`.
+`src/test/validation_chainstatemanager_tests.cpp` checks, on mined regtest
+blocks with the walk after each change, the candidates' order; the genesis
+block, loaded once or taken as any block; headers, known ones again, and
+each refusal, a header early by a second taken once the clock has moved
+on; the best header through forks, and through failures on it and off it;
+blocks in order and ahead of their ancestors, with their files, their
+transactions, the chain's and their sequence ids; blocks nobody asked
+for, at each bound; failed blocks with their descendants, the best failed
+block, and a mutated block that marks nothing; the block index written,
+the failures with it, and loaded back; the walk itself, which must abort
+on each of 31 ways to break the index and not on 3 changes that break
+nothing; and PruneBlockIndexCandidates, which must abort rather than leave
+no candidate. 126 typical slips in this code were introduced one at a
+time. The tests catch the 119 that change a result; the other 7 change
+nothing they can see: six checks of the walk that, without snapshots and
+pruning, other checks imply, and which of two failed blocks of the same
+work a load takes for the best failed one, which no rule settles.
+
 ## 5. P2P network
 
 - Transport: ML-KEM-768 handshake (initiator sends the encapsulation key,

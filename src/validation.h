@@ -5,29 +5,39 @@
 // Validation (doc/SPEC.md, sections 3.6, 3.8 and 4), after Bitcoin Core's
 // validation.cpp: the rules a block must follow given the chain it extends,
 // the subsidy, connecting blocks to the UTXO set and taking them back off,
-// and replaying blocks over a coins database that a flush cut short.
+// replaying blocks over a coins database that a flush cut short, and the
+// chainstate, which takes headers and blocks in.
 
 #ifndef FLOWCOIN_VALIDATION_H
 #define FLOWCOIN_VALIDATION_H
 
+#include <arith_uint256.h>
+#include <chain.h>
 #include <consensus/amount.h>
 #include <consensus/params.h>
 #include <consensus/validation.h>
+#include <flatfile.h>
+#include <kernel/chainparams.h>
+#include <kernel/cs_main.h>
+#include <node/blockstorage.h>
+#include <primitives/block.h>
+#include <sync.h>
 #include <undo.h>
 
 #include <cstdint>
+#include <memory>
+#include <set>
+#include <span>
 
 namespace flow {
 
-namespace node {
-class BlockManager;
-} // namespace node
-
-class BlockIndex;
-struct Block;
-struct BlockHeader;
 class CoinsView;
 class CoinsViewCache;
+
+/** How far ahead of the tip a block that nobody asked for may be and still
+ *  be stored, after Bitcoin Core's MIN_BLOCKS_TO_KEEP, the blocks below the
+ *  tip that pruning keeps: two days of blocks. */
+inline constexpr int MIN_BLOCKS_TO_KEEP{288};
 
 /** The subsidy of the block at height: 50 FLC, halved every subsidy_halving_interval blocks. */
 Amount GetBlockSubsidy(int height, const consensus::Params& params);
@@ -133,6 +143,207 @@ DisconnectResult DisconnectBlock(const Block& block, const BlockIndex& index, co
  * block or undo data that cannot be read.
  */
 void ReplayBlocks(CoinsView& db, const node::BlockManager& blockman);
+
+class ChainstateManager;
+
+/**
+ * The chain the node follows and the blocks its tip may move to, after
+ * Bitcoin Core's Chainstate. The candidates are every block with as much
+ * work as the tip or more, by BlockIndexWorkComparator, whose transactions,
+ * and every ancestor's, are counted: the tip and the blocks it may move to.
+ * A candidate may have failed since it was added, or descend from one that
+ * did; what moves the tip drops it when it comes to it, as in Bitcoin Core.
+ * Everything here is guarded by cs_main.
+ */
+class Chainstate
+{
+public:
+    Chainstate(node::BlockManager& blockman, ChainstateManager& chainman);
+    Chainstate(const Chainstate&) = delete;
+    Chainstate& operator=(const Chainstate&) = delete;
+
+    /** The candidates for the tip, the best last. */
+    const std::set<BlockIndex*, node::BlockIndexWorkComparator>& Candidates() const EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+    {
+        return m_candidates;
+    }
+
+    /** Add block to the candidates unless it has less work than the tip, by
+     *  BlockIndexWorkComparator; with no tip, add it. Its transactions, and
+     *  every ancestor's, must be counted. */
+    void TryAddBlockIndexCandidate(BlockIndex* block) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    /** Drop every candidate that is worse than the tip, which the chain must
+     *  have; the tip itself stays, for the chain to go back to when a move to
+     *  a better block fails. */
+    void PruneBlockIndexCandidates() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    /** Mark every descendant of invalid_block BLOCK_FAILED_VALID, to be
+     *  written with the next write of the block index. */
+    void SetBlockFailureFlags(BlockIndex* invalid_block) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+private:
+    /** Mark block BLOCK_FAILED_VALID for the reason in state, unless it was
+     *  BLOCK_MUTATED, which says nothing about the block its hash names; drop
+     *  it from the candidates, and go on as InvalidChainFound does. */
+    void InvalidBlockFound(BlockIndex* block, const BlockValidationState& state) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    /** Mark every descendant of the failed block failed too, keep it if it
+     *  has the most work of the failed blocks, and find the best header again
+     *  if that descends from it. */
+    void InvalidChainFound(BlockIndex* block) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+    node::BlockManager& m_blockman;
+    ChainstateManager& m_chainman;
+    Chain m_chain GUARDED_BY(cs_main);
+    std::set<BlockIndex*, node::BlockIndexWorkComparator> m_candidates GUARDED_BY(cs_main);
+
+    friend ChainstateManager;
+};
+
+/**
+ * The node's chainstate and the block index it stands on, after Bitcoin
+ * Core's ChainstateManager: it owns the block manager, takes headers and
+ * blocks in, and keeps the header with the most work and the failed block
+ * with the most. Bitcoin Core keeps a second chainstate while it validates
+ * the blocks below an assumeutxo snapshot; FlowCoin has none such, and one
+ * chainstate.
+ *
+ * A system failure, such as a block that cannot be written, throws, as the
+ * block manager's do, where Bitcoin Core shuts the node down; the block
+ * index holds then what was done before it.
+ */
+class ChainstateManager
+{
+public:
+    struct Options {
+        const ChainParams& chainparams;
+        /** Check every invariant of the block index after each change to it
+         *  (CheckBlockIndex), as Bitcoin Core does on regtest and with
+         *  -checkblockindex: slow, for tests. */
+        bool check_block_index{false};
+        /** The least work a chain must have for a block of it that nobody
+         *  asked for to be stored, after Bitcoin Core's -minimumchainwork. */
+        arith_uint256 minimum_chain_work{};
+    };
+
+    /** A chainstate of blockman_options' blocks directory, empty until
+     *  LoadBlockIndex and LoadGenesisBlock. chainparams must outlive it. */
+    ChainstateManager(Options options, node::BlockManager::Options blockman_options);
+    ChainstateManager(const ChainstateManager&) = delete;
+    ChainstateManager& operator=(const ChainstateManager&) = delete;
+
+    const ChainParams& GetParams() const noexcept { return m_options.chainparams; }
+    const consensus::Params& GetConsensus() const noexcept { return GetParams().GetConsensus(); }
+    const arith_uint256& MinimumChainWork() const noexcept { return m_options.minimum_chain_work; }
+    RecursiveMutex& GetMutex() const LOCK_RETURNED(cs_main) { return cs_main; }
+
+    /** The block files and the block index; their calls need cs_main. */
+    node::BlockManager& GetBlockManager() noexcept { return m_blockman; }
+    const node::BlockManager& GetBlockManager() const noexcept { return m_blockman; }
+
+    Chainstate& ActiveChainstate() const noexcept { return *m_active_chainstate; }
+    /** The chain the node follows; empty until its tip is first set. */
+    Chain& ActiveChain() const EXCLUSIVE_LOCKS_REQUIRED(cs_main) { return m_active_chainstate->m_chain; }
+    int ActiveHeight() const EXCLUSIVE_LOCKS_REQUIRED(cs_main) { return ActiveChain().Height(); }
+    BlockIndex* ActiveTip() const EXCLUSIVE_LOCKS_REQUIRED(cs_main) { return ActiveChain().Tip(); }
+
+    /** The header with the most work of those that did not fail, its block
+     *  on disk or not; null for an empty block index. */
+    BlockIndex* BestHeader() const EXCLUSIVE_LOCKS_REQUIRED(cs_main) { return m_best_header; }
+    /** The failed block with the most work; null if none failed. */
+    BlockIndex* BestInvalid() const EXCLUSIVE_LOCKS_REQUIRED(cs_main) { return m_best_invalid; }
+
+    /** Load the block index from its database (BlockManager::LoadBlockIndexDB),
+     *  and find the best header and the best failed block in it, after
+     *  Bitcoin Core's LoadBlockIndex. */
+    void LoadBlockIndex() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    /** Write the chain's genesis block to the block files and add it to the
+     *  block index, with its transactions counted, unless the block index
+     *  holds it already, after Bitcoin Core's LoadGenesisBlock. */
+    void LoadGenesisBlock();
+
+    /**
+     * Take headers in, one after another, after Bitcoin Core's
+     * ProcessNewBlockHeaders, until one fails, as AcceptBlockHeader does:
+     * false then, with state saying why. ppindex, when given, is set to the
+     * block of the last header taken; min_pow_checked says that the headers
+     * are of a chain with enough work, as AcceptBlockHeader needs.
+     */
+    bool ProcessNewBlockHeaders(std::span<const BlockHeader> headers, bool min_pow_checked, BlockValidationState& state,
+                                const BlockIndex** ppindex = nullptr) LOCKS_EXCLUDED(cs_main);
+
+    /**
+     * Take a block in, after Bitcoin Core's AcceptBlock: its header as
+     * AcceptBlockHeader takes it, and then, unless the block is on disk
+     * already, CheckBlock and ContextualCheckBlock; a block that passes is
+     * written to the block files and its transactions counted
+     * (ReceivedBlockTransactions). A block that fails is marked
+     * BLOCK_FAILED_VALID, with its descendants, unless it was BLOCK_MUTATED.
+     * A block nobody asked for (requested false) is not stored, and true
+     * returned, when it has less work than the tip, is more than
+     * MIN_BLOCKS_TO_KEEP blocks past it, or has less work than
+     * MinimumChainWork: it is unlikely to join the chain soon, and storing
+     * it would let anyone fill the disk. ppindex, when given, is set to the
+     * block's index once its header is in, and new_block to whether the
+     * block was written. Bitcoin Core takes a position too, for a block
+     * read back from a block file by -reindex or -loadblock; FlowCoin has
+     * neither yet.
+     */
+    bool AcceptBlock(const std::shared_ptr<const Block>& block, BlockValidationState& state, BlockIndex** ppindex,
+                     bool requested, bool* new_block, bool min_pow_checked) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+    /**
+     * Record that block, at pos in the block files, is the data of index,
+     * and raise index to BLOCK_VALID_TRANSACTIONS, after Bitcoin Core's
+     * ReceivedBlockTransactions. When its parent's chain of transactions is
+     * counted, or it is the genesis block, the chain's transactions are
+     * counted up to it, and up to every block that waited for it, each in
+     * turn given the next sequence id and made a candidate for the tip;
+     * otherwise it waits under its parent, unless the parent failed.
+     */
+    void ReceivedBlockTransactions(const Block& block, BlockIndex* index, const FlatFilePos& pos)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+    /** Set the best header to the block with the most work of those that did
+     *  not fail, starting from the tip, after Bitcoin Core's
+     *  RecalculateBestHeader. */
+    void RecalculateBestHeader() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+    /**
+     * When Options::check_block_index is set, check every invariant of the
+     * block index, the candidates and the blocks waiting for an ancestor, in
+     * one walk of the tree of blocks, after Bitcoin Core's CheckBlockIndex,
+     * and abort on the first that does not hold. FlowCoin does not prune, so
+     * a block's data is on disk exactly when its transactions are counted.
+     * Before the tip is first set, it checks only that the index holds the
+     * genesis block at most.
+     */
+    void CheckBlockIndex() const;
+
+private:
+    /**
+     * Take a header in, after Bitcoin Core's AcceptBlockHeader. A header
+     * known already is taken as it is, unless its block failed
+     * (BLOCK_CACHED_INVALID); the genesis block's is taken unchecked. Any
+     * other must pass CheckBlockHeader, have a parent in the block index
+     * (BLOCK_MISSING_PREV) that did not fail (BLOCK_INVALID_PREV), and pass
+     * ContextualCheckBlockHeader at the node's clock; then, unless
+     * min_pow_checked says that it is of a chain with enough work, it is not
+     * added (BLOCK_HEADER_LOW_WORK), so that nobody can fill the block index
+     * with headers of a cheap chain. ppindex, when given, is set to the
+     * header's block, a known one's even when it failed.
+     */
+    bool AcceptBlockHeader(const BlockHeader& header, BlockValidationState& state, BlockIndex** ppindex,
+                           bool min_pow_checked) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+    const Options m_options;
+    node::BlockManager m_blockman;
+    const std::unique_ptr<Chainstate> m_active_chainstate;
+    BlockIndex* m_best_header GUARDED_BY(cs_main){nullptr};
+    BlockIndex* m_best_invalid GUARDED_BY(cs_main){nullptr};
+    /** The sequence id the next block whose transactions are counted gets. */
+    int32_t m_block_sequence_id GUARDED_BY(cs_main){SEQ_ID_INIT_FROM_DISK + 1};
+
+    friend Chainstate;
+};
 
 } // namespace flow
 

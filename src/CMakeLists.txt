@@ -87,9 +87,10 @@ target_link_libraries(flowcoin_chainstate PUBLIC flowcoin_consensus flowcoin_db 
 # The node: the block files, their records and their key, and the block
 # index database (node/, SPEC, section 4); and validation, after Bitcoin
 # Core's validation.cpp: the rules a block must follow given the chain it
-# extends, the subsidy, and connecting blocks to the UTXO set and taking
-# them back off.
+# extends, the subsidy, connecting blocks to the UTXO set and taking them
+# back off, and the chainstate, guarded by cs_main (kernel/cs_main.h).
 add_library(flowcoin_node STATIC
+  kernel/cs_main.cpp
   node/blockstorage.cpp
   validation.cpp
 )
