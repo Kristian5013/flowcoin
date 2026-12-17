@@ -28,6 +28,8 @@
 #include <crypto/siphash.h>
 #include <crypto/slhdsa/slhdsa.h>
 #include <dbwrapper.h>
+#include <kernel/chainparams.h>
+#include <node/blockstorage.h>
 #include <pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -369,7 +371,11 @@ int main(int argc, char** argv)
         const std::string roots_name = "BLOCK: merkle root, both trees, " + txs;
         const std::string check_name = "BLOCK: CheckBlock, " + txs + " (128 MB)";
         const std::string read_name = "BLOCK: read and hash a block of " + txs;
-        if (want(hash_name) || want(tree_name) || want(roots_name) || want(check_name) || want(read_name)) {
+        const std::string write_file_name = "BLOCK: write a block of " + txs + " to its file, masked";
+        const std::string raw_file_name = "BLOCK: read a block of " + txs + " from its file, raw";
+        const std::string read_file_name = "BLOCK: read and check a block of " + txs + " from its file";
+        if (want(hash_name) || want(tree_name) || want(roots_name) || want(check_name) || want(read_name) ||
+            want(write_file_name) || want(raw_file_name) || want(read_file_name)) {
             MutableTransaction coinbase;
             coinbase.inputs.resize(1);
             coinbase.inputs[0].witness = {std::vector<uint8_t>{0x46, 0x4c, 0x43}};
@@ -444,6 +450,44 @@ int main(int argc, char** argv)
                     }
                 }, 1.0, 5, 50.0);
                 bench::PrintRow(name, r, static_cast<double>(block_bytes.size()));
+            }
+            if (want(write_file_name) || want(raw_file_name) || want(read_file_name)) {
+                // The page cache of a tmpfs, not a disk: what the node adds
+                // to a block on its way to and from its file. Each write
+                // appends 128 MB, a few in all.
+                const std::filesystem::path dir = std::filesystem::temp_directory_path() /
+                                                  ("bench_flowcoin_blocks_" + std::to_string(::getpid()));
+                std::filesystem::remove_all(dir);
+                const auto regtest = ChainParams::RegTest();
+                node::BlockManager manager{*regtest, {.blocks_dir = dir}};
+                const double block_size = static_cast<double>(GetSerializeSize(block));
+                FlatFilePos pos = manager.WriteBlock(block, 1);
+                if (const std::string& name = write_file_name; want(name)) {
+                    const auto r = bench::Measure(counter, [&](uint64_t n) {
+                        for (uint64_t i = 0; i < n; ++i) pos = manager.WriteBlock(block, 1);
+                    }, 1.0, 5, 50.0);
+                    bench::PrintRow(name, r, block_size);
+                }
+                if (const std::string& name = raw_file_name; want(name)) {
+                    const auto r = bench::Measure(counter, [&](uint64_t n) {
+                        for (uint64_t i = 0; i < n; ++i) {
+                            const std::vector<uint8_t> raw = manager.ReadRawBlock(pos);
+                            bench::DoNotOptimize(&raw);
+                        }
+                    }, 1.0, 5, 50.0);
+                    bench::PrintRow(name, r, block_size);
+                }
+                if (const std::string& name = read_file_name; want(name)) {
+                    const uint256 hash = block.header.GetHash();
+                    const auto r = bench::Measure(counter, [&](uint64_t n) {
+                        for (uint64_t i = 0; i < n; ++i) {
+                            const Block read = manager.ReadBlock(pos, hash);
+                            bench::DoNotOptimize(&read);
+                        }
+                    }, 1.0, 5, 50.0);
+                    bench::PrintRow(name, r, block_size);
+                }
+                std::filesystem::remove_all(dir);
             }
         }
     }

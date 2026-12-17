@@ -80,6 +80,14 @@ add_library(flowcoin_chainstate STATIC
 target_include_directories(flowcoin_chainstate PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(flowcoin_chainstate PUBLIC flowcoin_consensus flowcoin_db flowcoin_util PRIVATE flowcoin_warnings)
 
+# The node (node/): the block files, their records and their key (SPEC,
+# section 4).
+add_library(flowcoin_node STATIC
+  node/blockstorage.cpp
+)
+target_include_directories(flowcoin_node PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(flowcoin_node PUBLIC flowcoin_consensus flowcoin_util PRIVATE flowcoin_warnings)
+
 if(FLOWCOIN_BUILD_TESTS)
   add_subdirectory(test)
 endif()

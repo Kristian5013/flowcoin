@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 
 using namespace flow;
@@ -145,4 +146,19 @@ FLOW_TEST(chainparams, regtest_parameters)
     FLOW_CHECK(params.pow_no_retargeting);
     FLOW_CHECK_EQUAL(params.pow_target_spacing, int64_t{600});
     FLOW_CHECK_EQUAL(params.subsidy_halving_interval, 150);
+}
+
+FLOW_TEST(chainparams, message_start)
+{
+    // Provisional until the launch: the first four bytes of cSHAKE256(S =
+    // "FLC/magic") of the chain's name, which a Keccak written in Python
+    // from SP 800-185 also gives.
+    const auto derived = [](std::string_view name) {
+        const uint256 hash = CShake("FLC/magic", std::span{reinterpret_cast<const uint8_t*>(name.data()), name.size()});
+        return MessageStartChars{hash.data()[0], hash.data()[1], hash.data()[2], hash.data()[3]};
+    };
+    FLOW_CHECK(ChainParams::Main()->MessageStart() == (MessageStartChars{0x26, 0x62, 0x36, 0x89}));
+    FLOW_CHECK(ChainParams::Main()->MessageStart() == derived("main"));
+    FLOW_CHECK(ChainParams::RegTest()->MessageStart() == (MessageStartChars{0x83, 0xbd, 0x02, 0xd3}));
+    FLOW_CHECK(ChainParams::RegTest()->MessageStart() == derived("regtest"));
 }

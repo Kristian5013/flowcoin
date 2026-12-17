@@ -883,6 +883,7 @@ caught.
 | Halving interval      | 210,000 blocks                        | 150 blocks                         |
 | Genesis block bits    | 0x1d00ffff **[open]**                 | 0x207fffff                         |
 | Genesis block nonce   | 1,081,035,233                         | 1                                  |
+| Message start         | 26 62 36 89 **[open]**                | 83 bd 02 d3                        |
 
 Both genesis blocks have version 1, a prev_hash of zero and the time
 1,797,379,200 (2026-12-16 00:00:00 UTC) **[open]**. Their one
@@ -897,15 +898,23 @@ whose secret key no one can find. Their hashes and Merkle root are
     merkle_root  bf3f013626f6c5ded30bbc6af5e669de85613b88f55ebb18da2438f5f596e76b
 
 The genesis block's time and mainnet's starting difficulty, its bits, are
-chosen at the launch, and the genesis block is mined again then. A public
+chosen at the launch, and the genesis block is mined again then. The
+message start, which begins each record of the block files (section 4)
+and will name the chain on the network, is provisional too: the first four
+bytes of cSHAKE256(S = `"FLC/magic"`) of the chain's name, "main" and
+"regtest" ("test" gives 2a 72 44 84, for the testnet to come), fixed at the
+launch together with the ports. Bitcoin Core picks bytes that are not ASCII
+for a protocol read in the clear; FlowCoin's transport is encrypted
+(section 5), so the derivation needs no such tweak. A public
 testnet, with parameters of its own, comes with step 6 of section 7.
 
 Implementation: `src/kernel/chainparams.cpp`, after Bitcoin Core's. The
 tests build each genesis block byte for byte from this section, hash it
 with an independent cSHAKE256, and check that it follows the rules of
-section 3.1 and anchors the schedule of section 3.7. Eight typical
-slips in the parameters were introduced one at a time, and each was
-caught.
+section 3.1 and anchors the schedule of section 3.7; the message starts
+are checked against their derivation, which a Keccak written in Python from
+SP 800-185 confirms. Ten typical slips in the parameters were introduced
+one at a time, and each was caught.
 
 ### 3.10 Addresses
 
@@ -963,7 +972,8 @@ addresses were introduced one at a time, and each was caught.
 
 ## 4. Storage
 
-- Raw blocks in append-only files `blocks/blkNNNNN.dat`, undo data in `revNNNNN.dat`.
+- Raw blocks in append-only files `blocks/blkNNNNN.dat` of up to 1 GiB, undo data in
+  `revNNNNN.dat`, masked with the key in `blocks/xor.dat`.
 - Block index and UTXO set (chainstate) in LevelDB, vendored and pinned in the
   repository. In-memory UTXO cache with batched flushes.
 
@@ -1196,6 +1206,61 @@ to write and to read at a position, data masked through a sequence,
 growing a file in chunks and running out of space, cutting a file back on
 a flush, and the 50 MiB kept free. 34 typical slips in this code were
 introduced one at a time, and each was caught.
+
+The block files hold the blocks as they arrive, after Bitcoin Core's
+BlockManager: a block is appended to the last file, or to the next one when
+it would bring the file to 1 GiB, and its undo data, once the block is
+connected, to the undo file of the same number. Bitcoin Core's files of 128
+MiB were made for blocks of 4 MB and would hold one full FlowCoin block; a
+file of 1 GiB holds eight, so that a chain at full capacity adds 18 block
+files a day, about 6,600 a year, instead of 144 a day, and as many undo
+files. The files grow in Bitcoin Core's chunks, 16 MiB for blocks and 1 MiB
+for undo data. Each record is the chain's message start (section 3.9), the
+length of the data as 4 bytes, and the data, as in Bitcoin Core; an undo
+record ends with cSHAKE256(S = `"FLC/undo"`) of the parent block's hash and
+the undo data, where Bitcoin Core has double SHA-256, so that undo data read
+back for another block than it was written for does not check out. A block
+file left behind is cut back to its data, and its undo file with it when the
+undo data has kept up; blocks may arrive ahead of their connection, and an
+undo file that lags is cut back once the undo data of its file's last block
+is in.
+
+All of it is masked with an 8-byte key, as Bitcoin Core masks its block
+files since version 28. A new blocks directory draws a random key, or the
+key of zeros when masking is turned off, and keeps it in `blocks/xor.dat`,
+committed to disk with its directory entry; a key that masks cannot be
+turned off later. Bitcoin Core takes a directory that holds files but no
+`xor.dat` for one from before its key, and leaves it unmasked; FlowCoin has
+no such directories, since block files without their key cannot be read,
+and refuses one, as it refuses a coins database with data but no key.
+
+A record is read back only as it was written. Its position must leave room
+for its header, it must start with the chain's message start, and its
+length must stay within the largest block and within its file, checked
+before anything is allocated for it, so that a rotted length fails rather
+than asks for gigabytes. A block must take up its record to the byte, which
+Bitcoin Core does not check, meet its target and, when asked, have the hash
+expected; undo data must match its checksum and take up its record to the
+byte. A failure is a `BlockFileError` that names its reason, where Bitcoin
+Core logs the reason and returns false. Reads only read files and may run on
+any thread; writes and flushes are serialized by the caller, as cs_main
+serializes them in Bitcoin Core.
+
+On the core of section 3.1, with the files in memory, a full block takes
+about 0.12 s to write to its file and 60 ms to read back raw, as for a
+peer; read back with its transactions parsed and checked it takes 258 ms,
+about 60 ms more than the parse alone, under 3% of its signatures.
+
+Implementation: `src/node/blockstorage.{h,cpp}`, and the message starts in
+`src/kernel/chainparams.cpp`. `src/test/blockstorage_tests.cpp` checks,
+after Bitcoin Core's blockmanager_tests, the key in `xor.dat`, drawn, kept,
+turned off, refused when it is not 8 bytes, and missing next to other
+files; the block and undo records byte for byte, masked by position; each
+read failure above by its reason, a length beyond the largest block in a
+file grown sparse past it included; the move to the next file at the limit,
+a block larger than a file, and the cutting back of the files left behind,
+with the undo data keeping up and lagging; and flushing. 34 typical slips
+in this code were introduced one at a time, and each was caught.
 
 ## 5. P2P network
 

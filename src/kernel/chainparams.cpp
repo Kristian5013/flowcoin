@@ -60,6 +60,8 @@ std::unique_ptr<const ChainParams> ChainParams::Main()
     consensus.pow_target_spacing = 10 * 60;
     consensus.asert_half_life = 2 * 24 * 60 * 60;
     consensus.pow_no_retargeting = false;
+    // cSHAKE256(S = "FLC/magic") of "main", provisional.
+    chain->m_message_start = {0x26, 0x62, 0x36, 0x89};
 
     // Provisional, like its bits, which set the starting difficulty: both
     // are chosen at the launch.
@@ -80,6 +82,8 @@ std::unique_ptr<const ChainParams> ChainParams::RegTest()
     consensus.pow_target_spacing = 10 * 60;
     consensus.asert_half_life = 2 * 24 * 60 * 60;
     consensus.pow_no_retargeting = true;
+    // cSHAKE256(S = "FLC/magic") of "regtest", provisional.
+    chain->m_message_start = {0x83, 0xbd, 0x02, 0xd3};
 
     chain->m_genesis = CreateGenesisBlock(GENESIS_TIME, 1, 0x207fffff);
     consensus.hash_genesis_block = chain->m_genesis.header.GetHash();

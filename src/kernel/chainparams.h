@@ -12,6 +12,7 @@
 #include <consensus/params.h>
 #include <primitives/block.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 
@@ -24,6 +25,10 @@ namespace flow {
  */
 Block CreateGenesisBlock(uint64_t time, uint64_t nonce, uint32_t bits);
 
+/** The four bytes that start each record of the block files, and will name
+ *  the chain on the network, after Bitcoin Core's message start. */
+using MessageStartChars = std::array<uint8_t, 4>;
+
 class ChainParams
 {
 public:
@@ -34,12 +39,16 @@ public:
 
     const consensus::Params& GetConsensus() const noexcept { return m_consensus; }
     const Block& GenesisBlock() const noexcept { return m_genesis; }
+    /** Provisional until the launch: the first four bytes of cSHAKE256(S =
+     *  "FLC/magic") of the chain's name. */
+    const MessageStartChars& MessageStart() const noexcept { return m_message_start; }
 
 private:
     ChainParams() = default;
 
     consensus::Params m_consensus;
     Block m_genesis;
+    MessageStartChars m_message_start{};
 };
 
 } // namespace flow
