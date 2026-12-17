@@ -5,6 +5,7 @@
 #ifndef FLOWCOIN_CONSENSUS_TX_VERIFY_H
 #define FLOWCOIN_CONSENSUS_TX_VERIFY_H
 
+#include <consensus/amount.h>
 #include <consensus/validation.h>
 
 #include <cstdint>
@@ -12,6 +13,7 @@
 
 namespace flow {
 
+class CoinsViewCache;
 class Transaction;
 struct TxOut;
 
@@ -34,6 +36,27 @@ bool IsFinalTx(const Transaction& tx, int height, uint64_t lock_time_cutoff);
  * tx must not be a coinbase.
  */
 bool CheckInputWitnesses(const Transaction& tx, std::span<const TxOut> spent_outputs, TxValidationState& state);
+
+/**
+ * The rules a transaction's inputs must follow given the coins they spend,
+ * after Bitcoin Core's CheckTxInputs (doc/SPEC.md, section 3.6):
+ *
+ * - every input spends a coin that exists and is unspent, which is
+ *   TX_MISSING_INPUTS, so that the mempool can hold the transaction as an
+ *   orphan;
+ * - a coinbase's coin is spent only COINBASE_MATURITY blocks or more after
+ *   the block that created it, height being that of the block that spends
+ *   it;
+ * - every amount, and the sum of the inputs, stay within MoneyRange;
+ * - the inputs are worth at least the outputs, so the transaction spends no
+ *   more than it takes in.
+ *
+ * It hands back the fee, what the inputs are worth over the outputs. A
+ * coinbase spends no coin and passes with a fee of zero; what it claims
+ * against the subsidy and the fees is a block-level check.
+ */
+bool CheckTxInputs(const Transaction& tx, TxValidationState& state, const CoinsViewCache& coins, int height,
+                   Amount& fee);
 
 } // namespace flow
 

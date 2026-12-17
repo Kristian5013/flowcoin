@@ -793,8 +793,9 @@ mainnet's `pow_limit` is worth 0x100010001 hashes, about 2^32.
 
 Implementation: `src/chain.cpp`, the block index after Bitcoin Core's
 CBlockIndex, whose skip pointers reach any ancestor in O(log n) steps;
-`src/consensus/tx_verify.cpp`; and `src/validation.cpp`, after Bitcoin
-Core's ContextualCheckBlockHeader, ContextualCheckBlock and CheckTxInputs.
+`src/consensus/tx_verify.cpp`, with CheckTxInputs after Bitcoin Core's;
+and `src/validation.cpp`, after Bitcoin Core's ContextualCheckBlockHeader
+and ContextualCheckBlock.
 CheckTxInputs is the chainstate half of the rules above: every input
 spends an output that exists and is unspent, refused as TX_MISSING_INPUTS
 so that the mempool can hold the transaction as an orphan; a coinbase's
@@ -1227,23 +1228,23 @@ were it FRESH, a later spend would forget it in the cache while the
 database still held the old coin, and a spent coin would come back to
 life. The genesis block is never disconnected.
 
-Implementation: `src/connect.{h,cpp}` and `src/test/connect_tests.cpp`, on
-mined regtest blocks. The tests check a block whose payment spends two
-coins to two outputs, applied to a UTXO set and taken back off it, with the
-set exactly as it was; a chain of transactions within one block, and a coin
-spent twice; the coinbase at the subsidy and the fees and one unit over,
-at heights 1, 149 and 150, where regtest halves the subsidy; a coinbase's
-output spent at 99 and at 100 blocks deep; fees that add up past
-MoneyRange; a signature over the coins spent, one over a coin worth one
-unit more, and bytes that are no signature; a block whose transactions are
-not the ones its header commits to; the genesis block; each of the
-caller's mistakes; undo data of the wrong size; each UNCLEAN case; and a
-block taken back over a database that a flush cut short, with the coin the
-block spent still unspent there, beneath the cache or read into it
-already, then connected again and flushed, which leaves that coin spent in
-the database.
-48 typical slips in ConnectBlock, DisconnectBlock and AddCoin's overwrite
-were introduced one at a time, and each was caught.
+Implementation: `src/validation.{h,cpp}`, as in Bitcoin Core, and
+`src/test/validation_block_tests.cpp`, on mined regtest blocks. The tests
+check a block whose payment spends two coins to two outputs, applied to a
+UTXO set and taken back off it, with the set exactly as it was; a chain of
+transactions within one block, and a coin spent twice; the coinbase at the
+subsidy and the fees and one unit over, at heights 1, 149 and 150, where
+regtest halves the subsidy; a coinbase's output spent at 99 and at 100
+blocks deep; fees that add up past MoneyRange; a signature over the coins
+spent, one over a coin worth one unit more, and bytes that are no
+signature; a block whose transactions are not the ones its header commits
+to; the genesis block; each of the caller's mistakes; undo data of the
+wrong size; each UNCLEAN case; and a block taken back over a database that
+a flush cut short, with the coin the block spent still unspent there,
+beneath the cache or read into it already, then connected again and
+flushed, which leaves that coin spent in the database. 48 typical slips in
+ConnectBlock, DisconnectBlock and AddCoin's overwrite were introduced one
+at a time, and each was caught.
 
 The blocks and their undo data are stored in flat files, after Bitcoin
 Core's flatfile.h. A `FlatFileSeq` names the files of one sequence by a

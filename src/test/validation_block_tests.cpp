@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit
 
-// ConnectBlock and DisconnectBlock tests (connect.h), on mined regtest blocks:
+// ConnectBlock and DisconnectBlock tests (validation.h), on mined regtest blocks:
 // a block applied to a UTXO set and taken back off it with nothing but the
 // undo data, leaving the set exactly as it was; a chain of transactions within
 // one block, and a coin spent twice; the coinbase at the subsidy and the fees
@@ -16,7 +16,6 @@
 
 #include <chain.h>
 #include <coins.h>
-#include <connect.h>
 #include <consensus/amount.h>
 #include <consensus/merkle.h>
 #include <consensus/params.h>
@@ -31,6 +30,7 @@
 #include <uint256.h>
 #include <undo.h>
 #include <util/strencodings.h>
+#include <validation.h>
 
 #include <array>
 #include <cassert>
@@ -192,7 +192,7 @@ struct Key {
 
 } // namespace
 
-FLOW_TEST(connect, connect_disconnect)
+FLOW_TEST(validation_block, connect_disconnect)
 {
     // A payment of two coins to two outputs, and the coinbase.
     const Amount fee = COIN / 2;
@@ -236,7 +236,7 @@ FLOW_TEST(connect, connect_disconnect)
     FLOW_CHECK(cache.GetBestBlock() == indexes.genesis_hash);
 }
 
-FLOW_TEST(connect, spends_within_a_block)
+FLOW_TEST(validation_block, spends_within_a_block)
 {
     // A transaction spending an output an earlier one in the same block
     // created sees it, and the fees add up: the coinbase claims the subsidy
@@ -270,7 +270,7 @@ FLOW_TEST(connect, spends_within_a_block)
     FLOW_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-inputs-missingorspent");
 }
 
-FLOW_TEST(connect, coinbase_amount)
+FLOW_TEST(validation_block, coinbase_amount)
 {
     // The fee is COIN/2, and regtest halves the subsidy every 150 blocks: 50
     // FLC at height 149 and 25 FLC at 150. A coinbase claiming exactly the
@@ -295,7 +295,7 @@ FLOW_TEST(connect, coinbase_amount)
     }
 }
 
-FLOW_TEST(connect, coinbase_maturity)
+FLOW_TEST(validation_block, coinbase_maturity)
 {
     // A block at height 100 spends a coinbase's output from height 0, 100
     // blocks deep, but not one from height 1.
@@ -314,7 +314,7 @@ FLOW_TEST(connect, coinbase_maturity)
     }
 }
 
-FLOW_TEST(connect, accumulated_fees)
+FLOW_TEST(validation_block, accumulated_fees)
 {
     // Fees that add up past MoneyRange fail the block, though each is within
     // it.
@@ -333,7 +333,7 @@ FLOW_TEST(connect, accumulated_fees)
     FLOW_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-accumulated-fee-outofrange");
 }
 
-FLOW_TEST(connect, signatures)
+FLOW_TEST(validation_block, signatures)
 {
     // A v0 coin is spent with a signature of the transaction and the coins it
     // spends, so a block passes only if the witness check is handed the very
@@ -372,7 +372,7 @@ FLOW_TEST(connect, signatures)
     }
 }
 
-FLOW_TEST(connect, checks_the_block_again)
+FLOW_TEST(validation_block, checks_the_block_again)
 {
     // A block whose transactions are not the ones its header commits to, as
     // one damaged in the block files would be, is BLOCK_MUTATED, and the cache
@@ -396,7 +396,7 @@ FLOW_TEST(connect, checks_the_block_again)
     FLOW_CHECK(cache.GetBestBlock() == indexes.genesis_hash);
 }
 
-FLOW_TEST(connect, genesis)
+FLOW_TEST(validation_block, genesis)
 {
     // The genesis block's coinbase is never spent: connecting the genesis
     // block, from no block, only moves the cache's best block. A cache that
@@ -421,7 +421,7 @@ FLOW_TEST(connect, genesis)
     FLOW_CHECK_THROWS(DisconnectBlock(genesis, index, undo, cache), std::logic_error);
 }
 
-FLOW_TEST(connect, callers_mistakes)
+FLOW_TEST(validation_block, callers_mistakes)
 {
     // A block that is not the one its index names, and a cache that does not
     // stand at the block's parent, are the caller's mistakes.
@@ -446,7 +446,7 @@ FLOW_TEST(connect, callers_mistakes)
     FLOW_CHECK(DisconnectBlock(block, indexes.block, undo, cache) == DisconnectResult::OK);
 }
 
-FLOW_TEST(connect, undo_size_mismatch)
+FLOW_TEST(validation_block, undo_size_mismatch)
 {
     // Undo data that disagrees in size with the block is FAILED, as a whole
     // and for a transaction.
@@ -469,7 +469,7 @@ FLOW_TEST(connect, undo_size_mismatch)
     FLOW_CHECK(DisconnectBlock(block, indexes.block, two_coins, cache) == DisconnectResult::FAILED);
 }
 
-FLOW_TEST(connect, unclean)
+FLOW_TEST(validation_block, unclean)
 {
     // A coin the block created is missing, or not the one expected: another
     // output, or the same at another height or with another coinbase flag. Or
@@ -512,7 +512,7 @@ FLOW_TEST(connect, unclean)
     }
 }
 
-FLOW_TEST(connect, put_back_over_the_view_beneath)
+FLOW_TEST(validation_block, put_back_over_the_view_beneath)
 {
     // A flush cut short wrote the block's new coins to the view beneath but
     // not its spend of the funding, which is still there. Taking the block
