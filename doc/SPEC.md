@@ -1532,6 +1532,14 @@ threads counting under one lock; and the orders of a mutex forgotten when
 it goes, whether it came first in a pair or second. 50 typical slips in
 this code were introduced one at a time, and each was caught.
 
+The node's clock is Bitcoin Core's `NodeClock` (`src/util/time.h`): the
+system clock or, while a test has set one with `SetMockTime`, the time it
+set, so that a test can put a node at any time the rules that judge time
+need, such as a block's time being at most 2 hours past the node's clock
+(section 3.6). `src/test/util_time_tests.cpp` checks the clock following
+the system clock, a time set, moved and cleared, and the tick helpers; 7
+typical slips were introduced one at a time, and each was caught.
+
 ## 7. Roadmap
 
 1. **Crypto:** Keccak back ends, SHA-3/SHAKE/cSHAKE, SLH-DSA-SHAKE-128s,

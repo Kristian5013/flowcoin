@@ -24,9 +24,10 @@ add_subdirectory(leveldb)
 target_compile_options(leveldb PRIVATE -frtti)
 
 # The RNG (random.h), uint256, the bech32 codec, string helpers, the mutexes
-# of sync.h, and files: the file stream of streams.h and the flat files the
-# blocks are stored in (flatfile.h), with util/fs_helpers.h. The other
-# serialization headers (serialize.h, hash.h) need no sources.
+# of sync.h, the node's clock (util/time.h), and files: the file stream of
+# streams.h and the flat files the blocks are stored in (flatfile.h), with
+# util/fs_helpers.h. The other serialization headers (serialize.h, hash.h)
+# need no sources.
 add_library(flowcoin_util STATIC
   bech32.cpp
   flatfile.cpp
@@ -37,6 +38,7 @@ add_library(flowcoin_util STATIC
   uint256.cpp
   util/fs_helpers.cpp
   util/strencodings.cpp
+  util/time.cpp
 )
 target_include_directories(flowcoin_util PUBLIC ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR}/src)
 target_link_libraries(flowcoin_util PUBLIC flowcoin_crypto Threads::Threads PRIVATE flowcoin_warnings)

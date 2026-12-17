@@ -40,6 +40,7 @@ add_executable(test_flowcoin
   txdb_tests.cpp
   uint256_tests.cpp
   undo_tests.cpp
+  util_time_tests.cpp
   validation_block_tests.cpp
   validation_replay_tests.cpp
   validation_tests.cpp
