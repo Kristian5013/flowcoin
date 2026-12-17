@@ -179,6 +179,13 @@ public:
  */
 arith_uint256 GetBlockProof(const BlockIndex& block);
 
+/**
+ * The last block that a and b both are or descend from, after Bitcoin Core's
+ * LastCommonAncestor; null if there is none, which never happens to two
+ * blocks of one block index, all descending from the genesis block.
+ */
+const BlockIndex* LastCommonAncestor(const BlockIndex& a, const BlockIndex& b);
+
 } // namespace flow
 
 #endif // FLOWCOIN_CHAIN_H

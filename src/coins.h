@@ -117,9 +117,9 @@ protected:
  * doc/SPEC.md, section 3.6), so a coin is never added over an unspent one,
  * where Bitcoin Core has to allow it for its duplicate coinbases. AddCoin
  * relies on that and does not read the view beneath: a new coin is FRESH.
- * The one exception is a block taken back over coins that a flush cut short
- * left behind: AddCoin then takes possible_overwrite, as in Bitcoin Core,
- * and the coin is not FRESH.
+ * The one exception is a block taken back or replayed over coins that a
+ * flush cut short left behind: AddCoin then takes possible_overwrite, as in
+ * Bitcoin Core, and does not make the coin FRESH.
  */
 class CoinsViewCache : public CoinsViewBacked
 {
@@ -149,8 +149,8 @@ public:
      *  holds a spend there that it has not written down. Throws
      *  std::logic_error if the cache holds an unspent coin there; the views
      *  beneath are not read to check. With possible_overwrite, as in Bitcoin
-     *  Core, a coin there, here or beneath, is replaced, and the new one is
-     *  never FRESH: DisconnectBlock passes it when a coin it puts back is
+     *  Core, a coin there, here or beneath, is replaced, and the entry is
+     *  not made FRESH: DisconnectBlock and AddCoins pass it when a coin is
      *  already there, after a flush cut short. */
     void AddCoin(const OutPoint& outpoint, Coin&& coin, bool possible_overwrite = false);
     /** Spend the coin at outpoint, moving it to moved_out if given. False,
@@ -186,8 +186,12 @@ private:
 };
 
 /** Add every output of tx to cache, as coins created at height. Throws
- *  std::logic_error if cache holds an unspent coin at one of its outpoints. */
-void AddCoins(CoinsViewCache& cache, const Transaction& tx, uint32_t height);
+ *  std::logic_error if cache holds an unspent coin at one of its outpoints,
+ *  unless check_for_overwrite: then, as in Bitcoin Core, an output whose
+ *  outpoint holds an unspent coin, in cache or beneath it, replaces that coin
+ *  and is not made FRESH. ReplayBlocks passes it, as it rolls blocks forward
+ *  over the coins a flush cut short left behind. */
+void AddCoins(CoinsViewCache& cache, const Transaction& tx, uint32_t height, bool check_for_overwrite = false);
 
 /** Apply tx, in a block at height, to cache: spend the coins its inputs
  *  spend, appending them to undo in the order of the inputs, then add its

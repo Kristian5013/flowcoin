@@ -61,8 +61,8 @@ private:
  * short, by a crash or a failed write, leaves the mark behind and the coins
  * of the two blocks mixed; the next flush must then be to the same block,
  * and keeps the block the first one moved from. Bringing such a database
- * to a block by replaying the blocks in between is ReplayBlocks, which comes
- * with the connecting of blocks.
+ * to a block by replaying the blocks in between is ReplayBlocks
+ * (validation.h).
  */
 class CoinsViewDB final : public CoinsView
 {

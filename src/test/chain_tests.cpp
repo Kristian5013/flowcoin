@@ -3,10 +3,10 @@
 // file LICENSE or https://opensource.org/license/mit
 
 // Block index tests (chain.h): the skip list, after Bitcoin Core's
-// skiplist_tests.cpp, the median time past at its bounds, the work of a
-// block, against values computed with Python's integers, the status and
-// positions of a block, and its record in the block index database byte for
-// byte.
+// skiplist_tests.cpp, the last common ancestor of two blocks, the median time
+// past at its bounds, the work of a block, against values computed with
+// Python's integers, the status and positions of a block, and its record in
+// the block index database byte for byte.
 
 #include <test/util/framework.h>
 #include <test/util/chain.h>
@@ -23,6 +23,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -37,6 +39,32 @@ IndexChain ChainWithTimes(const std::vector<uint64_t>& times)
     IndexChain chain;
     for (uint64_t time : times) chain.Append(time, 0x1d00ffff);
     return chain;
+}
+
+/** length blocks on fork, added to blocks, a deque so that adding a block
+ *  moves none; the last of them. */
+BlockIndex& Branch(std::deque<BlockIndex>& blocks, BlockIndex& fork, int length)
+{
+    BlockIndex* parent = &fork;
+    for (int i = 0; i < length; ++i) {
+        BlockIndex& block = blocks.emplace_back();
+        block.pprev = parent;
+        block.height = parent->height + 1;
+        block.BuildSkip();
+        parent = &block;
+    }
+    return *parent;
+}
+
+/** The last common ancestor, found by stepping back a parent at a time. */
+const BlockIndex* SlowLastCommonAncestor(const BlockIndex* a, const BlockIndex* b)
+{
+    std::set<const BlockIndex*> ancestors;
+    for (; a != nullptr; a = a->pprev) ancestors.insert(a);
+    for (; b != nullptr; b = b->pprev) {
+        if (ancestors.contains(b)) return b;
+    }
+    return nullptr;
 }
 
 } // namespace
@@ -104,6 +132,51 @@ FLOW_TEST(chain, ancestor_without_skip_pointers)
     for (size_t i = 0; i < chain.size(); ++i) chain[i].pskip = nullptr;
     for (int height = 0; height < 100; ++height) {
         FLOW_CHECK(chain.Tip().GetAncestor(height) == &chain[static_cast<size_t>(height)]);
+    }
+}
+
+FLOW_TEST(chain, last_common_ancestor)
+{
+    // Branches off a chain of 1,000 blocks: one at 400 to 450, one off it at
+    // 420 to the same height, and one at 700 past the chain's tip, to 1,200.
+    IndexChain chain;
+    for (int i = 0; i < 1000; ++i) chain.Append(0, 0x1d00ffff);
+    std::deque<BlockIndex> branches;
+    BlockIndex& low = Branch(branches, chain[400], 50);
+    BlockIndex& twig = Branch(branches, *low.GetAncestor(420), 30);
+    BlockIndex& high = Branch(branches, chain[700], 500);
+    FLOW_CHECK(twig.height == 450 && high.height == 1200);
+    FLOW_CHECK(LastCommonAncestor(low, chain.Tip()) == &chain[400]);
+    FLOW_CHECK(LastCommonAncestor(chain.Tip(), low) == &chain[400]);
+    FLOW_CHECK(LastCommonAncestor(high, chain.Tip()) == &chain[700]);
+    FLOW_CHECK(LastCommonAncestor(low, high) == &chain[400]);
+    FLOW_CHECK(LastCommonAncestor(twig, low) == low.GetAncestor(420));
+    FLOW_CHECK(LastCommonAncestor(twig, high) == &chain[400]);
+    FLOW_CHECK(LastCommonAncestor(chain[401], *low.GetAncestor(401)) == &chain[400]);
+    // A block is the last common ancestor of itself and of its descendants.
+    FLOW_CHECK(LastCommonAncestor(chain[300], chain.Tip()) == &chain[300]);
+    FLOW_CHECK(LastCommonAncestor(chain.Tip(), chain[300]) == &chain[300]);
+    FLOW_CHECK(LastCommonAncestor(high, chain[700]) == &chain[700]);
+    FLOW_CHECK(LastCommonAncestor(chain[500], chain[500]) == &chain[500]);
+    FLOW_CHECK(LastCommonAncestor(chain[0], high) == &chain[0]);
+
+    // Blocks of two trees have none, whatever their heights.
+    IndexChain other;
+    for (int i = 0; i < 10; ++i) other.Append(0, 0x1d00ffff);
+    FLOW_CHECK(LastCommonAncestor(other[0], chain[0]) == nullptr);
+    FLOW_CHECK(LastCommonAncestor(other.Tip(), chain[5]) == nullptr);
+    FLOW_CHECK(LastCommonAncestor(chain.Tip(), other[3]) == nullptr);
+
+    // Pairs at random, against stepping back a parent at a time.
+    std::vector<const BlockIndex*> blocks;
+    for (size_t i = 0; i < chain.size(); ++i) blocks.push_back(&chain[i]);
+    for (const BlockIndex& block : branches) blocks.push_back(&block);
+    for (size_t i = 0; i < other.size(); ++i) blocks.push_back(&other[i]);
+    TestRng rng{"chain last common ancestor"};
+    for (int i = 0; i < 1000; ++i) {
+        const BlockIndex* a = blocks[rng.Below(blocks.size())];
+        const BlockIndex* b = blocks[rng.Below(blocks.size())];
+        FLOW_CHECK(LastCommonAncestor(*a, *b) == SlowLastCommonAncestor(a, b));
     }
 }
 

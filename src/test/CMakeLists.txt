@@ -40,6 +40,7 @@ add_executable(test_flowcoin
   uint256_tests.cpp
   undo_tests.cpp
   validation_block_tests.cpp
+  validation_replay_tests.cpp
   validation_tests.cpp
   witness_tests.cpp
 )

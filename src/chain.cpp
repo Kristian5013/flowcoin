@@ -164,4 +164,18 @@ arith_uint256 GetBlockProof(const BlockIndex& block)
     return ~target / (target + 1) + 1;
 }
 
+const BlockIndex* LastCommonAncestor(const BlockIndex& a, const BlockIndex& b)
+{
+    // From the same height the two step back together until they meet, or
+    // both run past a genesis block.
+    const int height = std::min(a.height, b.height);
+    const BlockIndex* pa = a.GetAncestor(height);
+    const BlockIndex* pb = b.GetAncestor(height);
+    while (pa != pb) {
+        pa = pa->pprev;
+        pb = pb->pprev;
+    }
+    return pa;
+}
+
 } // namespace flow

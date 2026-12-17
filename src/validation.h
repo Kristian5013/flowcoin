@@ -4,8 +4,8 @@
 
 // Validation (doc/SPEC.md, sections 3.6, 3.8 and 4), after Bitcoin Core's
 // validation.cpp: the rules a block must follow given the chain it extends,
-// the subsidy, and connecting blocks to the UTXO set and taking them back
-// off.
+// the subsidy, connecting blocks to the UTXO set and taking them back off,
+// and replaying blocks over a coins database that a flush cut short.
 
 #ifndef FLOWCOIN_VALIDATION_H
 #define FLOWCOIN_VALIDATION_H
@@ -19,9 +19,14 @@
 
 namespace flow {
 
+namespace node {
+class BlockManager;
+} // namespace node
+
 class BlockIndex;
 struct Block;
 struct BlockHeader;
+class CoinsView;
 class CoinsViewCache;
 
 /** The subsidy of the block at height: 50 FLC, halved every subsidy_halving_interval blocks. */
@@ -104,6 +109,30 @@ bool ConnectBlock(const Block& block, const BlockIndex& index, CoinsViewCache& c
  */
 DisconnectResult DisconnectBlock(const Block& block, const BlockIndex& index, const BlockUndo& undo,
                                  CoinsViewCache& coins);
+
+/**
+ * ReplayBlocks brings a coins database that a flush cut short to the block
+ * the flush moved to, after Bitcoin Core's ReplayBlocks. Such a database
+ * names two blocks (CoinsView::GetHeadBlocks), the block the flush moved to
+ * and the block it moved from, null for a first flush, and holds the coins
+ * of the two mixed. ReplayBlocks takes the blocks from the old block down to
+ * the last block the two share back off, with DisconnectBlock and their undo
+ * data, and then rolls the blocks from there up to the new block forward, as
+ * Core's RollforwardBlock does: it spends a block's inputs where they are
+ * still unspent and adds its outputs over whatever is there. A coin written
+ * or erased twice is written or erased once, so each block leaves the coins
+ * as they were before it or after it, whatever part of it the flush wrote;
+ * the database ends with the UTXO set of the new block, flushed to it. The
+ * blocks are not checked again: each was connected once. A database that
+ * names no heads, at a block or new, is left alone; a replay cut short
+ * leaves the same two heads, and is run again.
+ *
+ * Every failure throws, where Core logs it and returns false: a head block
+ * that blockman does not hold, or heads that are not two, as DBError; undo
+ * data that disagrees in size with its block as node::BlockFileError, as a
+ * block or undo data that cannot be read.
+ */
+void ReplayBlocks(CoinsView& db, const node::BlockManager& blockman);
 
 } // namespace flow
 

@@ -9,6 +9,8 @@
 #include <consensus/amount.h>
 #include <consensus/block_check.h>
 #include <consensus/tx_verify.h>
+#include <dbwrapper.h>
+#include <node/blockstorage.h>
 #include <pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -192,6 +194,67 @@ DisconnectResult DisconnectBlock(const Block& block, const BlockIndex& index, co
     }
     coins.SetBestBlock(index.pprev->GetBlockHash());
     return unclean ? DisconnectResult::UNCLEAN : DisconnectResult::OK;
+}
+
+namespace {
+
+/** Apply block to coins whatever part of it they already show, after Bitcoin
+ *  Core's RollforwardBlock: spend its inputs where they are still unspent and
+ *  add its outputs over whatever is there. */
+void RollforwardBlock(const Block& block, const BlockIndex& index, CoinsViewCache& coins)
+{
+    const auto height = static_cast<uint32_t>(index.height);
+    for (const auto& tx : block.transactions) {
+        if (!tx->IsCoinbase()) {
+            for (const TxIn& input : tx->inputs) coins.SpendCoin(input.prevout);
+        }
+        AddCoins(coins, *tx, height, /*check_for_overwrite=*/true);
+    }
+}
+
+} // namespace
+
+void ReplayBlocks(CoinsView& db, const node::BlockManager& blockman)
+{
+    const std::vector<uint256> heads = db.GetHeadBlocks();
+    if (heads.empty()) return; // at a block, or new
+    if (heads.size() != 2) throw DBError{"coins database: the head blocks are not two"};
+    const BlockIndex* new_tip = blockman.LookupBlockIndex(heads[0]);
+    if (new_tip == nullptr) {
+        throw DBError{"coins database: the block a flush moved to, " + heads[0].ToHex() +
+                      ", is not in the block index"};
+    }
+    CoinsViewCache cache{&db};
+    // Take the blocks of the old branch back off, down to the last block it
+    // shares with the new one. UNCLEAN is to be expected: the flush may have
+    // written part of a block's coins, or all of them, or none.
+    const BlockIndex* fork = nullptr;
+    if (!heads[1].IsNull()) {
+        const BlockIndex* old_tip = blockman.LookupBlockIndex(heads[1]);
+        if (old_tip == nullptr) {
+            throw DBError{"coins database: the block a flush moved from, " + heads[1].ToHex() +
+                          ", is not in the block index"};
+        }
+        fork = LastCommonAncestor(*old_tip, *new_tip);
+        assert(fork != nullptr); // every block descends from the genesis block
+        for (const BlockIndex* index = old_tip; index != fork; index = index->pprev) {
+            const Block block = blockman.ReadBlock(*index);
+            const BlockUndo undo = blockman.ReadBlockUndo(*index);
+            if (DisconnectBlock(block, *index, undo, cache) == DisconnectResult::FAILED) {
+                throw node::BlockFileError{"the undo data of the block " + index->GetBlockHash().ToHex() +
+                                           " does not fit it"};
+            }
+        }
+    }
+    // Roll the blocks of the new branch forward, from the fork or, after a
+    // first flush, from the block after the genesis block, whose coinbase is
+    // never spent.
+    for (int height = fork != nullptr ? fork->height + 1 : 1; height <= new_tip->height; ++height) {
+        const BlockIndex& index = *new_tip->GetAncestor(height);
+        RollforwardBlock(blockman.ReadBlock(index), index, cache);
+    }
+    cache.SetBestBlock(new_tip->GetBlockHash());
+    cache.Flush();
 }
 
 } // namespace flow

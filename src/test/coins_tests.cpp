@@ -4,8 +4,9 @@
 
 // UTXO cache tests (coins.h), after Bitcoin Core's coins_tests: the entry a
 // spend, an add and a write into a parent cache leave behind, for every
-// state the entries can be in; a simulation of stacked caches against a
-// reference map of the UTXO set; and what Flush, Sync and Uncache keep.
+// state the entries can be in; a transaction's outputs added over coins
+// already there; a simulation of stacked caches against a reference map of
+// the UTXO set; and what Flush, Sync and Uncache keep.
 
 #include <test/util/framework.h>
 #include <test/util/primitives.h>
@@ -349,6 +350,46 @@ FLOW_TEST(coins, add_coins_and_have_inputs)
     FLOW_CHECK(!cache.AccessCoin(OutPoint{tx.GetTxid(), 0}).coinbase);
     FLOW_CHECK(cache.SpendCoin(OutPoint{cb.GetTxid(), 1}));
     FLOW_CHECK(!cache.HaveInputs(tx));
+}
+
+FLOW_TEST(coins, add_coins_over_coins)
+{
+    // With check_for_overwrite, an output replaces the coin at its outpoint,
+    // beneath the cache or in it, and is FRESH only where the entry was, so
+    // that the flush writes it over the old coin. Without, a coin beneath goes
+    // unseen and the new one comes out FRESH, which a flush must not send.
+    MutableTransaction mtx;
+    mtx.inputs.resize(1);
+    mtx.inputs[0].prevout = OutPoint{TxidFrom(0x21), 0};
+    for (uint8_t i = 0; i < 4; ++i) mtx.outputs.push_back(TxOut{(i + 1) * COIN, Program{0, Run(0x60 + i, 32)}});
+    const Transaction tx{mtx};
+    const auto at = [&](uint32_t index) { return OutPoint{tx.GetTxid(), index}; };
+    // Output 0 lies beneath the cache, output 1 too and was read into it,
+    // output 2 was added in the cache, and output 3 is nowhere.
+    MapCoinsView base;
+    base.coins.emplace(at(0), MakeCoin(VALUE1));
+    base.coins.emplace(at(1), MakeCoin(VALUE2));
+    TestCache cache{&base};
+    FLOW_CHECK(!cache.AccessCoin(at(1)).IsSpent());
+    cache.AddCoin(at(2), MakeCoin(VALUE3));
+    AddCoins(cache, tx, 9, /*check_for_overwrite=*/true);
+    const int flags[] = {DIRTY, DIRTY, DIRTY | FRESH, DIRTY | FRESH};
+    for (uint32_t i = 0; i < 4; ++i) {
+        const auto it = cache.Map().find(at(i));
+        FLOW_CHECK(it != cache.Map().end() && it->second.coin == Coin(tx.outputs[i], 9, false));
+        if (it != cache.Map().end()) FLOW_CHECK_EQUAL(int{it->second.flags}, flags[i]);
+    }
+    cache.Flush();
+    FLOW_CHECK_EQUAL(base.fresh_violations, size_t{0});
+    for (uint32_t i = 0; i < 4; ++i) FLOW_CHECK(base.coins.at(at(i)) == Coin(tx.outputs[i], 9, false));
+
+    MapCoinsView other;
+    other.coins.emplace(at(0), MakeCoin(VALUE1));
+    TestCache unchecked{&other};
+    AddCoins(unchecked, tx, 9);
+    FLOW_CHECK_EQUAL(int{unchecked.Map().at(at(0)).flags}, DIRTY | FRESH);
+    unchecked.Flush();
+    FLOW_CHECK_EQUAL(other.fresh_violations, size_t{1});
 }
 
 FLOW_TEST(coins, simulation)

@@ -215,11 +215,13 @@ bool CoinsViewCache::HaveInputs(const Transaction& tx) const
     return std::ranges::all_of(tx.inputs, [&](const TxIn& input) { return HaveCoin(input.prevout); });
 }
 
-void AddCoins(CoinsViewCache& cache, const Transaction& tx, uint32_t height)
+void AddCoins(CoinsViewCache& cache, const Transaction& tx, uint32_t height, bool check_for_overwrite)
 {
     const bool coinbase = tx.IsCoinbase();
     for (size_t i = 0; i < tx.outputs.size(); ++i) {
-        cache.AddCoin(OutPoint{tx.GetTxid(), static_cast<uint32_t>(i)}, Coin{tx.outputs[i], height, coinbase});
+        const OutPoint outpoint{tx.GetTxid(), static_cast<uint32_t>(i)};
+        const bool overwrite = check_for_overwrite && cache.HaveCoin(outpoint);
+        cache.AddCoin(outpoint, Coin{tx.outputs[i], height, coinbase}, overwrite);
     }
 }
 

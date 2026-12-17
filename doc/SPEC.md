@@ -1149,15 +1149,12 @@ the database at no best block, with the coins of the two blocks mixed. The
 next flush must then go to the same block, and it keeps the block the first
 one moved from, should it be cut short as well; a flush to another block
 throws `std::logic_error`. Bringing such a database to its block is
-ReplayBlocks, which comes with the connecting of blocks. It replays the blocks
-in between over coins that the flush cut short may already have written, so it
-will add them without FRESH, as Bitcoin Core's `possible_overwrite` does. A
-record that does not parse is a `DBError`, as a read that fails is; Bitcoin
-Core's wrapper reads such a record as an absent key. Batches are written
-without sync, as in Bitcoin Core, and the values are masked, as Bitcoin Core
-masks its chainstate's: the coins database opens with `obfuscate` whatever
-options it is given, so a new one draws its key, and one that holds data but
-no key is refused.
+ReplayBlocks, below. A record that does not parse is a `DBError`, as a read
+that fails is; Bitcoin Core's wrapper reads such a record as an absent key.
+Batches are written without sync, as in Bitcoin Core, and the values are
+masked, as Bitcoin Core masks its chainstate's: the coins database opens with
+`obfuscate` whatever options it is given, so a new one draws its key, and one
+that holds data but no key is refused.
 
 Implementation: `src/txdb.{h,cpp}`. `src/test/txdb_tests.cpp` checks the
 records on disk byte for byte, unmasked with the key the database drew, and
@@ -1245,6 +1242,50 @@ beneath the cache or read into it already, then connected again and
 flushed, which leaves that coin spent in the database. 48 typical slips in
 ConnectBlock, DisconnectBlock and AddCoin's overwrite were introduced one
 at a time, and each was caught.
+
+ReplayBlocks, after Bitcoin Core's, brings a coins database that a flush
+cut short to the block the flush moved to. The database names that block
+and the block the flush moved from, null for a first flush. ReplayBlocks
+takes the blocks from the old block down to the last block the two share
+back off, with DisconnectBlock and their undo data, and rolls those from
+there up to the new block forward, as Core's RollforwardBlock does: it
+spends a block's inputs where they are still unspent and adds its outputs
+through AddCoins with `check_for_overwrite`, which puts a coin over one
+already there, in the cache or in the database, rather than refuse it, and
+does not make it FRESH. A coin written or erased twice is written or erased
+once, so each block leaves the coins as they were before it or after it,
+whatever part of it the flush wrote, and the database ends with the UTXO
+set of the new block, flushed to it. The blocks are not checked again, as
+in Core: each was connected once. The last block the two share comes from
+LastCommonAncestor, after Core's, in `src/chain.cpp`. Where Core logs a
+failure and returns false, ReplayBlocks throws, as FlowCoin's block files
+and databases do: a head block the block index does not hold, or heads that
+are not two, as a `DBError`; undo data that disagrees in size with its
+block as a `BlockFileError`, as a block or undo data that cannot be read.
+The database is left as it was, to be replayed once the block index or the
+files are put right, and a replay cut short in turn leaves the same two
+heads and is run again.
+
+Implementation: `src/validation.{h,cpp}`, and
+`src/test/validation_replay_tests.cpp`, on mined regtest blocks kept in a
+block manager with their undo data: 100 blocks of coinbases, two more, and
+two branches off the last, of four and five blocks, that spend coins made
+before the fork, in an earlier block of the branch and in the same block,
+some on both branches and some on one, and a payment of two coins. A flush
+that moves the database forward, from one branch to the other and back,
+back to the fork, from the genesis block and from nothing is cut short
+after each coin it writes, and the replay ends with exactly the UTXO set of
+the block the flush moved to, without sending a FRESH coin over one the
+database holds; a replay cut short at each point and run again ends there
+too; a database at a block, or new, is left alone, even by an empty block
+index; and each failure throws and leaves the database as it was.
+`src/test/chain_tests.cpp` checks LastCommonAncestor on branches off a
+chain of 1,000 blocks and on pairs at random against stepping back a parent
+at a time, and `src/test/coins_tests.cpp` AddCoins's overwrite. 38 typical
+slips in ReplayBlocks, RollforwardBlock, AddCoins's overwrite and
+LastCommonAncestor were introduced one at a time. The tests catch the 37
+that change a result; the other one, a coinbase's input spent in the roll
+forward, changes nothing, for that input spends no coin.
 
 The blocks and their undo data are stored in flat files, after Bitcoin
 Core's flatfile.h. A `FlatFileSeq` names the files of one sequence by a
