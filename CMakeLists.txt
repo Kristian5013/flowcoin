@@ -18,6 +18,7 @@ option(FLOWCOIN_BUILD_TESTS "Build the unit tests (test_flowcoin)" ON)
 option(FLOWCOIN_BUILD_BENCH "Build the benchmarks (bench_flowcoin)" ON)
 option(FLOWCOIN_WERROR "Treat compiler warnings as errors" OFF)
 option(FLOWCOIN_CT_VALGRIND "Run the constant-time tests under valgrind" OFF)
+option(FLOWCOIN_DEBUG_LOCKORDER "Check the order locks are taken in (sync.h)" OFF)
 set(FLOWCOIN_SANITIZERS "" CACHE STRING "Sanitizers to build with, such as address,undefined")
 
 set(CMAKE_CXX_STANDARD 23)
@@ -50,7 +51,7 @@ add_library(flowcoin_warnings INTERFACE)
 try_append_cxx_flags(
   -Wall -Wextra -Wpedantic -Wformat=2 -Wshadow=local -Wvla -Wundef
   -Wdate-time -Wduplicated-branches -Wduplicated-cond -Wlogical-op
-  -Wimplicit-fallthrough -Wsuggest-override -Wbidi-chars=any
+  -Wimplicit-fallthrough -Wsuggest-override -Wbidi-chars=any -Wthread-safety
   TARGET flowcoin_warnings
 )
 if(FLOWCOIN_WERROR)
@@ -59,6 +60,11 @@ endif()
 
 if(FLOWCOIN_SANITIZERS)
   add_sanitizers(${FLOWCOIN_SANITIZERS})
+endif()
+
+# Every translation unit must agree on it: it changes what sync.h declares.
+if(FLOWCOIN_DEBUG_LOCKORDER)
+  add_compile_definitions(DEBUG_LOCKORDER)
 endif()
 
 # For the constant-time check (src/crypto/ct.h), the hooks that mark

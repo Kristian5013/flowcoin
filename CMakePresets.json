@@ -19,11 +19,12 @@
     {
       "name": "dev",
       "displayName": "Development",
-      "description": "Release build that treats warnings as errors, as CI does, in build-dev/",
+      "description": "Release build that treats warnings as errors and checks lock orders, as CI does, in build-dev/",
       "inherits": "release",
       "binaryDir": "${sourceDir}/build-dev",
       "cacheVariables": {
-        "FLOWCOIN_WERROR": "ON"
+        "FLOWCOIN_WERROR": "ON",
+        "FLOWCOIN_DEBUG_LOCKORDER": "ON"
       }
     },
     {

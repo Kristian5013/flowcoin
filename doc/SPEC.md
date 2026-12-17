@@ -1478,6 +1478,36 @@ Every build type keeps its assertions, as Bitcoin Core's builds do:
 cmake/module/ProcessConfigurations.cmake takes NDEBUG out of the flags of
 CMake's optimized build types. The benchmarks show no cost beyond noise.
 
+Threads share state under mutexes, as in Bitcoin Core. `src/sync.h` has
+its `Mutex` and `RecursiveMutex`, `LOCK` and its kin, and the annotations
+of Clang's thread safety analysis (`src/threadsafety.h`): built with Clang,
+which takes `-Wthread-safety`, the compiler checks that what a mutex guards
+is used only with the mutex held, and that a function that takes a mutex
+is not called with it held; GCC ignores them. As in Bitcoin Core, one
+recursive mutex, `cs_main`, guards the chainstate and the block index, and
+new code takes a `Mutex` of its own.
+
+Builds with `DEBUG_LOCKORDER` check the locks as they are taken, too: a
+thread that takes two locks in the opposite order to an earlier one, which
+could deadlock, takes a `Mutex` it holds already, or lets go, by a reverse
+lock, of a lock other than the one it took last, aborts with the locks
+involved, as `AssertLockHeld` and `AssertLockNotHeld` do when they fail.
+The orders a mutex was taken in go with it. Bitcoin Core defines
+`DEBUG_LOCKORDER` in its Debug build type; FlowCoin has the CMake option
+`FLOWCOIN_DEBUG_LOCKORDER`, on in the dev preset, which CI builds and the
+sanitizer and constant-time presets inherit.
+
+Implementation: `src/sync.{h,cpp}`, `src/threadsafety.h` and
+`src/util/macros.h`, after Bitcoin Core's. `src/test/sync_tests.cpp`
+checks, after Bitcoin Core's sync_tests and reverselock_tests, each failure
+above, by its message where a test asks for an exception rather than the
+abort, and by the abort of a child process otherwise, with the records of
+the locks left as they were; a `RecursiveMutex` taken again, also with a
+lock taken after it held; reverse locks; `TRY_LOCK`, `WITH_LOCK` and
+threads counting under one lock; and the orders of a mutex forgotten when
+it goes, whether it came first in a pair or second. 50 typical slips in
+this code were introduced one at a time, and each was caught.
+
 ## 7. Roadmap
 
 1. **Crypto:** Keccak back ends, SHA-3/SHAKE/cSHAKE, SLH-DSA-SHAKE-128s,

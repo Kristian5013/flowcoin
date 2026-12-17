@@ -23,16 +23,17 @@ add_subdirectory(leveldb)
 # Core builds its LevelDB with RTTI too.
 target_compile_options(leveldb PRIVATE -frtti)
 
-# The RNG (random.h), uint256, the bech32 codec, string helpers, and files:
-# the file stream of streams.h and the flat files the blocks are stored in
-# (flatfile.h), with util/fs_helpers.h. The other serialization headers
-# (serialize.h, hash.h) need no sources.
+# The RNG (random.h), uint256, the bech32 codec, string helpers, the mutexes
+# of sync.h, and files: the file stream of streams.h and the flat files the
+# blocks are stored in (flatfile.h), with util/fs_helpers.h. The other
+# serialization headers (serialize.h, hash.h) need no sources.
 add_library(flowcoin_util STATIC
   bech32.cpp
   flatfile.cpp
   random.cpp
   randomenv.cpp
   streams.cpp
+  sync.cpp
   uint256.cpp
   util/fs_helpers.cpp
   util/strencodings.cpp
