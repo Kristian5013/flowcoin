@@ -3,10 +3,11 @@
 // file LICENSE or https://opensource.org/license/mit
 
 // Block index tests (chain.h): the skip list, after Bitcoin Core's
-// skiplist_tests.cpp, the last common ancestor of two blocks, the median time
-// past at its bounds, the work of a block, against values computed with
-// Python's integers, the status and positions of a block, and its record in
-// the block index database byte for byte.
+// skiplist_tests.cpp, the last common ancestor of two blocks, a chain of
+// blocks by height set to tips up and down it and across branches and trees,
+// the median time past at its bounds, the work of a block, against values
+// computed with Python's integers, the status and positions of a block, and
+// its record in the block index database byte for byte.
 
 #include <test/util/framework.h>
 #include <test/util/chain.h>
@@ -65,6 +66,18 @@ const BlockIndex* SlowLastCommonAncestor(const BlockIndex* a, const BlockIndex* 
         if (ancestors.contains(b)) return b;
     }
     return nullptr;
+}
+
+/** Whether chain holds tip and its ancestors, each at its height, and no
+ *  other block. */
+bool Holds(const Chain& chain, const BlockIndex& tip)
+{
+    if (chain.Tip() != &tip || chain.Height() != tip.height || chain.Genesis() != tip.GetAncestor(0)) return false;
+    if (chain[tip.height + 1] != nullptr || chain[-1] != nullptr) return false;
+    for (const BlockIndex* block = &tip; block != nullptr; block = block->pprev) {
+        if (chain[block->height] != block || !chain.Contains(*block)) return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -177,6 +190,79 @@ FLOW_TEST(chain, last_common_ancestor)
         const BlockIndex* a = blocks[rng.Below(blocks.size())];
         const BlockIndex* b = blocks[rng.Below(blocks.size())];
         FLOW_CHECK(LastCommonAncestor(*a, *b) == SlowLastCommonAncestor(a, b));
+    }
+}
+
+FLOW_TEST(chain, chain_by_height)
+{
+    // The chain of 1,000 blocks with branches off it at 400, to 450, and at
+    // 700, to 1,200, and another tree of 10 blocks.
+    IndexChain blocks;
+    for (int i = 0; i < 1000; ++i) blocks.Append(0, 0x1d00ffff);
+    std::deque<BlockIndex> branches;
+    BlockIndex& low = Branch(branches, blocks[400], 50);
+    BlockIndex& high = Branch(branches, blocks[700], 500);
+    IndexChain other;
+    for (int i = 0; i < 10; ++i) other.Append(0, 0x1d00ffff);
+
+    Chain chain;
+    FLOW_CHECK(chain.Genesis() == nullptr && chain.Tip() == nullptr && chain.Height() == -1);
+    FLOW_CHECK(chain[0] == nullptr && chain[-1] == nullptr);
+    FLOW_CHECK(!chain.Contains(blocks[0]) && chain.Next(blocks[0]) == nullptr);
+    FLOW_CHECK(chain.FindFork(&blocks[0]) == nullptr && chain.FindFork(nullptr) == nullptr);
+
+    chain.SetTip(blocks[0]);
+    FLOW_CHECK(Holds(chain, blocks[0]));
+    FLOW_CHECK(chain.Next(blocks[0]) == nullptr);
+
+    chain.SetTip(blocks.Tip());
+    FLOW_CHECK(Holds(chain, blocks.Tip()));
+    bool next_ok = true;
+    for (size_t i = 0; i + 1 < blocks.size(); ++i) next_ok = next_ok && chain.Next(blocks[i]) == &blocks[i + 1];
+    FLOW_CHECK(next_ok && chain.Next(blocks.Tip()) == nullptr);
+    FLOW_CHECK(!chain.Contains(low) && chain.Next(low) == nullptr);
+    FLOW_CHECK(chain.Contains(*low.GetAncestor(400)) && !chain.Contains(*low.GetAncestor(401)));
+    // A block of the chain forks at itself; a branch where it leaves the
+    // chain, whether it ends below the tip or past it.
+    FLOW_CHECK(chain.FindFork(&blocks[300]) == &blocks[300]);
+    FLOW_CHECK(chain.FindFork(&low) == &blocks[400]);
+    FLOW_CHECK(chain.FindFork(&high) == &blocks[700]);
+    FLOW_CHECK(chain.FindFork(&other.Tip()) == nullptr && chain.FindFork(nullptr) == nullptr);
+
+    // Onto the branch past the tip, as a reorganization does.
+    chain.SetTip(high);
+    FLOW_CHECK(Holds(chain, high));
+    FLOW_CHECK(!chain.Contains(blocks[701]) && !chain.Contains(blocks.Tip()));
+    FLOW_CHECK(chain.Next(blocks[700]) == high.GetAncestor(701));
+    FLOW_CHECK(chain.FindFork(&blocks.Tip()) == &blocks[700]);
+
+    // Down: the blocks above go, and a block past the tip that descends from
+    // it forks at the tip.
+    chain.SetTip(blocks[300]);
+    FLOW_CHECK(Holds(chain, blocks[300]));
+    FLOW_CHECK(chain.Next(blocks[300]) == nullptr);
+    FLOW_CHECK(chain.FindFork(&high) == &blocks[300] && chain.FindFork(&blocks[301]) == &blocks[300]);
+
+    // Onto the other tree, whose blocks take every height, and back.
+    chain.SetTip(other.Tip());
+    FLOW_CHECK(Holds(chain, other.Tip()));
+    FLOW_CHECK(!chain.Contains(blocks[0]) && chain.FindFork(&blocks[5]) == nullptr);
+    chain.SetTip(blocks[5]);
+    FLOW_CHECK(Holds(chain, blocks[5]));
+
+    // Tips and blocks at random: a block forks at its last common ancestor
+    // with the tip.
+    std::vector<BlockIndex*> all;
+    for (size_t i = 0; i < blocks.size(); ++i) all.push_back(&blocks[i]);
+    for (BlockIndex& block : branches) all.push_back(&block);
+    for (size_t i = 0; i < other.size(); ++i) all.push_back(&other[i]);
+    TestRng rng{"chain by height"};
+    for (int i = 0; i < 1000; ++i) {
+        BlockIndex& tip = *all[rng.Below(all.size())];
+        chain.SetTip(tip);
+        FLOW_CHECK(Holds(chain, tip));
+        const BlockIndex* block = all[rng.Below(all.size())];
+        FLOW_CHECK(chain.FindFork(block) == SlowLastCommonAncestor(&tip, block));
     }
 }
 

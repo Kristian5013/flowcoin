@@ -178,4 +178,24 @@ const BlockIndex* LastCommonAncestor(const BlockIndex& a, const BlockIndex& b)
     return pa;
 }
 
+void Chain::SetTip(BlockIndex& block)
+{
+    BlockIndex* walk = &block;
+    m_chain.resize(walk->height + 1);
+    // Down to the first block already in place, below which the chain is
+    // too.
+    while (walk != nullptr && m_chain[walk->height] != walk) {
+        m_chain[walk->height] = walk;
+        walk = walk->pprev;
+    }
+}
+
+const BlockIndex* Chain::FindFork(const BlockIndex* block) const
+{
+    if (block == nullptr) return nullptr;
+    if (block->height > Height()) block = block->GetAncestor(Height());
+    while (block != nullptr && !Contains(*block)) block = block->pprev;
+    return block;
+}
+
 } // namespace flow

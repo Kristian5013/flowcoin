@@ -1452,6 +1452,23 @@ theirs; failed blocks' descendants marked and the mark written back; and
 each refusal above by its reason. 51 typical slips in this code were
 introduced one at a time, and each was caught.
 
+The chain a node follows is a `Chain`, after Bitcoin Core's `CChain`: its
+blocks from the genesis block to the tip, by height, so that the block at
+a height, and whether a block is in the chain, take one look-up. A new tip
+rewrites the chain from the tip down to the first block it already holds;
+the blocks above a lower tip go. A block forks from the chain at the last
+block of the chain it is or descends from, where a reorganization to it
+turns.
+
+Implementation: `Chain` in `src/chain.{h,cpp}`. `src/test/chain_tests.cpp`
+checks an empty chain; tips set up a chain of 1,000 blocks, down it, onto
+branches off it ending below its tip and past it, and onto another tree,
+each time against the tip's ancestors; forks of blocks on the chain, on
+branches, past the tip and in another tree; and 1,000 tips and blocks at
+random against the last common ancestor found a parent at a time. 18
+typical slips in this code were introduced one at a time, and each was
+caught.
+
 ## 5. P2P network
 
 - Transport: ML-KEM-768 handshake (initiator sends the encapsulation key,

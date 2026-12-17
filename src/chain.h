@@ -4,7 +4,8 @@
 
 // The block index (doc/SPEC.md, sections 3.6 and 4), after Bitcoin Core's
 // CBlockIndex: what the rules that need the chain know of a block and its
-// ancestors, without the transactions, and where the block is on disk.
+// ancestors, without the transactions, and where the block is on disk; and
+// a chain of its blocks by height, after Core's CChain.
 
 #ifndef FLOWCOIN_CHAIN_H
 #define FLOWCOIN_CHAIN_H
@@ -17,6 +18,7 @@
 #include <uint256.h>
 
 #include <cstdint>
+#include <vector>
 
 namespace flow {
 
@@ -185,6 +187,53 @@ arith_uint256 GetBlockProof(const BlockIndex& block);
  * blocks of one block index, all descending from the genesis block.
  */
 const BlockIndex* LastCommonAncestor(const BlockIndex& a, const BlockIndex& b);
+
+/**
+ * The blocks of a chain from the genesis block up to its tip, by height,
+ * after Bitcoin Core's CChain, so that the block at a height, and whether a
+ * block is in the chain, take one look-up. The chain a node follows is one.
+ */
+class Chain
+{
+public:
+    Chain() = default;
+    Chain(const Chain&) = delete;
+    Chain& operator=(const Chain&) = delete;
+
+    /** The genesis block, or null if the chain is empty. */
+    BlockIndex* Genesis() const { return m_chain.empty() ? nullptr : m_chain.front(); }
+
+    /** The tip, or null if the chain is empty. */
+    BlockIndex* Tip() const { return m_chain.empty() ? nullptr : m_chain.back(); }
+
+    /** The block at the height, or null if the chain has none there. */
+    BlockIndex* operator[](int height) const
+    {
+        if (height < 0 || height >= static_cast<int>(m_chain.size())) return nullptr;
+        return m_chain[height];
+    }
+
+    /** Whether the block is in the chain. */
+    bool Contains(const BlockIndex& block) const { return (*this)[block.height] == &block; }
+
+    /** The block after block in the chain, or null if block is the tip or
+     *  not in the chain. */
+    BlockIndex* Next(const BlockIndex& block) const { return Contains(block) ? (*this)[block.height + 1] : nullptr; }
+
+    /** The tip's height, or -1 if the chain is empty. */
+    int Height() const { return static_cast<int>(m_chain.size()) - 1; }
+
+    /** Make block the tip, with its ancestors below it. */
+    void SetTip(BlockIndex& block);
+
+    /** The last block of the chain that block is or descends from, where a
+     *  chain with block as its tip would leave this one; null if block is
+     *  null or has no ancestor in the chain. */
+    const BlockIndex* FindFork(const BlockIndex* block) const;
+
+private:
+    std::vector<BlockIndex*> m_chain;
+};
 
 } // namespace flow
 
