@@ -20,11 +20,79 @@
 #include <limits>
 #include <span>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
 namespace flow::node {
 namespace {
+
+std::string_view AsChars(std::span<const uint8_t> bytes) noexcept
+{
+    return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+}
+
+std::span<const uint8_t> AsBytes(std::string_view chars) noexcept
+{
+    return {reinterpret_cast<const uint8_t*>(chars.data()), chars.size()};
+}
+
+/** The block index database is not masked, whatever the caller's options say. */
+DBWrapper::Options Unmasked(DBWrapper::Options options) noexcept
+{
+    options.obfuscate = false;
+    return options;
+}
+
+/** The key of a block index database record: its prefix byte and fields. */
+template <typename... T>
+std::vector<uint8_t> DBKey(uint8_t prefix, const T&... fields)
+{
+    std::vector<uint8_t> key;
+    VectorWriter writer{key};
+    writer << prefix;
+    ((writer << fields), ...);
+    return key;
+}
+
+template <typename T>
+std::vector<uint8_t> DBValue(const T& value)
+{
+    std::vector<uint8_t> bytes;
+    VectorWriter{bytes} << value;
+    return bytes;
+}
+
+/** Read a T that takes up all of bytes; DBError if it does not parse. */
+template <typename T>
+T ParseDBValue(std::string_view bytes, const std::string& what)
+{
+    try {
+        SpanReader reader{AsBytes(bytes)};
+        T value{};
+        reader >> value;
+        if (!reader.empty()) throw DeserializeError{"bytes left over"};
+        return value;
+    } catch (const DeserializeError& e) {
+        throw DBError{"block index database: " + what + " does not parse: " + e.what()};
+    }
+}
+
+/** A flag's value, '1' or '0'. */
+bool ParseDBFlag(std::string_view bytes, const std::string& what)
+{
+    if (bytes == "1") return true;
+    if (bytes == "0") return false;
+    throw DBError{"block index database: " + what + " is neither '1' nor '0'"};
+}
+
+/** Whether status holds only flags Bitcoin Core has, and a validity level
+ *  it has. */
+bool KnownStatus(uint32_t status) noexcept
+{
+    if ((status & ~uint32_t{BLOCK_VALID_MASK | BLOCK_HAVE_MASK | BLOCK_FAILED_MASK}) != 0) return false;
+    return (status & BLOCK_VALID_MASK) <= BLOCK_VALID_SCRIPTS;
+}
 
 std::string Describe(const FlatFilePos& pos)
 {
@@ -308,6 +376,112 @@ bool BlockManager::FlushBlockFile(int file, bool finalize, bool finalize_undo)
     // undo data finalizes it.
     if (!finalize || finalize_undo) success = FlushUndoFile(file, finalize_undo) && success;
     return success;
+}
+
+// BlockTreeDB
+
+BlockTreeDB::BlockTreeDB(const std::string& path, const DBWrapper::Options& db_options)
+    : m_db{path, Unmasked(db_options)}
+{
+}
+
+void BlockTreeDB::WriteBatchSync(std::span<const std::pair<int, const BlockFileInfo*>> file_info, int last_file,
+                                 std::span<const BlockIndex* const> blocks)
+{
+    if (last_file < 0) throw std::logic_error{"BlockTreeDB: the last block file cannot be negative"};
+    DBBatch batch{m_db};
+    for (const auto& [file, info] : file_info) {
+        batch.Write(AsChars(DBKey(DB_BLOCK_FILES, int32_t{file})), AsChars(DBValue(*info)));
+    }
+    batch.Write(AsChars(DBKey(DB_LAST_BLOCK)), AsChars(DBValue(int32_t{last_file})));
+    for (const BlockIndex* block : blocks) {
+        batch.Write(AsChars(DBKey(DB_BLOCK_INDEX, block->GetBlockHash())), AsChars(DBValue(DiskBlockIndex{*block})));
+    }
+    m_db.WriteBatch(batch, /*sync=*/true);
+}
+
+std::optional<BlockFileInfo> BlockTreeDB::ReadBlockFileInfo(int file) const
+{
+    std::string value;
+    if (!m_db.Read(AsChars(DBKey(DB_BLOCK_FILES, int32_t{file})), value)) return std::nullopt;
+    return ParseDBValue<BlockFileInfo>(value, "the info of block file " + std::to_string(file));
+}
+
+std::optional<int> BlockTreeDB::ReadLastBlockFile() const
+{
+    std::string value;
+    if (!m_db.Read(AsChars(DBKey(DB_LAST_BLOCK)), value)) return std::nullopt;
+    const int32_t last_file = ParseDBValue<int32_t>(value, "the last block file");
+    if (last_file < 0) throw DBError{"block index database: the last block file is negative"};
+    return last_file;
+}
+
+void BlockTreeDB::WriteReindexing(bool reindexing)
+{
+    if (reindexing) {
+        m_db.Write(AsChars(DBKey(DB_REINDEX_FLAG)), "1");
+    } else {
+        m_db.Erase(AsChars(DBKey(DB_REINDEX_FLAG)));
+    }
+}
+
+bool BlockTreeDB::IsReindexing() const
+{
+    std::string value;
+    if (!m_db.Read(AsChars(DBKey(DB_REINDEX_FLAG)), value)) return false;
+    if (value != "1") throw DBError{"block index database: the reindex flag is not '1'"};
+    return true;
+}
+
+void BlockTreeDB::WriteFlag(std::string_view name, bool value)
+{
+    m_db.Write(AsChars(DBKey(DB_FLAG, std::string{name})), value ? "1" : "0");
+}
+
+std::optional<bool> BlockTreeDB::ReadFlag(std::string_view name) const
+{
+    std::string value;
+    if (!m_db.Read(AsChars(DBKey(DB_FLAG, std::string{name})), value)) return std::nullopt;
+    return ParseDBFlag(value, "the flag " + std::string{name});
+}
+
+void BlockTreeDB::LoadBlockIndexGuts(const consensus::Params& params,
+                                     const std::function<BlockIndex*(const uint256&)>& insert_block_index) const
+{
+    const std::vector<uint8_t> prefix = DBKey(DB_BLOCK_INDEX);
+    DBIterator iter = m_db.MakeIterator();
+    for (iter.Seek(AsChars(prefix)); iter.Valid() && iter.Key().starts_with(AsChars(prefix)); iter.Next()) {
+        uint256 hash;
+        try {
+            SpanReader reader{AsBytes(iter.Key())};
+            uint8_t key_prefix{0};
+            reader >> key_prefix >> hash;
+            if (!reader.empty()) throw DeserializeError{"bytes left over"};
+        } catch (const DeserializeError& e) {
+            throw DBError{std::string{"block index database: a block's key does not parse: "} + e.what()};
+        }
+        const std::string what = "the block " + hash.ToHex();
+        const DiskBlockIndex disk = ParseDBValue<DiskBlockIndex>(iter.Value(), what);
+        if (disk.ConstructBlockHash() != hash) throw DBError{"block index database: " + what + " holds another block"};
+        if (!KnownStatus(disk.status)) throw DBError{"block index database: " + what + " has an unknown status"};
+        if (!CheckProofOfWork(hash, disk.bits, params)) {
+            throw DBError{"block index database: " + what + " fails its proof of work"};
+        }
+
+        BlockIndex* block = insert_block_index(hash);
+        block->pprev = insert_block_index(disk.hash_prev);
+        block->height = disk.height;
+        block->status = disk.status;
+        block->file = disk.file;
+        block->data_pos = disk.data_pos;
+        block->undo_pos = disk.undo_pos;
+        block->tx_count = disk.tx_count;
+        block->version = disk.version;
+        block->merkle_root = disk.merkle_root;
+        block->time = disk.time;
+        block->bits = disk.bits;
+        block->nonce = disk.nonce;
+    }
 }
 
 } // namespace flow::node

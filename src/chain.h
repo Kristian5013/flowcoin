@@ -2,24 +2,63 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit
 
-// The block index (doc/SPEC.md, section 3.6), after Bitcoin Core's
+// The block index (doc/SPEC.md, sections 3.6 and 4), after Bitcoin Core's
 // CBlockIndex: what the rules that need the chain know of a block and its
-// ancestors, without the transactions.
+// ancestors, without the transactions, and where the block is on disk.
 
 #ifndef FLOWCOIN_CHAIN_H
 #define FLOWCOIN_CHAIN_H
 
 #include <arith_uint256.h>
+#include <clientversion.h>
+#include <flatfile.h>
+#include <primitives/block.h>
+#include <serialize.h>
 #include <uint256.h>
 
 #include <cstdint>
 
 namespace flow {
 
-struct BlockHeader;
-
 /** How far past the node's clock a block's time may be, in seconds. */
 constexpr uint64_t MAX_FUTURE_BLOCK_TIME{2 * 60 * 60};
+
+/**
+ * How far a block is validated, and what of it is on disk, with Bitcoin
+ * Core's values, which the block index database holds. Bitcoin Core's
+ * BLOCK_OPT_WITNESS (128) has no use where every block has its witnesses,
+ * and is left out.
+ */
+enum BlockStatus : uint32_t {
+    /** Unused. */
+    BLOCK_VALID_UNKNOWN = 0,
+    /** Reserved: Bitcoin Core's former BLOCK_VALID_HEADER. */
+    BLOCK_VALID_RESERVED = 1,
+    /** All parents found, and its header follows the rules given them. */
+    BLOCK_VALID_TREE = 2,
+    /** Its transactions follow the rules alone; the block's transactions
+     *  are counted. */
+    BLOCK_VALID_TRANSACTIONS = 3,
+    /** Its outputs do not overspend, no double spends, coinbase ok, and so
+     *  on, given its parents. */
+    BLOCK_VALID_CHAIN = 4,
+    /** Its witnesses are verified too. */
+    BLOCK_VALID_SCRIPTS = 5,
+    /** The validity level, one of the six above. */
+    BLOCK_VALID_MASK = 7,
+
+    /** The block is in a block file. */
+    BLOCK_HAVE_DATA = 8,
+    /** Its undo data is in an undo file. */
+    BLOCK_HAVE_UNDO = 16,
+    BLOCK_HAVE_MASK = BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO,
+
+    /** It failed validation itself. */
+    BLOCK_FAILED_VALID = 32,
+    /** It descends from a block that failed. */
+    BLOCK_FAILED_CHILD = 64,
+    BLOCK_FAILED_MASK = BLOCK_FAILED_VALID | BLOCK_FAILED_CHILD,
+};
 
 /**
  * A block in the tree of known headers. Each links to its parent and, for
@@ -41,6 +80,19 @@ public:
     /** The work of the chain up to and including this block. */
     arith_uint256 chain_work;
 
+    /** The block's hash, the key it is kept under; null until it is kept. */
+    const uint256* phash_block{nullptr};
+    /** The BlockStatus flags. */
+    uint32_t status{BLOCK_VALID_UNKNOWN};
+    /** The block and undo files and the positions of its data in them,
+     *  with BLOCK_HAVE_DATA and BLOCK_HAVE_UNDO. */
+    int file{0};
+    uint32_t data_pos{0};
+    uint32_t undo_pos{0};
+    /** The number of transactions in the block, once
+     *  BLOCK_VALID_TRANSACTIONS is reached; 0 before. */
+    uint32_t tx_count{0};
+
     // The header's fields; its prev_hash is the parent's hash.
     uint32_t version{0};
     uint256 merkle_root;
@@ -50,6 +102,23 @@ public:
 
     BlockIndex() = default;
     explicit BlockIndex(const BlockHeader& header);
+
+    /** The block's hash; the block must be kept, phash_block set. */
+    const uint256& GetBlockHash() const;
+    /** The block's header, its prev_hash from the parent's hash. */
+    BlockHeader GetBlockHeader() const;
+
+    /** Where the block is in the block files, or a null position. */
+    FlatFilePos GetBlockPos() const noexcept;
+    /** Where its undo data is in the undo files, or a null position. */
+    FlatFilePos GetUndoPos() const noexcept;
+
+    /** Whether the block reached the validity level up_to, one of the
+     *  BLOCK_VALID_ levels, and did not fail. */
+    bool IsValid(BlockStatus up_to = BLOCK_VALID_TRANSACTIONS) const;
+    /** Raise the validity level to up_to, unless the block failed or is
+     *  there already; whether it changed. */
+    bool RaiseValidity(BlockStatus up_to);
 
     /**
      * The median of the times of this block and the MEDIAN_TIME_SPAN - 1
@@ -64,6 +133,38 @@ public:
     /** The ancestor at the height, this block itself included, or null if there is none. */
     BlockIndex* GetAncestor(int ancestor_height);
     const BlockIndex* GetAncestor(int ancestor_height) const;
+};
+
+/**
+ * A BlockIndex as the block index database holds it, after Bitcoin Core's
+ * CDiskBlockIndex: the parent by its hash. Its record is, as in Bitcoin Core,
+ * the client's version, the height, the status and the transaction count as
+ * varints; the file when the block or its undo data is on disk, the block's
+ * position when it is, and the undo data's when it is, as varints; and the
+ * header. The version is that of the client that wrote the record, and a
+ * read keeps it in record_version, unchecked.
+ */
+class DiskBlockIndex : public BlockIndex
+{
+public:
+    uint256 hash_prev;
+    int record_version{CLIENT_VERSION};
+
+    DiskBlockIndex() = default;
+    /** index, with hash_prev from its parent; record_version is this client's. */
+    explicit DiskBlockIndex(const BlockIndex& index);
+
+    /** The hash of the header the record holds. */
+    uint256 ConstructBlockHash() const;
+
+    SERIALIZE_METHODS(DiskBlockIndex, obj)
+    {
+        READWRITE(VARINT(obj.record_version), VARINT(obj.height), VARINT(obj.status), VARINT(obj.tx_count));
+        if ((obj.status & BLOCK_HAVE_MASK) != 0) READWRITE(VARINT(obj.file));
+        if ((obj.status & BLOCK_HAVE_DATA) != 0) READWRITE(VARINT(obj.data_pos));
+        if ((obj.status & BLOCK_HAVE_UNDO) != 0) READWRITE(VARINT(obj.undo_pos));
+        READWRITE(obj.version, obj.hash_prev, obj.merkle_root, obj.time, obj.bits, obj.nonce);
+    }
 };
 
 /**

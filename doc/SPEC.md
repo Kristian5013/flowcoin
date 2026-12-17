@@ -1262,6 +1262,52 @@ a block larger than a file, and the cutting back of the files left behind,
 with the undo data keeping up and lagging; and flushing. 34 typical slips
 in this code were introduced one at a time, and each was caught.
 
+The block index database, `blocks/index`, holds Bitcoin Core's records:
+
+| Key                            | Value                                          |
+|--------------------------------|------------------------------------------------|
+| `b`, a block's hash            | the block's record                             |
+| `f`, a file's number (4 bytes) | what the block file and its undo file hold     |
+| `l`                            | the number of the last block file (4 bytes)    |
+| `R`                            | `1`, while a reindex is under way              |
+| `F`, a flag's name             | `1` or `0`, such as for `prunedblockfiles`     |
+
+What a file holds is, as in Bitcoin Core, its count of blocks, the bytes
+used in the block file and in the undo file, and the first and last heights
+and times of its blocks, each a varint. A block's record is, as in Bitcoin
+Core, the version of the client that wrote it, the block's height, status
+and count of transactions as varints; the file, when the block or its undo
+data is on disk, and the position of each that is, as varints; and the
+header, the parent by its hash. The version is the client's, ten thousand
+times the major version plus a hundred times the minor plus the patch, 100
+for 0.1.0, as in Bitcoin Core; Bitcoin Core now writes a fixed 259900
+there, the last version it wrote, and never reads it. FlowCoin writes its
+own, so that a later format can tell records apart, and reads it without a
+check. The status flags have Bitcoin Core's values, without its
+BLOCK_OPT_WITNESS (128), which means nothing where every block has its
+witnesses.
+
+The database is not masked, as in Bitcoin Core: it holds headers, counts
+and positions, nothing a transaction chose, which is what the masking of
+the chainstate and the block files keeps from antivirus scanners. What the
+files hold, the last file and the blocks are written in one batch, synced
+to disk. A load reads every block record and refuses one that does not
+parse to the byte, lies under another hash than its header's, has a status
+flag or validity level Bitcoin Core does not have, or fails its proof of
+work, where Bitcoin Core checks only the proof of work; a flag other than
+`1` or `0` is refused too.
+Each refusal is a `DBError` that names its reason.
+
+Implementation: `BlockTreeDB` in `src/node/blockstorage.{h,cpp}`, the
+status, positions and `DiskBlockIndex` in `src/chain.{h,cpp}`, and
+`src/clientversion.h`. `src/test/chain_tests.cpp` checks the status and
+positions, and the record byte for byte against varints computed in Python;
+`src/test/blocktreedb_tests.cpp` checks the records in LevelDB byte for
+byte, unmasked though masking is asked for, each refusal above by its
+reason, and the index loaded back field by field with its links. 50
+typical slips in this code were introduced one at a time, and each was
+caught.
+
 ## 5. P2P network
 
 - Transport: ML-KEM-768 handshake (initiator sends the encapsulation key,

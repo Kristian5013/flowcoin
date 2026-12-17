@@ -2,17 +2,23 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit
 
-// The block files, after Bitcoin Core's node/blockstorage.h (doc/SPEC.md,
-// section 4): blocks appended to blocks/blkNNNNN.dat as they arrive, and the
-// undo data of each block, as it is connected, to the revNNNNN.dat of the
-// same number, all masked with the key in blocks/xor.dat.
+// The block files and the block index database, after Bitcoin Core's
+// node/blockstorage.h (doc/SPEC.md, section 4): blocks appended to
+// blocks/blkNNNNN.dat as they arrive, and the undo data of each block, as it
+// is connected, to the revNNNNN.dat of the same number, all masked with the
+// key in blocks/xor.dat; and in blocks/index, the block index and what each
+// file holds.
 
 #ifndef FLOWCOIN_NODE_BLOCKSTORAGE_H
 #define FLOWCOIN_NODE_BLOCKSTORAGE_H
 
+#include <chain.h>
+#include <consensus/params.h>
+#include <dbwrapper.h>
 #include <flatfile.h>
 #include <kernel/chainparams.h>
 #include <primitives/block.h>
+#include <serialize.h>
 #include <uint256.h>
 #include <undo.h>
 #include <util/obfuscation.h>
@@ -20,8 +26,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
+#include <span>
 #include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace flow::node {
@@ -61,6 +72,72 @@ struct BlockFileInfo {
     void AddBlock(uint32_t height, uint64_t time) noexcept;
 
     friend bool operator==(const BlockFileInfo&, const BlockFileInfo&) = default;
+
+    /** Every field a varint, in this order, as in Bitcoin Core. */
+    SERIALIZE_METHODS(BlockFileInfo, obj)
+    {
+        READWRITE(VARINT(obj.blocks), VARINT(obj.size), VARINT(obj.undo_size), VARINT(obj.height_first),
+                  VARINT(obj.height_last), VARINT(obj.time_first), VARINT(obj.time_last));
+    }
+};
+
+/** The block index database's records, by their first key byte, as in
+ *  Bitcoin Core: under 'b' and a block's hash, the block as DiskBlockIndex
+ *  serializes it; under 'f' and a file's number as 4 bytes, what the file
+ *  holds, as BlockFileInfo serializes it; under 'l', the number of the last
+ *  block file as 4 bytes; under 'R', while a reindex is under way, '1'; and
+ *  under 'F' and a flag's name, '1' or '0'. */
+inline constexpr uint8_t DB_BLOCK_INDEX{'b'};
+inline constexpr uint8_t DB_BLOCK_FILES{'f'};
+inline constexpr uint8_t DB_LAST_BLOCK{'l'};
+inline constexpr uint8_t DB_REINDEX_FLAG{'R'};
+inline constexpr uint8_t DB_FLAG{'F'};
+
+/**
+ * The block index database, blocks/index, after Bitcoin Core's BlockTreeDB:
+ * every block the node keeps, with where it and its undo data are, and what
+ * each block file holds. Its values are not masked, as in Bitcoin Core: they
+ * are headers, counts and positions, nothing a transaction chose. Every
+ * method throws DBError when the database fails or a record does not parse.
+ */
+class BlockTreeDB
+{
+public:
+    /** Open or create the database at path, unmasked whatever db_options say. */
+    BlockTreeDB(const std::string& path, const DBWrapper::Options& db_options);
+
+    /** Write what the files hold, the last block file and the blocks in one
+     *  batch, synced to disk. Each block must be kept, phash_block set. */
+    void WriteBatchSync(std::span<const std::pair<int, const BlockFileInfo*>> file_info, int last_file,
+                        std::span<const BlockIndex* const> blocks);
+    /** What block file `file` holds; none if the database has no record of it. */
+    std::optional<BlockFileInfo> ReadBlockFileInfo(int file) const;
+    /** The last block file; none for a new database. */
+    std::optional<int> ReadLastBlockFile() const;
+
+    /** Mark a reindex as under way, or as done. */
+    void WriteReindexing(bool reindexing);
+    bool IsReindexing() const;
+
+    /** A named flag, such as whether block files were pruned. */
+    void WriteFlag(std::string_view name, bool value);
+    std::optional<bool> ReadFlag(std::string_view name) const;
+
+    /**
+     * Read every block, after Bitcoin Core's LoadBlockIndexGuts.
+     * insert_block_index(hash) gives the BlockIndex kept under a hash,
+     * made if need be, or null for the null hash; each record fills in its
+     * block's and links the parent's as pprev. A record that lies under
+     * another hash than its header's, has a status flag or validity level
+     * Bitcoin Core does not have, or fails its proof of work is a DBError,
+     * as one that does not parse; Bitcoin Core checks only the proof of
+     * work.
+     */
+    void LoadBlockIndexGuts(const consensus::Params& params,
+                            const std::function<BlockIndex*(const uint256&)>& insert_block_index) const;
+
+private:
+    DBWrapper m_db;
 };
 
 /**

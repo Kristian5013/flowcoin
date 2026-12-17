@@ -75,6 +75,10 @@ if(FLOWCOIN_BUILD_TESTS)
   enable_testing()
 endif()
 
+# The version and the build's settings, for the code: flowcoin-build-config.h
+# in the build tree, which flowcoin_util puts on every target's include path.
+configure_file(cmake/flowcoin-build-config.h.in ${PROJECT_BINARY_DIR}/src/flowcoin-build-config.h @ONLY)
+
 add_subdirectory(src)
 
 print_summary()

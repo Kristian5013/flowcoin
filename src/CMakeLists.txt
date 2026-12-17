@@ -37,7 +37,7 @@ add_library(flowcoin_util STATIC
   util/fs_helpers.cpp
   util/strencodings.cpp
 )
-target_include_directories(flowcoin_util PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(flowcoin_util PUBLIC ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR}/src)
 target_link_libraries(flowcoin_util PUBLIC flowcoin_crypto Threads::Threads PRIVATE flowcoin_warnings)
 
 # Transactions and blocks (primitives/), the rules they must follow alone
@@ -80,13 +80,13 @@ add_library(flowcoin_chainstate STATIC
 target_include_directories(flowcoin_chainstate PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(flowcoin_chainstate PUBLIC flowcoin_consensus flowcoin_db flowcoin_util PRIVATE flowcoin_warnings)
 
-# The node (node/): the block files, their records and their key (SPEC,
-# section 4).
+# The node (node/): the block files, their records and their key, and the
+# block index database (SPEC, section 4).
 add_library(flowcoin_node STATIC
   node/blockstorage.cpp
 )
 target_include_directories(flowcoin_node PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(flowcoin_node PUBLIC flowcoin_consensus flowcoin_util PRIVATE flowcoin_warnings)
+target_link_libraries(flowcoin_node PUBLIC flowcoin_consensus flowcoin_db flowcoin_util PRIVATE flowcoin_warnings)
 
 if(FLOWCOIN_BUILD_TESTS)
   add_subdirectory(test)

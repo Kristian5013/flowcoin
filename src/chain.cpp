@@ -38,6 +38,52 @@ BlockIndex::BlockIndex(const BlockHeader& header)
 {
 }
 
+const uint256& BlockIndex::GetBlockHash() const
+{
+    assert(phash_block != nullptr);
+    return *phash_block;
+}
+
+BlockHeader BlockIndex::GetBlockHeader() const
+{
+    BlockHeader header;
+    header.version = version;
+    if (pprev != nullptr) header.prev_hash = pprev->GetBlockHash();
+    header.merkle_root = merkle_root;
+    header.time = time;
+    header.bits = bits;
+    header.nonce = nonce;
+    return header;
+}
+
+FlatFilePos BlockIndex::GetBlockPos() const noexcept
+{
+    if ((status & BLOCK_HAVE_DATA) == 0) return {};
+    return {file, data_pos};
+}
+
+FlatFilePos BlockIndex::GetUndoPos() const noexcept
+{
+    if ((status & BLOCK_HAVE_UNDO) == 0) return {};
+    return {file, undo_pos};
+}
+
+bool BlockIndex::IsValid(BlockStatus up_to) const
+{
+    assert((up_to & ~BLOCK_VALID_MASK) == 0);
+    if ((status & BLOCK_FAILED_MASK) != 0) return false;
+    return (status & BLOCK_VALID_MASK) >= up_to;
+}
+
+bool BlockIndex::RaiseValidity(BlockStatus up_to)
+{
+    assert((up_to & ~BLOCK_VALID_MASK) == 0);
+    if ((status & BLOCK_FAILED_MASK) != 0) return false;
+    if ((status & BLOCK_VALID_MASK) >= up_to) return false;
+    status = (status & ~BLOCK_VALID_MASK) | up_to;
+    return true;
+}
+
 uint64_t BlockIndex::GetMedianTimePast() const
 {
     std::array<uint64_t, MEDIAN_TIME_SPAN> times{};
@@ -86,6 +132,23 @@ const BlockIndex* BlockIndex::GetAncestor(int ancestor_height) const
 BlockIndex* BlockIndex::GetAncestor(int ancestor_height)
 {
     return const_cast<BlockIndex*>(std::as_const(*this).GetAncestor(ancestor_height));
+}
+
+DiskBlockIndex::DiskBlockIndex(const BlockIndex& index) : BlockIndex{index}
+{
+    if (pprev != nullptr) hash_prev = pprev->GetBlockHash();
+}
+
+uint256 DiskBlockIndex::ConstructBlockHash() const
+{
+    BlockHeader header;
+    header.version = version;
+    header.prev_hash = hash_prev;
+    header.merkle_root = merkle_root;
+    header.time = time;
+    header.bits = bits;
+    header.nonce = nonce;
+    return header.GetHash();
 }
 
 arith_uint256 GetBlockProof(const BlockIndex& block)

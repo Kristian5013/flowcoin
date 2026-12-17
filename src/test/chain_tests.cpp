@@ -3,16 +3,22 @@
 // file LICENSE or https://opensource.org/license/mit
 
 // Block index tests (chain.h): the skip list, after Bitcoin Core's
-// skiplist_tests.cpp, the median time past at its bounds, and the work of
-// a block, against values computed with Python's integers.
+// skiplist_tests.cpp, the median time past at its bounds, the work of a
+// block, against values computed with Python's integers, the status and
+// positions of a block, and its record in the block index database byte for
+// byte.
 
 #include <test/util/framework.h>
 #include <test/util/chain.h>
+#include <test/util/primitives.h>
 #include <test/util/random.h>
 
 #include <arith_uint256.h>
 #include <chain.h>
+#include <clientversion.h>
+#include <flatfile.h>
 #include <primitives/block.h>
+#include <serialize.h>
 #include <uint256.h>
 
 #include <cstddef>
@@ -191,4 +197,113 @@ FLOW_TEST(chain, index_from_header)
     FLOW_CHECK_EQUAL(index.bits, header.bits);
     FLOW_CHECK_EQUAL(index.nonce, header.nonce);
     FLOW_CHECK(index.pprev == nullptr && index.pskip == nullptr && index.height == 0);
+}
+
+FLOW_TEST(chain, block_status)
+{
+    // Validity only rises, keeps the other flags, and stops at a failure.
+    BlockIndex block;
+    FLOW_CHECK(!block.IsValid(BLOCK_VALID_TREE));
+    FLOW_CHECK(block.RaiseValidity(BLOCK_VALID_TREE));
+    FLOW_CHECK_EQUAL(block.status, uint32_t{BLOCK_VALID_TREE});
+    FLOW_CHECK(!block.RaiseValidity(BLOCK_VALID_TREE));
+    FLOW_CHECK(block.IsValid(BLOCK_VALID_TREE));
+    FLOW_CHECK(!block.IsValid());
+    block.status |= BLOCK_HAVE_DATA;
+    FLOW_CHECK(block.RaiseValidity(BLOCK_VALID_SCRIPTS));
+    FLOW_CHECK_EQUAL(block.status, uint32_t{BLOCK_VALID_SCRIPTS | BLOCK_HAVE_DATA});
+    FLOW_CHECK(!block.RaiseValidity(BLOCK_VALID_CHAIN));
+    FLOW_CHECK_EQUAL(block.status, uint32_t{BLOCK_VALID_SCRIPTS | BLOCK_HAVE_DATA});
+    FLOW_CHECK(block.IsValid() && block.IsValid(BLOCK_VALID_CHAIN) && block.IsValid(BLOCK_VALID_SCRIPTS));
+    for (const uint32_t failure : {uint32_t{BLOCK_FAILED_VALID}, uint32_t{BLOCK_FAILED_CHILD}}) {
+        BlockIndex failed;
+        failed.status = BLOCK_VALID_TREE | failure;
+        FLOW_CHECK(!failed.IsValid(BLOCK_VALID_TREE));
+        FLOW_CHECK(!failed.RaiseValidity(BLOCK_VALID_CHAIN));
+        FLOW_CHECK_EQUAL(failed.status, uint32_t{BLOCK_VALID_TREE} | failure);
+    }
+}
+
+FLOW_TEST(chain, block_positions)
+{
+    // A position is the file and the offset only while the flag says the
+    // data is there.
+    BlockIndex block;
+    block.file = 3;
+    block.data_pos = 1000;
+    block.undo_pos = 8;
+    FLOW_CHECK(block.GetBlockPos().IsNull() && block.GetUndoPos().IsNull());
+    block.status = BLOCK_HAVE_DATA;
+    FLOW_CHECK(block.GetBlockPos() == FlatFilePos(3, 1000));
+    FLOW_CHECK(block.GetUndoPos().IsNull());
+    block.status = BLOCK_HAVE_UNDO;
+    FLOW_CHECK(block.GetBlockPos().IsNull());
+    FLOW_CHECK(block.GetUndoPos() == FlatFilePos(3, 8));
+}
+
+FLOW_TEST(chain, disk_block_index)
+{
+    // The header's fields, from index_from_header, under a parent whose
+    // hash is HashFrom(0x40).
+    const uint256 parent_hash = HashFrom(0x40);
+    BlockIndex parent;
+    parent.phash_block = &parent_hash;
+    BlockIndex block;
+    block.pprev = &parent;
+    block.height = 300;
+    block.status = BLOCK_VALID_SCRIPTS | BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO;
+    block.file = 3;
+    block.data_pos = 1000;
+    block.undo_pos = 8;
+    block.tx_count = 2;
+    block.version = 7;
+    block.merkle_root = HashFrom(0x60);
+    block.time = 0x0102030405060708;
+    block.bits = 0x1d00ffff;
+    block.nonce = 0x1112131415161718;
+
+    const BlockHeader header = block.GetBlockHeader();
+    FLOW_CHECK(header.prev_hash == parent_hash && header.merkle_root == block.merkle_root);
+    FLOW_CHECK(header.version == 7 && header.time == block.time && header.bits == block.bits &&
+               header.nonce == block.nonce);
+    FLOW_CHECK(parent.GetBlockHeader().prev_hash.IsNull());
+
+    // The client's version, the height (300), the status (29), the count of
+    // transactions, the file and both positions as Bitcoin Core's varints,
+    // then the header, the parent by its hash.
+    int version = CLIENT_VERSION;
+    const Bytes header_bytes = Ser(header);
+    const DiskBlockIndex disk{block};
+    FLOW_CHECK(disk.hash_prev == parent_hash);
+    FLOW_CHECK(DiskBlockIndex{parent}.hash_prev.IsNull());
+    FLOW_CHECK(Ser(disk) == Concat({Ser(VARINT(version)), Hex("812c" "1d" "02" "03" "8668" "08"), header_bytes}));
+    FLOW_CHECK(disk.ConstructBlockHash() == header.GetHash());
+
+    // Without its data or undo data on disk, a block has no file and no
+    // positions in its record; with one of them, the file and that one.
+    BlockIndex bare = block;
+    bare.status = BLOCK_VALID_TREE;
+    FLOW_CHECK(Ser(DiskBlockIndex{bare}) == Concat({Ser(VARINT(version)), Hex("812c" "02" "02"), header_bytes}));
+    bare.status = BLOCK_VALID_TREE | BLOCK_HAVE_DATA;
+    FLOW_CHECK(Ser(DiskBlockIndex{bare}) ==
+               Concat({Ser(VARINT(version)), Hex("812c" "0a" "02" "03" "8668"), header_bytes}));
+    bare.status = BLOCK_VALID_TREE | BLOCK_HAVE_UNDO;
+    bare.undo_pos = 70000;
+    FLOW_CHECK(Ser(DiskBlockIndex{bare}) ==
+               Concat({Ser(VARINT(version)), Hex("812c" "12" "02" "03" "83a170"), header_bytes}));
+
+    // Read back, field by field, whatever version wrote it.
+    const Bytes other_version = Concat({Hex("8eed3c" "812c" "1d" "02" "03" "8668" "08"), header_bytes});
+    const auto read = Unser<DiskBlockIndex>(other_version);
+    FLOW_CHECK_EQUAL(read.record_version, 259900);
+    FLOW_CHECK_EQUAL(read.height, 300);
+    FLOW_CHECK_EQUAL(read.status, block.status);
+    FLOW_CHECK_EQUAL(read.tx_count, 2u);
+    FLOW_CHECK_EQUAL(read.file, 3);
+    FLOW_CHECK_EQUAL(read.data_pos, 1000u);
+    FLOW_CHECK_EQUAL(read.undo_pos, 8u);
+    FLOW_CHECK(read.version == 7 && read.merkle_root == block.merkle_root && read.time == block.time &&
+               read.bits == block.bits && read.nonce == block.nonce);
+    FLOW_CHECK(read.hash_prev == parent_hash);
+    FLOW_CHECK(read.ConstructBlockHash() == header.GetHash());
 }

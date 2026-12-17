@@ -9,6 +9,7 @@ add_executable(test_flowcoin
   bech32_tests.cpp
   block_tests.cpp
   blockstorage_tests.cpp
+  blocktreedb_tests.cpp
   chain_tests.cpp
   chainparams_tests.cpp
   coin_tests.cpp
