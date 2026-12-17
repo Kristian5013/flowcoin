@@ -60,16 +60,20 @@ bool ContextualCheckBlock(const Block& block, BlockValidationState& state, const
  * The rules a transaction's inputs must follow given the chainstate, after
  * Bitcoin Core's CheckTxInputs:
  *
- * - every input spends an output that exists and is unspent;
+ * - every input spends an output that exists and is unspent, which is
+ *   TX_MISSING_INPUTS, so that the mempool can orphan a transaction by it;
  * - a coinbase's output is spent only COINBASE_MATURITY blocks or more after
  *   the block that created it;
- * - the inputs are worth at least the outputs, so the transaction spends no
- *   more than it takes in.
+ * - every amount, and the sum of the inputs, stay within MoneyRange;
+ * - the fee, what the inputs are worth over the outputs, is within
+ *   MoneyRange, so a transaction spends no more than it takes in.
  *
- * A coinbase spends no coin and passes; what it claims against the subsidy
- * and the fees is a block-level check. Every failure is TX_CONSENSUS.
+ * It hands the fee back. A coinbase spends no coin and passes with a fee of
+ * zero; what it claims against the subsidy and the fees is a block-level
+ * check.
  */
-bool CheckTxInputs(const Transaction& tx, TxValidationState& state, const CoinsViewCache& coins, int height);
+bool CheckTxInputs(const Transaction& tx, TxValidationState& state, const CoinsViewCache& coins, int height,
+                   Amount& fee);
 
 } // namespace flow
 

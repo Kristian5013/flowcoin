@@ -75,6 +75,7 @@ target_link_libraries(flowcoin_db PUBLIC leveldb flowcoin_util PRIVATE flowcoin_
 # them and the coins database beneath.
 add_library(flowcoin_chainstate STATIC
   coins.cpp
+  connect.cpp
   txdb.cpp
 )
 target_include_directories(flowcoin_chainstate PUBLIC ${PROJECT_SOURCE_DIR}/src)

@@ -796,19 +796,23 @@ CBlockIndex, whose skip pointers reach any ancestor in O(log n) steps;
 `src/consensus/tx_verify.cpp`; and `src/validation.cpp`, after Bitcoin
 Core's ContextualCheckBlockHeader, ContextualCheckBlock and CheckTxInputs.
 CheckTxInputs is the chainstate half of the rules above: every input
-spends an output that exists and is unspent, a coinbase's output
-(COINBASE_MATURITY, 100 blocks) is spent only after it has aged, and no
-transaction pays out more than its inputs are worth. A coinbase spends no
-coin and passes; what it claims against the subsidy and the fees is a
-block-level check. The tests check the skip list on a chain of 100,000
-blocks, with Bitcoin Core's skip heights; the median time past of one to
-twelve blocks out of order; the work of a block against Python's
-integers; finality at the bounds of each kind of locktime; each rule at
-its bounds, down to a time 2 hours and 1 second past the clock; and
-CheckTxInputs at the maturity boundary, on a missing and on a spent
-output, and on a transaction that spends more than it takes in. 44
+spends an output that exists and is unspent — TX_MISSING_INPUTS, so the
+mempool can orphan a transaction by it — a coinbase's output
+(COINBASE_MATURITY, 100 blocks) is spent only after it has aged, every
+amount and the sum of the inputs stay within MoneyRange, and the fee,
+what the inputs are worth over the outputs, is within MoneyRange, so a
+transaction spends no more than it takes in. It hands the fee back. A
+coinbase spends no coin and passes; what it claims against the subsidy
+and the fees is a block-level check. The tests check the skip list on a
+chain of 100,000 blocks, with Bitcoin Core's skip heights; the median
+time past of one to twelve blocks out of order; the work of a block
+against Python's integers; finality at the bounds of each kind of
+locktime; each rule at its bounds, down to a time 2 hours and 1 second
+past the clock; and CheckTxInputs at the maturity boundary, on a missing
+and on a spent output, on an input or a sum out of MoneyRange, on the fee
+it hands back, and on a transaction that spends more than it takes in. 46
 typical slips in this code were introduced one at a time. The tests catch
-the 42 that change a result; of the other two, one changes nothing, and
+the 44 that change a result; of the other two, one changes nothing, and
 one makes GetAncestor take a few more steps.
 
 ### 3.7 Difficulty adjustment
@@ -1182,6 +1186,33 @@ an input that is not an unspent coin; and ten blocks of random transactions
 applied to a UTXO set and taken off again with nothing but their undo data,
 read back from its bytes, which gives back the set exactly. 5 typical slips
 in UpdateCoins were introduced one at a time, and each was caught.
+
+ConnectBlock and DisconnectBlock, in src/connect.{h,cpp}, after Bitcoin
+Core's, apply a block to the UTXO set and put it back off. ConnectBlock
+checks each transaction's inputs and verifies its witnesses, spends the
+inputs into the undo data and adds the outputs through UpdateCoins, a
+coinbase spending nothing, and refuses a coinbase claiming more than the
+subsidy and the fees; the cache must stand at the block's parent, and
+connecting moves its best block to the block. The genesis block's coinbase
+is never spent, so connecting it only moves the best block. On a failure
+the cache is left half applied, as in Core, for the caller applies a block
+into a temporary cache over the main one. DisconnectBlock takes back the
+coins the block's transactions created and puts back the ones they spent,
+from the undo data, in the reverse of the order they spent them, and moves
+the best block back to the parent. It returns DisconnectResult — OK,
+UNCLEAN for a coin missing, not the one expected, or already there, FAILED
+for undo data that disagrees in size with the block — as Core's, for
+ReplayBlocks relies on UNCLEAN after a flush cut short, and its AddCoin
+overwrites an occupied spot by possible_overwrite as Core's does.
+
+Implementation: `src/connect.{h,cpp}` and `src/test/connect_tests.cpp`.
+The tests check a block applied to a UTXO set and put back off it with the
+set exactly as it was; a chain of transactions within one block; the
+coinbase at the subsidy and the fees and one unit over; a witness that
+does not verify; the genesis block; undo data of the wrong size; each
+UNCLEAN case; the cache not standing at the parent; and the undo data
+cleared. 14 typical slips in this code were introduced one at a time, and
+each was caught.
 
 The blocks and their undo data are stored in flat files, after Bitcoin
 Core's flatfile.h. A `FlatFileSeq` names the files of one sequence by a

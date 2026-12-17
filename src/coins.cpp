@@ -111,11 +111,11 @@ uint256 CoinsViewCache::GetBestBlock() const
     return m_best_block;
 }
 
-void CoinsViewCache::AddCoin(const OutPoint& outpoint, Coin&& coin)
+void CoinsViewCache::AddCoin(const OutPoint& outpoint, Coin&& coin, bool possible_overwrite)
 {
     assert(!coin.IsSpent());
     const auto [it, inserted] = m_coins.try_emplace(outpoint);
-    if (!inserted && !it->second.coin.IsSpent()) {
+    if (!inserted && !it->second.coin.IsSpent() && !possible_overwrite) {
         throw std::logic_error{"AddCoin: the outpoint holds an unspent coin"};
     }
     // A spent entry that is DIRTY has not passed its spend down yet, so the

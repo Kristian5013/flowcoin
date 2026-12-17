@@ -14,6 +14,7 @@ namespace flow {
 enum class TxValidationResult {
     TX_RESULT_UNSET = 0, ///< it has not failed
     TX_CONSENSUS,        ///< it breaks a consensus rule
+    TX_MISSING_INPUTS,   ///< an input is not an unspent coin; the mempool orphans the transaction by it
 };
 
 /**

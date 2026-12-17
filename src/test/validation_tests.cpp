@@ -292,20 +292,25 @@ FLOW_TEST(validation, check_tx_inputs)
     cache.AddCoin(payment_out, MakeCoin(10 * COIN, 500, false));
 
     TxValidationState state;
+    Amount fee{0};
 
-    // A coinbase spends no coin, so it passes whatever it claims.
+    // A coinbase spends no coin, so it passes whatever it claims, on a fee of
+    // zero.
     {
         const Transaction cb{Coinbase()};
-        FLOW_CHECK(CheckTxInputs(cb, state, cache, 500));
+        FLOW_CHECK(CheckTxInputs(cb, state, cache, 500, fee));
+        FLOW_CHECK_EQUAL(fee, Amount{0});
     }
-    // A non-coinbase output is spent at any height, once.
+    // A non-coinbase output is spent at any height, once, and the fee is what
+    // the input is worth over the output.
     {
         MutableTransaction mt;
         mt.inputs.resize(1);
         mt.inputs[0].prevout = payment_out;
-        mt.outputs = {TxOut{10 * COIN, Program{0, Run(0x40, 32)}}};
+        mt.outputs = {TxOut{9 * COIN, Program{0, Run(0x40, 32)}}};
         const Transaction tx{mt};
-        FLOW_CHECK(CheckTxInputs(tx, state, cache, 1));
+        FLOW_CHECK(CheckTxInputs(tx, state, cache, 1, fee));
+        FLOW_CHECK_EQUAL(fee, COIN);
     }
     // A coinbase output waits COINBASE_MATURITY blocks: one short is too
     // young, exactly that many is not.
@@ -315,19 +320,21 @@ FLOW_TEST(validation, check_tx_inputs)
         mt.inputs[0].prevout = coinbase_out;
         mt.outputs = {TxOut{50 * COIN, Program{0, Run(0x40, 32)}}};
         const Transaction tx{mt};
-        FLOW_CHECK(!CheckTxInputs(tx, state, cache, COINBASE_MATURITY - 1));
+        FLOW_CHECK(!CheckTxInputs(tx, state, cache, COINBASE_MATURITY - 1, fee));
         FLOW_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-premature-spend-of-coinbase");
-        FLOW_CHECK(CheckTxInputs(tx, state, cache, COINBASE_MATURITY));
+        FLOW_CHECK(CheckTxInputs(tx, state, cache, COINBASE_MATURITY, fee));
     }
-    // An output that is not there at all reads as missing or spent.
+    // An output that is not there at all reads as missing or spent, which is
+    // TX_MISSING_INPUTS, so that the mempool can orphan a transaction by it.
     {
         MutableTransaction mt;
         mt.inputs.resize(1);
         mt.inputs[0].prevout = OutPoint{TxidFrom(0x99), 0};
         mt.outputs = {TxOut{COIN, Program{0, Run(0x40, 32)}}};
         const Transaction tx{mt};
-        FLOW_CHECK(!CheckTxInputs(tx, state, cache, 500));
+        FLOW_CHECK(!CheckTxInputs(tx, state, cache, 500, fee));
         FLOW_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-inputs-missingorspent");
+        FLOW_CHECK(state.GetResult() == TxValidationResult::TX_MISSING_INPUTS);
     }
     // So does one already spent.
     {
@@ -337,10 +344,38 @@ FLOW_TEST(validation, check_tx_inputs)
         mt.inputs[0].prevout = payment_out;
         mt.outputs = {TxOut{COIN, Program{0, Run(0x40, 32)}}};
         const Transaction tx{mt};
-        FLOW_CHECK(!CheckTxInputs(tx, state, cache, 500));
-        FLOW_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-inputs-missingorspent");
+        FLOW_CHECK(!CheckTxInputs(tx, state, cache, 500, fee));
+        FLOW_CHECK(state.GetResult() == TxValidationResult::TX_MISSING_INPUTS);
     }
-    // Spending more than the inputs are worth.
+    // An input worth more than MoneyRange on its own.
+    {
+        const OutPoint huge_out{TxidFrom(0x44), 0};
+        cache.AddCoin(huge_out, MakeCoin(MAX_MONEY + 1, 700, false));
+        MutableTransaction mt;
+        mt.inputs.resize(1);
+        mt.inputs[0].prevout = huge_out;
+        mt.outputs = {TxOut{COIN, Program{0, Run(0x40, 32)}}};
+        const Transaction tx{mt};
+        FLOW_CHECK(!CheckTxInputs(tx, state, cache, 700, fee));
+        FLOW_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-inputvalues-outofrange");
+    }
+    // Or the sum of the inputs worth more, which is what keeps the running sum
+    // from overflowing.
+    {
+        const OutPoint first{TxidFrom(0x55), 0};
+        const OutPoint second{TxidFrom(0x56), 0};
+        cache.AddCoin(first, MakeCoin(MAX_MONEY, 800, false));
+        cache.AddCoin(second, MakeCoin(COIN, 800, false));
+        MutableTransaction mt;
+        mt.inputs.resize(2);
+        mt.inputs[0].prevout = first;
+        mt.inputs[1].prevout = second;
+        mt.outputs = {TxOut{COIN, Program{0, Run(0x40, 32)}}};
+        const Transaction tx{mt};
+        FLOW_CHECK(!CheckTxInputs(tx, state, cache, 800, fee));
+        FLOW_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-inputvalues-outofrange");
+    }
+    // Spending more than the inputs are worth: the fee is below MoneyRange.
     {
         const OutPoint big_out{TxidFrom(0x33), 0};
         cache.AddCoin(big_out, MakeCoin(10 * COIN, 600, false));
@@ -349,7 +384,7 @@ FLOW_TEST(validation, check_tx_inputs)
         mt.inputs[0].prevout = big_out;
         mt.outputs = {TxOut{11 * COIN, Program{0, Run(0x40, 32)}}};
         const Transaction tx{mt};
-        FLOW_CHECK(!CheckTxInputs(tx, state, cache, 600));
-        FLOW_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-in-belowout");
+        FLOW_CHECK(!CheckTxInputs(tx, state, cache, 600, fee));
+        FLOW_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-fee-outofrange");
     }
 }

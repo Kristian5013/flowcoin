@@ -143,8 +143,11 @@ public:
 
     /** Add an unspent coin at outpoint, which no view beneath may hold
      *  unspent. Throws std::logic_error if this cache holds an unspent coin
-     *  there; the views beneath are not read to check. */
-    void AddCoin(const OutPoint& outpoint, Coin&& coin);
+     *  there and possible_overwrite is not set, in which case the coin is
+     *  replaced; the views beneath are not read to check. DisconnectBlock
+     *  overwrites, as Bitcoin Core's does, when a coin it puts back is already
+     *  there. */
+    void AddCoin(const OutPoint& outpoint, Coin&& coin, bool possible_overwrite = false);
     /** Spend the coin at outpoint, moving it to moved_out if given. False,
      *  and nothing changes, when there is no unspent coin there. */
     bool SpendCoin(const OutPoint& outpoint, Coin* moved_out = nullptr);
