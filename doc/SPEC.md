@@ -794,15 +794,22 @@ mainnet's `pow_limit` is worth 0x100010001 hashes, about 2^32.
 Implementation: `src/chain.cpp`, the block index after Bitcoin Core's
 CBlockIndex, whose skip pointers reach any ancestor in O(log n) steps;
 `src/consensus/tx_verify.cpp`; and `src/validation.cpp`, after Bitcoin
-Core's ContextualCheckBlockHeader and ContextualCheckBlock. The tests
-check the skip list on a chain of 100,000 blocks, with Bitcoin Core's
-skip heights; the median time past of one to twelve blocks out of order;
-the work of a block against Python's integers; finality at the bounds of
-each kind of locktime; and each rule at its bounds, down to a time 2
-hours and 1 second past the clock. 37 typical slips in this code were
-introduced one at a time. The tests catch the 35 that change a result; of
-the other two, one changes nothing, and one makes GetAncestor take a few
-more steps.
+Core's ContextualCheckBlockHeader, ContextualCheckBlock and CheckTxInputs.
+CheckTxInputs is the chainstate half of the rules above: every input
+spends an output that exists and is unspent, a coinbase's output
+(COINBASE_MATURITY, 100 blocks) is spent only after it has aged, and no
+transaction pays out more than its inputs are worth. A coinbase spends no
+coin and passes; what it claims against the subsidy and the fees is a
+block-level check. The tests check the skip list on a chain of 100,000
+blocks, with Bitcoin Core's skip heights; the median time past of one to
+twelve blocks out of order; the work of a block against Python's
+integers; finality at the bounds of each kind of locktime; each rule at
+its bounds, down to a time 2 hours and 1 second past the clock; and
+CheckTxInputs at the maturity boundary, on a missing and on a spent
+output, and on a transaction that spends more than it takes in. 44
+typical slips in this code were introduced one at a time. The tests catch
+the 42 that change a result; of the other two, one changes nothing, and
+one makes GetAncestor take a few more steps.
 
 ### 3.7 Difficulty adjustment
 

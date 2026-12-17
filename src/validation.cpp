@@ -5,6 +5,7 @@
 #include <validation.h>
 
 #include <chain.h>
+#include <coins.h>
 #include <consensus/tx_verify.h>
 #include <pow.h>
 #include <primitives/block.h>
@@ -59,6 +60,37 @@ bool ContextualCheckBlock(const Block& block, BlockValidationState& state, const
     if (block.transactions.empty() || block.transactions[0]->locktime != static_cast<uint64_t>(height)) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-height",
                              "coinbase locktime is not the block height");
+    }
+    return true;
+}
+
+bool CheckTxInputs(const Transaction& tx, TxValidationState& state, const CoinsViewCache& coins, int height)
+{
+    // A coinbase spends no coin. What it claims against the subsidy and the
+    // fees is a block-level check, not an input check.
+    if (tx.IsCoinbase()) return true;
+
+    Amount value_in{0};
+    for (const TxIn& input : tx.inputs) {
+        const std::optional<Coin> coin = coins.GetCoin(input.prevout);
+        if (!coin) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-inputs-missingorspent",
+                                 "transaction " + tx.GetTxid().ToHex() + " spends an output that is missing or spent");
+        }
+        const int depth = height - static_cast<int>(coin->height);
+        if (coin->coinbase && depth < COINBASE_MATURITY) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-premature-spend-of-coinbase",
+                                 "transaction " + tx.GetTxid().ToHex() + " spends a coinbase " +
+                                     std::to_string(depth) + " blocks deep, short of " +
+                                     std::to_string(COINBASE_MATURITY));
+        }
+        value_in += coin->out.amount;
+    }
+    const Amount value_out = tx.GetValueOut();
+    if (value_in < value_out) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-in-belowout",
+                             "transaction " + tx.GetTxid().ToHex() + " spends " + std::to_string(value_out) +
+                                 " but its inputs are worth " + std::to_string(value_in));
     }
     return true;
 }

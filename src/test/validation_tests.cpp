@@ -12,6 +12,7 @@
 #include <test/util/primitives.h>
 
 #include <chain.h>
+#include <coins.h>
 #include <consensus/amount.h>
 #include <consensus/params.h>
 #include <consensus/tx_verify.h>
@@ -24,6 +25,8 @@
 
 #include <cstdint>
 #include <limits>
+#include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -87,6 +90,24 @@ Block BlockWith(uint64_t coinbase_locktime, std::vector<TransactionRef> others =
     block.transactions = {MakeTransactionRef(std::move(coinbase))};
     for (TransactionRef& tx : others) block.transactions.push_back(std::move(tx));
     return block;
+}
+
+/** The UTXO set in a std::map, as the base a cache in these tests reads
+ *  through. */
+class MapCoinsView : public CoinsView
+{
+public:
+    std::map<OutPoint, Coin> coins;
+    std::optional<Coin> GetCoin(const OutPoint& outpoint) const override
+    {
+        const auto it = coins.find(outpoint);
+        return it == coins.end() ? std::nullopt : std::optional<Coin>{it->second};
+    }
+};
+
+Coin MakeCoin(Amount amount, uint32_t height, bool coinbase)
+{
+    return Coin{TxOut{amount, Program{0, Run(0x40, 32)}}, height, coinbase};
 }
 
 } // namespace
@@ -259,4 +280,76 @@ FLOW_TEST(validation, contextual_block_rules)
     FLOW_CHECK(check(BlockWith(20, {LockedTx(0, NOT_FINAL), LockedTx(20, NOT_FINAL)})) ==
                Consensus("bad-txns-nonfinal"));
     FLOW_CHECK(check(BlockWith(21, {LockedTx(20, NOT_FINAL)})) == Consensus("bad-txns-nonfinal"));
+}
+
+FLOW_TEST(validation, check_tx_inputs)
+{
+    MapCoinsView base;
+    CoinsViewCache cache{&base};
+    const OutPoint coinbase_out{TxidFrom(0x11), 0};
+    const OutPoint payment_out{TxidFrom(0x22), 1};
+    cache.AddCoin(coinbase_out, MakeCoin(50 * COIN, 0, true));
+    cache.AddCoin(payment_out, MakeCoin(10 * COIN, 500, false));
+
+    TxValidationState state;
+
+    // A coinbase spends no coin, so it passes whatever it claims.
+    {
+        const Transaction cb{Coinbase()};
+        FLOW_CHECK(CheckTxInputs(cb, state, cache, 500));
+    }
+    // A non-coinbase output is spent at any height, once.
+    {
+        MutableTransaction mt;
+        mt.inputs.resize(1);
+        mt.inputs[0].prevout = payment_out;
+        mt.outputs = {TxOut{10 * COIN, Program{0, Run(0x40, 32)}}};
+        const Transaction tx{mt};
+        FLOW_CHECK(CheckTxInputs(tx, state, cache, 1));
+    }
+    // A coinbase output waits COINBASE_MATURITY blocks: one short is too
+    // young, exactly that many is not.
+    {
+        MutableTransaction mt;
+        mt.inputs.resize(1);
+        mt.inputs[0].prevout = coinbase_out;
+        mt.outputs = {TxOut{50 * COIN, Program{0, Run(0x40, 32)}}};
+        const Transaction tx{mt};
+        FLOW_CHECK(!CheckTxInputs(tx, state, cache, COINBASE_MATURITY - 1));
+        FLOW_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-premature-spend-of-coinbase");
+        FLOW_CHECK(CheckTxInputs(tx, state, cache, COINBASE_MATURITY));
+    }
+    // An output that is not there at all reads as missing or spent.
+    {
+        MutableTransaction mt;
+        mt.inputs.resize(1);
+        mt.inputs[0].prevout = OutPoint{TxidFrom(0x99), 0};
+        mt.outputs = {TxOut{COIN, Program{0, Run(0x40, 32)}}};
+        const Transaction tx{mt};
+        FLOW_CHECK(!CheckTxInputs(tx, state, cache, 500));
+        FLOW_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-inputs-missingorspent");
+    }
+    // So does one already spent.
+    {
+        FLOW_CHECK(cache.SpendCoin(payment_out));
+        MutableTransaction mt;
+        mt.inputs.resize(1);
+        mt.inputs[0].prevout = payment_out;
+        mt.outputs = {TxOut{COIN, Program{0, Run(0x40, 32)}}};
+        const Transaction tx{mt};
+        FLOW_CHECK(!CheckTxInputs(tx, state, cache, 500));
+        FLOW_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-inputs-missingorspent");
+    }
+    // Spending more than the inputs are worth.
+    {
+        const OutPoint big_out{TxidFrom(0x33), 0};
+        cache.AddCoin(big_out, MakeCoin(10 * COIN, 600, false));
+        MutableTransaction mt;
+        mt.inputs.resize(1);
+        mt.inputs[0].prevout = big_out;
+        mt.outputs = {TxOut{11 * COIN, Program{0, Run(0x40, 32)}}};
+        const Transaction tx{mt};
+        FLOW_CHECK(!CheckTxInputs(tx, state, cache, 600));
+        FLOW_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-in-belowout");
+    }
 }
