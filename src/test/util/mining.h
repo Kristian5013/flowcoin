@@ -48,6 +48,9 @@ public:
     ~MockClock() { SetMockTime(std::chrono::seconds{0}); }
     MockClock(const MockClock&) = delete;
     MockClock& operator=(const MockClock&) = delete;
+
+    /** Move the clock on by span. */
+    void Advance(std::chrono::seconds span) { SetMockTime(GetMockTime() + span); }
 };
 
 /** Grind the nonce until the header meets its target or, with fail, until

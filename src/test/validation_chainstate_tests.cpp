@@ -17,11 +17,11 @@
 // which ends at its best tip.
 
 #include <test/util/abort.h>
+#include <test/util/chainstate.h>
 #include <test/util/framework.h>
 #include <test/util/mining.h>
 #include <test/util/primitives.h>
 #include <test/util/random.h>
-#include <test/util/tempdir.h>
 
 #include <chain.h>
 #include <coins.h>
@@ -33,10 +33,7 @@
 #include <primitives/block.h>
 #include <primitives/coin.h>
 #include <primitives/transaction.h>
-#include <streams.h>
 #include <sync.h>
-#include <txdb.h>
-#include <uint256.h>
 #include <undo.h>
 #include <validation.h>
 
@@ -47,130 +44,14 @@
 #include <fstream>
 #include <ios>
 #include <iterator>
-#include <map>
 #include <memory>
 #include <numeric>
-#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 
 using namespace flow;
 using namespace flow::test;
-
-namespace {
-
-using Coins = std::map<OutPoint, Coin>;
-
-/** A node's chainstate on regtest blocks in a directory of its own, the
- *  genesis block loaded and connected, as at a node's first start. */
-class TestNode
-{
-public:
-    explicit TestNode(std::string_view name, CoinsViewDB::Options coins_options = {})
-        : m_dir{name}, m_chainman{{.chainparams = RegTest(), .datadir = DataDir(), .check_block_index = true},
-                                  {.blocks_dir = BlocksDir()}}
-    {
-        Chainstate& chainstate = m_chainman.ActiveChainstate();
-        chainstate.InitCoinsDB(1 << 20, std::move(coins_options));
-        WITH_LOCK(cs_main, chainstate.InitCoinsCache());
-        m_chainman.LoadGenesisBlock();
-        chainstate.ActivateBestChain();
-    }
-
-    ChainstateManager& Chainman() { return m_chainman; }
-    Chainstate& Active() { return m_chainman.ActiveChainstate(); }
-    node::BlockManager& Blockman() { return m_chainman.GetBlockManager(); }
-    std::filesystem::path DataDir() const { return m_dir.Path(); }
-    std::filesystem::path BlocksDir() const { return DataDir() / "blocks"; }
-
-    /** Take block in, asked for, as a block that a peer sent. */
-    bool Process(const Block& block, bool* new_block = nullptr)
-    {
-        return m_chainman.ProcessNewBlock(std::make_shared<const Block>(block), /*force_processing=*/true,
-                                          /*min_pow_checked=*/true, new_block);
-    }
-
-    /** Take every block in, each of which must be taken. */
-    void ProcessAll(const std::vector<Block>& blocks)
-    {
-        for (const Block& block : blocks) FLOW_CHECK(Process(block));
-    }
-
-    /** The index of block; null if there is none. */
-    BlockIndex* Index(const Block& block)
-    {
-        LOCK(cs_main);
-        return Blockman().LookupBlockIndex(block.header.GetHash());
-    }
-
-    const BlockIndex* Tip()
-    {
-        LOCK(cs_main);
-        return m_chainman.ActiveTip();
-    }
-
-    bool IsTip(const Block& block) { return Tip() == Index(block); }
-
-    /** The UTXO set, flushed to its database and read back. */
-    Coins UtxoSet()
-    {
-        LOCK(cs_main);
-        Active().CoinsTip().Flush();
-        Coins coins;
-        for (CoinsViewDBCursor cursor = Active().CoinsDB().Cursor(); cursor.Valid(); cursor.Next()) {
-            coins.emplace(cursor.Key(), cursor.Value());
-        }
-        return coins;
-    }
-
-    /** The UTXO set that the chain's blocks make, applied one after another
-     *  to an empty one, without the genesis block's coinbase, which is never
-     *  spent. */
-    Coins Expected()
-    {
-        LOCK(cs_main);
-        Coins coins;
-        const Chain& chain = m_chainman.ActiveChain();
-        for (int height = 1; height <= chain.Height(); ++height) {
-            for (const TransactionRef& tx : Blockman().ReadBlock(*chain[height]).transactions) {
-                if (!tx->IsCoinbase()) {
-                    for (const TxIn& input : tx->inputs) FLOW_CHECK(coins.erase(input.prevout) == 1);
-                }
-                for (size_t i = 0; i < tx->outputs.size(); ++i) {
-                    coins.emplace(OutPoint{tx->GetTxid(), static_cast<uint32_t>(i)},
-                                  Coin{tx->outputs[i], static_cast<uint32_t>(height), tx->IsCoinbase()});
-                }
-            }
-        }
-        return coins;
-    }
-
-    /** Whether the UTXO set stands at the tip and is the one its chain's
-     *  blocks make. */
-    bool UtxoSetIsTheChains()
-    {
-        const Coins coins = UtxoSet();
-        LOCK(cs_main);
-        return Active().CoinsTip().GetBestBlock() == m_chainman.ActiveTip()->GetBlockHash() && coins == Expected();
-    }
-
-private:
-    TempDir m_dir;
-    ChainstateManager m_chainman;
-};
-
-bool Failed(const BlockIndex* index) { return (index->status & BLOCK_FAILED_VALID) != 0; }
-
-uint32_t Level(const BlockIndex* index) { return index->status & BLOCK_VALID_MASK; }
-
-bool HasUndo(const BlockIndex* index) { return (index->status & BLOCK_HAVE_UNDO) != 0; }
-
-OutPoint CoinbaseOutput(const Block& block) { return OutPoint{block.transactions[0]->GetTxid(), 0}; }
-
-OutPoint FirstOutput(const TransactionRef& tx) { return OutPoint{tx->GetTxid(), 0}; }
-
-} // namespace
 
 FLOW_TEST(validation_chainstate, genesis_block)
 {
@@ -216,7 +97,7 @@ FLOW_TEST(validation_chainstate, coins_database)
     MockClock clock;
     size_t partial_writes = 0;
     TestNode node{"chainstate_coins_database",
-                  {.batch_write_bytes = 1, .after_partial_write = [&] { ++partial_writes; }}};
+                  {.coins_db = {.batch_write_bytes = 1, .after_partial_write = [&] { ++partial_writes; }}}};
     node.ProcessAll(MineChain(Genesis().header, 1, 3, 0x01));
     FLOW_CHECK_EQUAL(node.UtxoSet().size(), size_t{3});
     FLOW_CHECK(partial_writes > 0);
@@ -451,22 +332,7 @@ FLOW_TEST(validation_chainstate, damaged_block)
     const Block a = Mine(Genesis().header, 1, 0x01);
     const Block side = Mine(Genesis().header, 1, 0x02);
     FLOW_CHECK(node.Process(a) && node.Process(side) && node.IsTip(a));
-    {
-        // A bit of the side block's coinbase output, the program of its tag,
-        // flipped in the block file, whose mask flips with it.
-        std::vector<uint8_t> bytes;
-        VectorWriter{bytes} << side;
-        const Bytes program = Run(0x02, 32);
-        const auto at = std::ranges::search(bytes, program).begin();
-        FLOW_CHECK(at != bytes.end());
-        const auto offset = static_cast<std::streamoff>(node.Index(side)->data_pos) + (at - bytes.begin());
-        std::fstream file{node.BlocksDir() / "blk00000.dat", std::ios::in | std::ios::out | std::ios::binary};
-        file.seekg(offset);
-        const int byte = file.get();
-        file.seekp(offset);
-        file.put(static_cast<char>(byte ^ 1));
-        FLOW_CHECK(file.good());
-    }
+    DamageOnDisk(node, side, 0x02);
     FLOW_CHECK_THROWS(node.Process(Mine(side.header, 2, 0x02)), node::BlockFileError);
     FLOW_CHECK(node.IsTip(Genesis()) && !Failed(node.Index(side)) && node.UtxoSetIsTheChains());
 }

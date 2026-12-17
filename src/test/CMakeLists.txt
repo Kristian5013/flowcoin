@@ -44,6 +44,7 @@ add_executable(test_flowcoin
   validation_block_tests.cpp
   validation_chainstate_tests.cpp
   validation_chainstatemanager_tests.cpp
+  validation_flush_tests.cpp
   validation_replay_tests.cpp
   validation_tests.cpp
   witness_tests.cpp

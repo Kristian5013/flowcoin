@@ -282,6 +282,11 @@ public:
      *  back to its data first. False if any of it failed; true with nothing
      *  to flush before the first block. */
     bool FlushBlockFile(int file, bool finalize, bool finalize_undo);
+    /** Commit the block file blocks are appended to, and its undo file, to
+     *  stable storage, after Bitcoin Core's FlushChainstateBlockFile. */
+    bool FlushChainstateBlockFile();
+
+    const std::filesystem::path& BlocksDir() const noexcept { return m_opts.blocks_dir; }
 
     /** What block file file holds; null for a file not yet started. */
     const BlockFileInfo* GetBlockFileInfo(int file) const;

@@ -6,7 +6,8 @@
 // validation.cpp: the rules a block must follow given the chain it extends,
 // the subsidy, connecting blocks to the UTXO set and taking them back off,
 // replaying blocks over a coins database that a flush cut short, and the
-// chainstate, which takes headers and blocks in.
+// chainstate, which takes headers and blocks in, moves the tip, and writes
+// itself to disk.
 
 #ifndef FLOWCOIN_VALIDATION_H
 #define FLOWCOIN_VALIDATION_H
@@ -25,7 +26,10 @@
 #include <sync.h>
 #include <txdb.h>
 #include <undo.h>
+#include <util/time.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -145,6 +149,39 @@ DisconnectResult DisconnectBlock(const Block& block, const BlockIndex& index, co
  */
 void ReplayBlocks(CoinsView& db, const node::BlockManager& blockman);
 
+/** What a call of FlushStateToDisk may write, after Bitcoin Core's
+ *  FlushStateMode. */
+enum class FlushStateMode {
+    NONE,        ///< nothing
+    IF_NEEDED,   ///< everything, emptying the cache, if the cache is over its limit
+    PERIODIC,    ///< everything, emptying the cache if it is near its limit, or once the time has come
+    FORCE_FLUSH, ///< everything, emptying the cache
+    FORCE_SYNC,  ///< everything, keeping the cache
+};
+
+/** How full the cache of the UTXO set is, after Bitcoin Core's
+ *  CoinsCacheSizeState. */
+enum class CoinsCacheSizeState {
+    OK,       ///< below LargeCoinsCacheThreshold
+    LARGE,    ///< past it
+    CRITICAL, ///< over its limit
+};
+
+/** The memory past which a cache with total_space of it is near its limit,
+ *  after Bitcoin Core's LargeCoinsCacheThreshold: within a tenth of it, or,
+ *  for a cache over 100 MiB, within 10 MiB, the room a block may need. */
+constexpr int64_t LargeCoinsCacheThreshold(int64_t total_space) noexcept
+{
+    constexpr int64_t MAX_BLOCK_COINSDB_USAGE_BYTES{int64_t{10} << 20};
+    return std::max(total_space * 9 / 10, total_space - MAX_BLOCK_COINSDB_USAGE_BYTES);
+}
+
+/** The window for the next periodic write of the chainstate after the
+ *  last, after Bitcoin Core's: a random time in it, so that the nodes of
+ *  the network do not settle into a few groups that write at once. */
+inline constexpr std::chrono::minutes DATABASE_WRITE_INTERVAL_MIN{50};
+inline constexpr std::chrono::minutes DATABASE_WRITE_INTERVAL_MAX{70};
+
 class ChainstateManager;
 
 /**
@@ -190,12 +227,52 @@ public:
      */
     void InitCoinsDB(size_t cache_bytes, CoinsViewDB::Options options = {});
     /** Put the cache of the UTXO set in front of its database, after Bitcoin
-     *  Core's InitCoinsCache. */
-    void InitCoinsCache() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+     *  Core's InitCoinsCache, with cache_size_bytes of memory for it before
+     *  it must be written out. */
+    void InitCoinsCache(size_t cache_size_bytes) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     /** The cache of the UTXO set, which stands at the tip. */
     CoinsViewCache& CoinsTip() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     /** The UTXO set's database. */
     CoinsViewDB& CoinsDB() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    /** How full the cache of the UTXO set is, after Bitcoin Core's
+     *  GetCoinsCacheSizeState: for the memory InitCoinsCache gave it, or for
+     *  max_coins_cache_size_bytes. */
+    CoinsCacheSizeState GetCoinsCacheSizeState() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    CoinsCacheSizeState GetCoinsCacheSizeState(size_t max_coins_cache_size_bytes) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+    /**
+     * Write the chainstate to disk as mode says, after Bitcoin Core's
+     * FlushStateToDisk: the block and undo data of the last block file
+     * first, then the block index, which points into them, then the UTXO
+     * set, which stands at a block the block index holds, so that a crash
+     * at any point leaves a chainstate the node can start from. The cache of
+     * the UTXO set is emptied when it is near or over its limit, and when
+     * mode is FORCE_FLUSH; otherwise what it holds is kept, written. The
+     * next periodic write is set for a random time in DATABASE_WRITE_INTERVAL
+     * after each write, and after the first call. Throws where Bitcoin Core
+     * shuts the node down: DBError when the disk is nearly full or a
+     * database write fails, node::BlockFileError when the block files cannot
+     * be flushed.
+     */
+    void FlushStateToDisk(FlushStateMode mode);
+    /** Write the chainstate to disk now, emptying the cache of the UTXO set
+     *  with wipe_cache, after Bitcoin Core's ForceFlushStateToDisk. */
+    void ForceFlushStateToDisk(bool wipe_cache = true);
+
+    /**
+     * Make the block the UTXO set stands at the tip, after Bitcoin Core's
+     * LoadChainTip, when the node starts over a UTXO set that stands at a
+     * block. The tip and its ancestors get SEQ_ID_BEST_CHAIN_FROM_DISK, so
+     * that the chain the node was on stays ahead of blocks of the same work,
+     * as in Bitcoin Core; the candidates, which sequence ids order, must be
+     * empty. False when the block index does not hold the block.
+     */
+    bool LoadChainTip() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    /** Make every block of the block index that can be connected, and is as
+     *  good as the tip, a candidate, after Bitcoin Core's
+     *  PopulateBlockIndexCandidates, when the node starts, once the tip is
+     *  loaded. */
+    void PopulateBlockIndexCandidates() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     /**
      * Move the tip to the best candidate, after Bitcoin Core's
@@ -207,18 +284,23 @@ public:
      * taken, so that other threads are not held up for long, and
      * m_chainstate_mutex keeps a second caller out meanwhile. block, when
      * given, is the block of a candidate, connected without being read back
-     * from disk. A system failure, such as a block or undo data that cannot
-     * be read, throws where Bitcoin Core shuts the node down, the tip and
-     * the UTXO set at the last block connected or taken off.
+     * from disk. Once it has moved the tip, it checks the block index
+     * (ChainstateManager::CheckBlockIndex) and writes the chainstate if the
+     * time has come (FlushStateToDisk with PERIODIC). A system failure, such
+     * as a block or undo data that cannot be read, throws where Bitcoin Core
+     * shuts the node down, the tip and the UTXO set at the last block
+     * connected or taken off.
      */
     void ActivateBestChain(std::shared_ptr<const Block> block = nullptr) LOCKS_EXCLUDED(m_chainstate_mutex, cs_main);
 
     /**
      * Take the tip's block off the UTXO set and off the chain, with its undo
-     * data, after Bitcoin Core's DisconnectTip. The tip must not be the
-     * genesis block. Throws BlockFileError when the block or its undo data
-     * cannot be read or disagree in size, and DBError when the UTXO set does
-     * not hold what the undo data says; nothing changes then.
+     * data, after Bitcoin Core's DisconnectTip, and write the chainstate if
+     * the cache of the UTXO set is over its limit (FlushStateToDisk with
+     * IF_NEEDED). The tip must not be the genesis block. Throws
+     * BlockFileError when the block or its undo data cannot be read or
+     * disagree in size, and DBError when the UTXO set does not hold what the
+     * undo data says; nothing changes then.
      */
     void DisconnectTip() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
@@ -229,11 +311,12 @@ private:
      * the UTXO set through a cache of its own, written to CoinsTip only if
      * the block passes; write its undo data and raise it to
      * BLOCK_VALID_SCRIPTS, except the genesis block, whose coinbase is never
-     * spent; and make it the tip. A block that breaks a consensus rule is
-     * marked failed (InvalidBlockFound), and false returned with state
-     * saying why. A block that comes out mutated was damaged on disk, since
-     * ProcessNewBlock passes only blocks that passed CheckBlock:
-     * BlockFileError.
+     * spent; write the chainstate if the cache of the UTXO set is over its
+     * limit (FlushStateToDisk with IF_NEEDED); and make it the tip. A block
+     * that breaks a consensus rule is marked failed (InvalidBlockFound), and
+     * false returned with state saying why. A block that comes out mutated
+     * was damaged on disk, since ProcessNewBlock passes only blocks that
+     * passed CheckBlock: BlockFileError.
      */
     bool ConnectTip(BlockValidationState& state, BlockIndex* index, std::shared_ptr<const Block> block)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
@@ -274,6 +357,9 @@ private:
     std::set<BlockIndex*, node::BlockIndexWorkComparator> m_candidates GUARDED_BY(cs_main);
     std::unique_ptr<CoinsViewDB> m_coins_db GUARDED_BY(cs_main);
     std::unique_ptr<CoinsViewCache> m_coins_tip GUARDED_BY(cs_main);
+    size_t m_coins_tip_cache_size_bytes GUARDED_BY(cs_main){0};
+    /** When FlushStateToDisk writes for PERIODIC; not yet set. */
+    NodeClock::time_point m_next_write GUARDED_BY(cs_main){NodeClock::time_point::max()};
 
     friend ChainstateManager;
 };

@@ -1618,6 +1618,75 @@ which has failed itself whenever a block below it has. And two let a second
 thread move the tip at the same time, or let go of `cs_main` while the tip
 is worse, which only a race at the right moment would show.
 
+The chainstate is written to disk as Bitcoin Core writes it
+(FlushStateToDisk): first the block and undo data of the file that blocks
+go to, committed to stable storage, then the block index, which points
+into them, then the UTXO set, which stands at a block the index holds, so
+that a crash at any point leaves a chainstate the node can start from.
+ConnectTip and DisconnectTip write when the cache of the UTXO set is over
+its limit, and empty it. ActivateBestChain, once it has moved the tip,
+writes when the cache is near its limit, within a tenth of it or, for a
+limit over 100 MiB, within 10 MiB, and empties it while there is time;
+otherwise it writes, keeping the cache, at a time drawn at random from 50
+to 70 minutes after the last write, so that a crash costs little to catch
+up on and the nodes of the network do not settle into groups that write
+at once. A node that stops writes everything and empties the cache. Where
+Bitcoin Core shuts the node down, FlowCoin throws: `DBError` when the disk
+is nearly full, with less than 50 MiB to spare and, for the UTXO set, 192
+bytes more for each coin in the cache, as Bitcoin Core reckons, or when a
+database write fails; `node::BlockFileError` when the block files cannot
+be committed.
+
+The caches get 450 MiB unless the node is told otherwise, Bitcoin Core's
+default for `-dbcache`, split as Bitcoin Core splits it: an eighth, at
+most 2 MiB, for the block index database; half of the rest, at most 8 MiB,
+for the UTXO set's database; and the rest, 440 MiB, for the cache of the
+UTXO set, which needs it most.
+
+A node starts as Bitcoin Core's does (LoadChainstate): it loads the block
+index, adds the genesis block on a first start, opens the UTXO set's
+database and brings it to the block a write cut short was moving it to
+(ReplayBlocks), puts the cache in front of it, and makes the block the
+UTXO set stands at the tip (LoadChainTip). That block and its ancestors
+get sequence id 0 and the other blocks 1, so that the tip stays ahead of
+blocks of as much work, whatever order the index loads them in. The
+candidates are then the tip and the blocks of at least as much work whose
+transactions, and every ancestor's, are counted, failed ones aside, and
+ActivateBestChain connects what the tip lacks: the blocks a crash kept
+from the UTXO set or, on a first start, the genesis block. A UTXO set that
+stands at a block the index does not hold cannot be started from:
+`DBError`.
+
+Implementation: `FlushStateToDisk`, `LoadChainTip` and
+`PopulateBlockIndexCandidates` in `src/validation.{h,cpp}`,
+`LoadChainstate` in `src/node/chainstate.{h,cpp}`, and `CacheSizes` in
+`src/kernel/caches.h`. `src/test/validation_flush_tests.cpp` checks, on
+mined regtest blocks and a node that the tests stop, start and crash
+(`src/test/util/chainstate.h`): the split of the caches; a cache going
+from under its limit to near it and over it, at each bound; what each mode
+writes, and what a crash then loses; a cache without memory, written with
+each block connected and each taken off, as far as a reorganization cut
+short by a block damaged on disk got; the periodic write, on a clock the
+tests set, in eight rounds, and nothing written by a reorganization cut
+short once its time has come; a cache near its limit, which a periodic
+write empties before its time and the other modes leave; a node stopped
+and started again at its tip, which stays ahead of seven blocks of as much
+work; the candidates at a start, without failed blocks, headers without
+their blocks, or a block whose parent is missing; a crash in the middle of
+writing the UTXO set, after blocks that spend coins written before, and
+one between the block index and the UTXO set, each caught up at the next
+start; and a lost block index, which the node cannot start from.
+62 typical slips in this code were introduced one at a time. The tests
+catch the 56 that change a result. Of the other 6, three take out a check
+of the disk space left or the commit of the block files to stable
+storage, which only a nearly full disk or a power cut would show; and
+three change nothing: a write of a UTXO set that stands at no block,
+which leaves the database as new; a periodic write only after its time
+rather than at it, a time drawn to the microsecond; and blocks at
+`BLOCK_VALID_TREE` rather than `BLOCK_VALID_TRANSACTIONS` made candidates,
+for a block whose transactions and every ancestor's are counted is at
+`BLOCK_VALID_TRANSACTIONS` unless it failed.
+
 ## 5. P2P network
 
 - Transport: ML-KEM-768 handshake (initiator sends the encapsulation key,

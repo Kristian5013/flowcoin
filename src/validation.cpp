@@ -15,10 +15,12 @@
 #include <pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <random.h>
 #include <sync.h>
 #include <txdb.h>
 #include <uint256.h>
 #include <undo.h>
+#include <util/fs_helpers.h>
 #include <util/time.h>
 
 #include <algorithm>
@@ -335,10 +337,11 @@ void Chainstate::InitCoinsDB(size_t cache_bytes, CoinsViewDB::Options options)
     m_coins_db = std::move(db);
 }
 
-void Chainstate::InitCoinsCache()
+void Chainstate::InitCoinsCache(size_t cache_size_bytes)
 {
     AssertLockHeld(cs_main);
     assert(m_coins_db != nullptr);
+    m_coins_tip_cache_size_bytes = cache_size_bytes;
     m_coins_tip = std::make_unique<CoinsViewCache>(m_coins_db.get());
 }
 
@@ -354,6 +357,90 @@ CoinsViewDB& Chainstate::CoinsDB()
     AssertLockHeld(cs_main);
     assert(m_coins_db != nullptr);
     return *m_coins_db;
+}
+
+CoinsCacheSizeState Chainstate::GetCoinsCacheSizeState()
+{
+    AssertLockHeld(cs_main);
+    return GetCoinsCacheSizeState(m_coins_tip_cache_size_bytes);
+}
+
+CoinsCacheSizeState Chainstate::GetCoinsCacheSizeState(size_t max_coins_cache_size_bytes)
+{
+    AssertLockHeld(cs_main);
+    const auto cache_size = static_cast<int64_t>(CoinsTip().DynamicMemoryUsage());
+    const auto total_space = static_cast<int64_t>(max_coins_cache_size_bytes);
+    if (cache_size > total_space) return CoinsCacheSizeState::CRITICAL;
+    if (cache_size > LargeCoinsCacheThreshold(total_space)) return CoinsCacheSizeState::LARGE;
+    return CoinsCacheSizeState::OK;
+}
+
+void Chainstate::FlushStateToDisk(FlushStateMode mode)
+{
+    LOCK(cs_main);
+    const CoinsCacheSizeState cache_state = GetCoinsCacheSizeState();
+    // Near its limit, the cache is emptied while there is time, between
+    // blocks; over it, at once.
+    const bool cache_large = mode == FlushStateMode::PERIODIC && cache_state >= CoinsCacheSizeState::LARGE;
+    const bool cache_critical = mode == FlushStateMode::IF_NEEDED && cache_state >= CoinsCacheSizeState::CRITICAL;
+    // Written often enough that a crash costs little to catch up on.
+    const bool periodic_write = mode == FlushStateMode::PERIODIC && NodeClock::now() >= m_next_write;
+    const bool empty_cache = mode == FlushStateMode::FORCE_FLUSH || cache_large || cache_critical;
+    const bool should_write = mode == FlushStateMode::FORCE_SYNC || empty_cache || periodic_write;
+    if (should_write) {
+        if (!CheckDiskSpace(m_blockman.BlocksDir())) throw DBError{"the disk is too full to write the block index"};
+        if (!m_blockman.FlushChainstateBlockFile()) throw node::BlockFileError{"the block files cannot be flushed"};
+        m_blockman.WriteBlockIndexDB();
+        if (!CoinsTip().GetBestBlock().IsNull()) {
+            // As Bitcoin Core reckons: about 48 bytes a coin, written to the
+            // log and again to the tables, and a margin of two.
+            if (!CheckDiskSpace(m_chainman.m_options.datadir, uint64_t{48} * 2 * 2 * CoinsTip().GetCacheSize())) {
+                throw DBError{"the disk is too full to write the UTXO set"};
+            }
+            if (empty_cache) {
+                CoinsTip().Flush();
+            } else {
+                CoinsTip().Sync();
+            }
+        }
+    }
+    if (should_write || m_next_write == NodeClock::time_point::max()) {
+        const auto range = std::chrono::duration_cast<std::chrono::microseconds>(DATABASE_WRITE_INTERVAL_MAX -
+                                                                                 DATABASE_WRITE_INTERVAL_MIN);
+        m_next_write = NodeClock::now() + DATABASE_WRITE_INTERVAL_MIN +
+                       std::chrono::microseconds{FastRandomContext{}.RandRange(range.count())};
+    }
+}
+
+void Chainstate::ForceFlushStateToDisk(bool wipe_cache)
+{
+    FlushStateToDisk(wipe_cache ? FlushStateMode::FORCE_FLUSH : FlushStateMode::FORCE_SYNC);
+}
+
+bool Chainstate::LoadChainTip()
+{
+    AssertLockHeld(cs_main);
+    const uint256 best_block = CoinsTip().GetBestBlock();
+    assert(!best_block.IsNull());
+    if (m_chain.Tip() != nullptr && m_chain.Tip()->GetBlockHash() == best_block) return true;
+    BlockIndex* const tip = m_blockman.LookupBlockIndex(best_block);
+    if (tip == nullptr) return false;
+    m_chain.SetTip(*tip);
+    // The candidates are ordered by sequence id, among other things, so none
+    // may be in the set while it changes.
+    assert(m_candidates.empty());
+    for (BlockIndex* block = tip; block != nullptr; block = block->pprev) {
+        block->sequence_id = SEQ_ID_BEST_CHAIN_FROM_DISK;
+    }
+    return true;
+}
+
+void Chainstate::PopulateBlockIndexCandidates()
+{
+    AssertLockHeld(cs_main);
+    for (BlockIndex* block : m_blockman.GetAllBlockIndices()) {
+        if (block->IsValid(BLOCK_VALID_TRANSACTIONS) && block->HaveNumChainTxs()) TryAddBlockIndexCandidate(block);
+    }
 }
 
 bool Chainstate::ConnectTip(BlockValidationState& state, BlockIndex* index, std::shared_ptr<const Block> block)
@@ -380,6 +467,7 @@ bool Chainstate::ConnectTip(BlockValidationState& state, BlockIndex* index, std:
         }
         view.Flush();
     }
+    FlushStateToDisk(FlushStateMode::IF_NEEDED);
     m_chain.SetTip(*index);
     return true;
 }
@@ -406,6 +494,7 @@ void Chainstate::DisconnectTip()
         }
         view.Flush();
     }
+    FlushStateToDisk(FlushStateMode::IF_NEEDED);
     m_chain.SetTip(*tip->pprev);
 }
 
@@ -496,6 +585,7 @@ void Chainstate::ActivateBestChain(std::shared_ptr<const Block> block)
         if (!blocks_connected) return;
     } while (new_tip != most_work);
     m_chainman.CheckBlockIndex();
+    FlushStateToDisk(FlushStateMode::PERIODIC);
 }
 
 // ChainstateManager

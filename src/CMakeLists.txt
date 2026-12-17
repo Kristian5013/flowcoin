@@ -84,14 +84,16 @@ add_library(flowcoin_chainstate STATIC
 target_include_directories(flowcoin_chainstate PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(flowcoin_chainstate PUBLIC flowcoin_consensus flowcoin_db flowcoin_util PRIVATE flowcoin_warnings)
 
-# The node: the block files, their records and their key, and the block
-# index database (node/, SPEC, section 4); and validation, after Bitcoin
-# Core's validation.cpp: the rules a block must follow given the chain it
-# extends, the subsidy, connecting blocks to the UTXO set and taking them
-# back off, and the chainstate, guarded by cs_main (kernel/cs_main.h).
+# The node: the block files, their records and their key, the block index
+# database, and the loading of the chainstate when the node starts (node/,
+# SPEC, section 4); and validation, after Bitcoin Core's validation.cpp: the
+# rules a block must follow given the chain it extends, the subsidy,
+# connecting blocks to the UTXO set and taking them back off, and the
+# chainstate, guarded by cs_main (kernel/cs_main.h).
 add_library(flowcoin_node STATIC
   kernel/cs_main.cpp
   node/blockstorage.cpp
+  node/chainstate.cpp
   validation.cpp
 )
 target_include_directories(flowcoin_node PUBLIC ${PROJECT_SOURCE_DIR}/src)

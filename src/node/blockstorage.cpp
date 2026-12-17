@@ -571,6 +571,11 @@ bool BlockManager::FlushUndoFile(int file, bool finalize)
     return m_undo_files.Flush(FlatFilePos{file, FileInfo(file).undo_size}, finalize);
 }
 
+bool BlockManager::FlushChainstateBlockFile()
+{
+    return FlushBlockFile(m_cursor.file_num, /*finalize=*/false, /*finalize_undo=*/false);
+}
+
 bool BlockManager::FlushBlockFile(int file, bool finalize, bool finalize_undo)
 {
     // Nothing is written before the first block, as in Bitcoin Core.
