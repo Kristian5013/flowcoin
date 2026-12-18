@@ -461,9 +461,13 @@ int main(int argc, char** argv)
                 const auto regtest = ChainParams::RegTest();
                 node::BlockManager manager{*regtest, {.blocks_dir = dir}};
                 const double block_size = static_cast<double>(GetSerializeSize(block));
+                // WriteBlock takes cs_main, as the node's writes do; the bench
+                // is single-threaded, so one lock covers the whole region.
+                LOCK(cs_main);
                 FlatFilePos pos = manager.WriteBlock(block, 1);
                 if (const std::string& name = write_file_name; want(name)) {
                     const auto r = bench::Measure(counter, [&](uint64_t n) {
+                        LOCK(cs_main);
                         for (uint64_t i = 0; i < n; ++i) pos = manager.WriteBlock(block, 1);
                     }, 1.0, 5, 50.0);
                     bench::PrintRow(name, r, block_size);
