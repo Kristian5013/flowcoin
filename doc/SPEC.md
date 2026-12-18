@@ -1893,6 +1893,37 @@ version, a verack read before any version, a message that is not a verack
 taken as one, the version message sent as a verack, and the verack sent
 with a payload — were introduced one at a time, and each was caught.
 
+Implementation: the BIP 324 transport — the thing that turns a connection's
+messages into wire bytes, and wire bytes back into messages — is `Transport`
+in `src/net.{h,cpp}`, after Bitcoin Core's `V2Transport`, with its v1
+fallback dropped, FlowCoin speaking BIP 324 only, and Core's EllSwift key
+agreement in place of the ML-KEM-768 the cipher already does. The state
+machine is Core's: the key exchange, the garbage and its terminator, the
+version packet that authenticates the garbage as its associated data, then
+application packets, one message per packet. The receive side and the send
+side each have a mutex of their own, the receive one taken before the send
+one, as Core's transport has. One difference from Core's v2 packets: Core's
+carry a marker byte, the message type and the payload, dropping the v1
+header; FlowCoin's carry the framed message whole — magic, type, length,
+checksum and payload — so `ParseMessage` judges each message as it judges
+the wire, and the framing format stays the message format on the wire; the
+AEAD tag makes the header's checksum redundant but not wrong. A message
+whose framed bytes exceed a packet's — the 3-byte length descriptor caps
+the contents at 2^24 - 1, so a 128 MB block message is one too large — is a
+packet too large, and how large blocks move is block relay's. 11 typical
+slips — the key message's size swapped between the sides, the garbage
+terminator compared against the send one instead of the receive one, the
+version packet built without the garbage as associated data, the associated
+data not cleared after the packet that used it, the transport not returning
+to the APP state after a message, the send buffer's empty check dropped, the
+READY state check dropped, the send buffer not wiped when it has been sent,
+the initiator sending its key without the garbage, the responder not
+answering with its ciphertext, and the session id reported before the
+version packet — were introduced one at a time, and each was caught; a
+twelfth, every packet changing state decoys included, survives by
+construction, the transport never sending a decoy, so the ignore bit never
+appears in the tests.
+
 ## 6. Software components
 
 `flowcoind` (node), `flowcoin-cli`, `flowcoin-qt` (Qt 6 GUI), `flowcoin-wallet`,

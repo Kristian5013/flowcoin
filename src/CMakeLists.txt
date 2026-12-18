@@ -108,6 +108,7 @@ target_link_libraries(flowcoin_node PUBLIC flowcoin_chainstate flowcoin_consensu
 add_library(flowcoin_net STATIC
   addrman.cpp
   bip324.cpp
+  net.cpp
   netaddress.cpp
   protocol.cpp
 )

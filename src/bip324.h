@@ -68,6 +68,14 @@ public:
     /** The ciphertext a responder sends back, after Initialize. */
     std::span<const uint8_t, crypto::mlkem::CIPHERTEXT_SIZE> GetOurCiphertext() const noexcept;
 
+    /** Our encapsulation key, the initiator's first bytes on the wire. Public
+     *  information, so it outlives Initialize, unlike the decapsulation key
+     *  and the encapsulation randomness. */
+    std::span<const uint8_t, crypto::mlkem::ENCAPSULATION_KEY_SIZE> GetOurEncapsulationKey() const noexcept
+    {
+        return m_our_encapsulation_key;
+    }
+
     /** Encrypt a packet. output.size() must be contents.size() + EXPANSION. */
     void Encrypt(std::span<const uint8_t> contents, std::span<const uint8_t> aad, bool ignore,
                  std::span<uint8_t> output) noexcept;

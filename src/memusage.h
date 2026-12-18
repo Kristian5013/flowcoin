@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace flow::memusage {
 
@@ -35,6 +36,14 @@ size_t DynamicUsage(const std::unordered_map<K, V, H, E, A>& map) noexcept
         std::pair<const K, V> value;
     };
     return MallocUsage(sizeof(Node)) * map.size() + MallocUsage(sizeof(void*) * map.bucket_count());
+}
+
+/** A vector: the bytes the allocator holds for its capacity, which is what
+ *  a buffer keeps between reuses. */
+template <typename T, typename A>
+size_t DynamicUsage(const std::vector<T, A>& vector) noexcept
+{
+    return MallocUsage(sizeof(T) * vector.capacity());
 }
 
 } // namespace flow::memusage
