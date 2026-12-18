@@ -20,6 +20,16 @@ std::string HexStr(std::span<const uint8_t> bytes);
 /** Parse an even-length hex string (either case). Returns nullopt on any invalid character. */
 std::optional<std::vector<uint8_t>> TryParseHex(std::string_view hex);
 
+/** Base32 encode (RFC 4648, lower case); pad adds '=' padding up to a multiple of 8 characters. */
+std::string EncodeBase32(std::span<const uint8_t> input, bool pad = true);
+
+/** Base32 encode the bytes of a string. */
+std::string EncodeBase32(std::string_view str, bool pad = true);
+
+/** Base32 decode; nullopt on a character outside the alphabet, or on a length
+ *  that is not a multiple of 8 once the padding is taken into account. */
+std::optional<std::vector<uint8_t>> DecodeBase32(std::string_view str);
+
 /** View the characters of a string as bytes. */
 inline std::span<const uint8_t> StringBytes(std::string_view s)
 {
