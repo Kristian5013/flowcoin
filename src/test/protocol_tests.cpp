@@ -4,9 +4,10 @@
 
 // Tests of protocol.h: the CAddress serialisation round trip, the default and
 // clamped times, the service flags, the message framing — the header round
-// trip, the type validity, and frame/parse with its checksum — and the version
+// trip, the type validity, and frame/parse with its checksum — the version
 // message: its round trip, its exact wire bytes, the clamping of a negative
-// time and the user agent's length limit.
+// time and the user agent's length limit — and the version/verack handshake:
+// the exchange, the protocol version boundary, and what it rejects.
 
 #include <test/util/framework.h>
 
@@ -264,6 +265,165 @@ FLOW_TEST(protocol, version_message_user_agent_length_limited)
     FLOW_CHECK_EQUAL(RoundTrip(version).user_agent.size(), MAX_SUBVERSION_LENGTH);
     version.user_agent = std::string(MAX_SUBVERSION_LENGTH + 1, '/');
     FLOW_CHECK_THROWS(RoundTrip(version), DeserializeError);
+}
+
+/** A version message with the fields the handshake judges set. */
+CVersion MakeVersion(int32_t protover, uint64_t nonce)
+{
+    CVersion version;
+    version.protover = protover;
+    version.services = static_cast<uint64_t>(NODE_NETWORK);
+    version.nonce = nonce;
+    version.user_agent = "/FlowCoin:0.1/";
+    return version;
+}
+
+/** One end of an in-memory message channel: a queue that Send fills and
+ *  Receive empties. A pair of them stands in for the socket layer. */
+struct QueueChannel
+{
+    std::vector<ParsedMessage> queue;
+
+    void Send(const ParsedMessage& message) { queue.push_back(message); }
+
+    std::optional<ParsedMessage> Receive()
+    {
+        if (queue.empty()) return std::nullopt;
+        ParsedMessage message = std::move(queue.front());
+        queue.erase(queue.begin());
+        return message;
+    }
+};
+
+FLOW_TEST(protocol, version_handshake_exchange)
+{
+    CVersion answerer_version = MakeVersion(PROTOCOL_VERSION, 2);
+    answerer_version.services = static_cast<uint64_t>(NODE_NETWORK | NODE_WITNESS);
+    Handshake dialer{MakeVersion(PROTOCOL_VERSION, 1)};
+    Handshake answerer{answerer_version};
+    QueueChannel to_answerer; // the dialer sends, the answerer receives
+    QueueChannel to_dialer;   // the answerer sends, the dialer receives
+
+    // The dialer speaks first, as Core's connman does; the answerer answers
+    // with its own version and a verack; the dialer answers with a verack.
+    dialer.SendVersion(to_answerer);
+    answerer.ReceiveVersion(to_answerer);
+    answerer.SendVersion(to_dialer);
+    answerer.SendVerack(to_dialer);
+    dialer.ReceiveVersion(to_dialer);
+    dialer.SendVerack(to_answerer);
+    answerer.ReceiveVerack(to_answerer);
+    dialer.ReceiveVerack(to_dialer);
+
+    FLOW_CHECK(dialer.Connected());
+    FLOW_CHECK(answerer.Connected());
+    FLOW_CHECK_EQUAL(dialer.TheirVersion().nonce, uint64_t{2});
+    FLOW_CHECK_EQUAL(answerer.TheirVersion().nonce, uint64_t{1});
+    FLOW_CHECK_EQUAL(dialer.TheirVersion().services,
+                     static_cast<uint64_t>(NODE_NETWORK | NODE_WITNESS));
+    FLOW_CHECK(dialer.TheirVersion().user_agent == answerer_version.user_agent);
+    // The channels ran dry: every message found its reader.
+    FLOW_CHECK(to_answerer.queue.empty());
+    FLOW_CHECK(to_dialer.queue.empty());
+}
+
+FLOW_TEST(protocol, version_handshake_protocol_version_boundary)
+{
+    // A peer at exactly MIN_PEER_PROTO_VERSION is accepted; one below is not.
+    Handshake node{MakeVersion(PROTOCOL_VERSION, 1)};
+    Handshake peer{MakeVersion(MIN_PEER_PROTO_VERSION, 2)};
+    QueueChannel channel;
+    peer.SendVersion(channel);
+    FLOW_CHECK_EQUAL(node.ReceiveVersion(channel).protover, MIN_PEER_PROTO_VERSION);
+
+    Handshake other{MakeVersion(PROTOCOL_VERSION, 3)};
+    Handshake old_peer{MakeVersion(MIN_PEER_PROTO_VERSION - 1, 4)};
+    QueueChannel old_channel;
+    old_peer.SendVersion(old_channel);
+    FLOW_CHECK_THROWS(other.ReceiveVersion(old_channel), HandshakeError);
+}
+
+FLOW_TEST(protocol, version_handshake_rejects_self_connection)
+{
+    // A nonce that is ours means a connection back to ourselves, as
+    // Core's CheckIncomingNonce detects.
+    Handshake node{MakeVersion(PROTOCOL_VERSION, 7)};
+    Handshake twin{MakeVersion(PROTOCOL_VERSION, 7)};
+    QueueChannel channel;
+    twin.SendVersion(channel);
+    FLOW_CHECK_THROWS(node.ReceiveVersion(channel), HandshakeError);
+}
+
+FLOW_TEST(protocol, version_handshake_rejects_out_of_order)
+{
+    Handshake node{MakeVersion(PROTOCOL_VERSION, 1)};
+    QueueChannel channel;
+
+    // A verack before any version, on either side of the exchange.
+    FLOW_CHECK_THROWS(node.ReceiveVerack(channel), HandshakeError);
+    FLOW_CHECK_THROWS(node.SendVerack(channel), HandshakeError);
+
+    // A verack that arrives before any version is rejected, not taken: the
+    // message stays unread for the version that must come first.
+    channel.Send(ParsedMessage{NetMsgType::VERACK, {}});
+    FLOW_CHECK_THROWS(node.ReceiveVerack(channel), HandshakeError);
+    FLOW_CHECK(!node.Connected());
+
+    // A message that is not a version during the exchange — the stranded
+    // verack is one — and an empty channel.
+    FLOW_CHECK_THROWS(node.ReceiveVersion(channel), HandshakeError);
+    FLOW_CHECK_THROWS(node.ReceiveVersion(channel), HandshakeError);
+}
+
+FLOW_TEST(protocol, version_handshake_rejects_redundant)
+{
+    Handshake node{MakeVersion(PROTOCOL_VERSION, 1)};
+    Handshake peer{MakeVersion(PROTOCOL_VERSION, 2)};
+    QueueChannel channel;
+
+    // The connection is up once: a second verack is rejected. Get the
+    // exchange that far first.
+    peer.SendVersion(channel);
+    node.ReceiveVersion(channel);
+    node.SendVerack(channel);
+    node.ReceiveVerack(channel);
+    FLOW_CHECK(node.Connected());
+    node.SendVerack(channel);
+    FLOW_CHECK_THROWS(node.ReceiveVerack(channel), HandshakeError);
+
+    // And the exchange takes one version: a second is rejected. A fresh
+    // channel, so the stranded verack above does not answer for it.
+    QueueChannel fresh;
+    peer.SendVersion(fresh);
+    FLOW_CHECK_THROWS(node.ReceiveVersion(fresh), HandshakeError);
+}
+
+FLOW_TEST(protocol, version_handshake_rejects_malformed)
+{
+    Handshake node{MakeVersion(PROTOCOL_VERSION, 1)};
+    QueueChannel channel;
+
+    // A version payload with a trailing byte does not fit the fields.
+    std::vector<uint8_t> payload;
+    VectorWriter{payload} << MakeVersion(PROTOCOL_VERSION, 2);
+    payload.push_back(uint8_t{0});
+    channel.Send(ParsedMessage{NetMsgType::VERSION, std::move(payload)});
+    FLOW_CHECK_THROWS(node.ReceiveVersion(channel), HandshakeError);
+
+    // A payload too short for the fields throws DeserializeError.
+    channel.Send(ParsedMessage{NetMsgType::VERSION, std::vector<uint8_t>{1, 2, 3}});
+    FLOW_CHECK_THROWS(node.ReceiveVersion(channel), DeserializeError);
+
+    // A verack with a payload is not Core's empty verack.
+    Handshake peer{MakeVersion(PROTOCOL_VERSION, 2)};
+    peer.SendVersion(channel);
+    node.ReceiveVersion(channel);
+    channel.Send(ParsedMessage{NetMsgType::VERACK, std::vector<uint8_t>{1}});
+    FLOW_CHECK_THROWS(node.ReceiveVerack(channel), HandshakeError);
+
+    // A message that is not a verack during the answer is rejected.
+    channel.Send(ParsedMessage{NetMsgType::INV, {}});
+    FLOW_CHECK_THROWS(node.ReceiveVerack(channel), HandshakeError);
 }
 
 } // namespace

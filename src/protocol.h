@@ -8,17 +8,22 @@
 #include <crypto/sha3.h>
 #include <kernel/chainparams.h>
 #include <netaddress.h>
+#include <node/protocol_version.h>
 #include <serialize.h>
+#include <streams.h>
 #include <util/time.h>
 
 #include <algorithm>
 #include <array>
+#include <concepts>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace flow::net {
@@ -279,6 +284,129 @@ std::vector<uint8_t> FrameMessage(MessageStartChars magic, std::string_view type
  * when the checksum does not.
  */
 std::optional<ParsedMessage> ParseMessage(MessageStartChars magic, std::span<const uint8_t> buf);
+
+/**
+ * What the version/verack exchange rejects: a version or verack out of order
+ * or twice, a version from a peer too old or from ourselves, a message of the
+ * wrong type, a payload that does not fit the fields. After Bitcoin Core's
+ * handshake, whose handler answers each of these with a disconnect.
+ */
+class HandshakeError : public std::runtime_error
+{
+public:
+    using std::runtime_error::runtime_error;
+};
+
+/**
+ * One end of a connection's message channel: Send writes one message, Receive
+ * reads one, and nullopt when the channel holds none — the peer closed it or
+ * sent none yet. The socket layer will implement it over the BIP 324 packets;
+ * the tests implement it over queues. Core's equivalent is its connman and
+ * its message loop, which are not one class.
+ */
+template <typename Channel>
+concept MessageChannel = requires(Channel& c, const ParsedMessage& m) {
+    { c.Send(m) } -> std::same_as<void>;
+    { c.Receive() } -> std::same_as<std::optional<ParsedMessage>>;
+};
+
+/**
+ * The version/verack exchange that opens a connection, after Bitcoin Core's
+ * handshake — the VERSION branch of ProcessMessage and its VERACK branch —
+ * as a sequence the caller drives one message at a time, because Core's
+ * handler is driven by its message loop and the socket layer that will be is
+ * not yet. The dialer speaks first: it sends its version, the other side
+ * answers with its own version and a verack, and the dialer answers with a
+ * verack. Each side runs the same four steps in the same order; the channel's
+ * ordering makes the exchange work.
+ *
+ * A received version is judged as Core's handler judges one: the protocol
+ * version at least MIN_PEER_PROTO_VERSION, a nonce that is not ours — or we
+ * are connected back to ourselves, as CheckIncomingNonce detects — and no
+ * trailing bytes. Core's other answers — the expected-services check, the
+ * user-agent sanitising — wait for the connection step; the time clamp and
+ * the user-agent limit are already in CVersion.
+ */
+class Handshake
+{
+public:
+    /** The version message we send; its nonce is the one that detects a
+     *  connection back to ourselves. */
+    explicit Handshake(CVersion version) : m_ours{std::move(version)} {}
+
+    /** Our version onto the channel. */
+    template <MessageChannel Channel>
+    void SendVersion(Channel& channel) const
+    {
+        std::vector<uint8_t> payload;
+        VectorWriter{payload} << m_ours;
+        channel.Send(ParsedMessage{NetMsgType::VERSION, std::move(payload)});
+    }
+
+    /** Their version off the channel, judged. Throws HandshakeError on a
+     *  redundant version, a message that is not a version, an obsolete
+     *  protocol version, a nonce that is ours, or trailing bytes;
+     *  DeserializeError on a payload too short for the fields. */
+    template <MessageChannel Channel>
+    const CVersion& ReceiveVersion(Channel& channel)
+    {
+        if (m_their_version) throw HandshakeError{"a redundant version message"};
+        const ParsedMessage message = Read(channel);
+        if (message.type != NetMsgType::VERSION) throw HandshakeError{"a message that is not a version"};
+        CVersion theirs;
+        SpanReader reader{message.payload};
+        reader >> theirs;
+        if (!reader.empty()) throw HandshakeError{"a version message with trailing bytes"};
+        if (theirs.protover < MIN_PEER_PROTO_VERSION) throw HandshakeError{"an obsolete protocol version"};
+        if (theirs.nonce == m_ours.nonce) throw HandshakeError{"a connection back to ourselves"};
+        m_their_version = std::move(theirs);
+        return *m_their_version;
+    }
+
+    /** Our verack onto the channel — the answer to their version, as
+     *  Core's handler sends it at the end of the VERSION branch. */
+    template <MessageChannel Channel>
+    void SendVerack(Channel& channel) const
+    {
+        if (!m_their_version) throw HandshakeError{"a verack before the peer's version"};
+        channel.Send(ParsedMessage{NetMsgType::VERACK, {}});
+    }
+
+    /** Their verack off the channel; after it the connection is up. */
+    template <MessageChannel Channel>
+    void ReceiveVerack(Channel& channel)
+    {
+        if (!m_their_version) throw HandshakeError{"a verack before a version"};
+        if (m_connected) throw HandshakeError{"a redundant verack message"};
+        const ParsedMessage message = Read(channel);
+        if (message.type != NetMsgType::VERACK) throw HandshakeError{"a message that is not a verack"};
+        if (!message.payload.empty()) throw HandshakeError{"a verack with a payload"};
+        m_connected = true;
+    }
+
+    /** Whether the exchange has completed. */
+    bool Connected() const noexcept { return m_connected; }
+
+    /** Their version message, after ReceiveVersion. */
+    const CVersion& TheirVersion() const
+    {
+        if (!m_their_version) throw HandshakeError{"their version is not read yet"};
+        return *m_their_version;
+    }
+
+private:
+    template <MessageChannel Channel>
+    static ParsedMessage Read(Channel& channel)
+    {
+        const std::optional<ParsedMessage> message = channel.Receive();
+        if (!message) throw HandshakeError{"the channel holds no message"};
+        return *message;
+    }
+
+    CVersion m_ours;
+    std::optional<CVersion> m_their_version;
+    bool m_connected{false};
+};
 
 } // namespace flow::net
 

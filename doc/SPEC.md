@@ -1868,6 +1868,31 @@ were introduced one at a time, and each was caught; an eighth, the start
 height written as uint32_t, survives by construction, the wire's own:
 int32_t and uint32_t serialise to the same bytes.
 
+Implementation: the version/verack exchange that opens a connection is
+`Handshake` in `src/protocol.h`, after Bitcoin Core's — the VERSION branch
+of `ProcessMessage` and its VERACK branch — as a sequence the caller drives
+one message at a time, because Core's handler is driven by its message loop
+and the socket layer that will be is not yet: the dialer sends its version,
+the other side answers with its own version and a verack, and the dialer
+answers with a verack; each side runs the same four steps, and the channel's
+ordering makes the exchange work. A received version is judged as Core's
+handler judges one — the protocol version at least `MIN_PEER_PROTO_VERSION`,
+a nonce that is not ours, as `CheckIncomingNonce` detects a connection back
+to ourselves, and no trailing bytes — while Core's other answers, the
+expected-services check and the user-agent sanitising, wait for the
+connection step. The protocol versions are `src/node/protocol_version.h`,
+after Core's: `PROTOCOL_VERSION` 70017 and `MIN_PEER_PROTO_VERSION` 31800,
+Core's own values — advertisements, not consensus, so they can move without
+a fork. The channel is the `MessageChannel` concept — `Send` and `Receive` —
+that the socket layer will implement over the BIP 324 packets; the tests
+implement it over queues. 11 typical slips — an obsolete protocol version
+accepted, a peer at exactly the minimum rejected, a connection back to
+ourselves accepted, trailing bytes accepted, a redundant version taken
+twice, a redundant verack taken twice, a verack sent before the peer's
+version, a verack read before any version, a message that is not a verack
+taken as one, the version message sent as a verack, and the verack sent
+with a payload — were introduced one at a time, and each was caught.
+
 ## 6. Software components
 
 `flowcoind` (node), `flowcoin-cli`, `flowcoin-qt` (Qt 6 GUI), `flowcoin-wallet`,
