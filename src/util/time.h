@@ -33,6 +33,14 @@ struct NodeClock : public std::chrono::system_clock {
 /** A time of the node's clock, in whole seconds. */
 using NodeSeconds = std::chrono::time_point<NodeClock, std::chrono::seconds>;
 
+/** The current time on the node's clock as a time_point of type T, honouring
+ *  the time SetMockTime set, as Bitcoin Core's Now<>() does. */
+template <typename T>
+T Now()
+{
+    return T{std::chrono::duration_cast<typename T::duration>(NodeClock::now().time_since_epoch())};
+}
+
 /** The ticks of duration d, in Duration's unit. */
 template <typename Duration, typename Source>
 constexpr auto Ticks(Source d)

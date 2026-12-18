@@ -1829,6 +1829,17 @@ wire as Core's lossy formatter does. 3 typical slips — the time left unclamped
 a fresh address stamped with the epoch, and the services left out of the
 equality — were introduced one at a time, and each was caught.
 
+Implementation: the address manager is `src/addrman.{h,cpp}`, in the same
+`flowcoin_net` library, after Bitcoin Core's AddrMan and AddrInfo, with Core's
+pimpl split folded into one class and Core's NetGroupManager and asmap replaced
+by a direct /16 for IPv4 and /32 for IPv6 prefix grouping. Bucket placement
+hashes with cSHAKE256 under a domain separator rather than Core's cheap SipHash,
+taking the leading 64 bits as Core's GetCheapHash does; the secret key
+randomises placement, so no peer can predict or control the selection. 4
+typical slips — IPv4 grouped by /8 instead of /16, GetAddr ignoring the
+max_addresses cap, Size ignoring the new/tried filter, and Good not moving an
+address to the tried table — were introduced one at a time, and each was caught.
+
 ## 6. Software components
 
 `flowcoind` (node), `flowcoin-cli`, `flowcoin-qt` (Qt 6 GUI), `flowcoin-wallet`,

@@ -5,6 +5,7 @@
 add_executable(test_flowcoin
   main.cpp
   address_tests.cpp
+  addrman_tests.cpp
   arith_uint256_tests.cpp
   bech32_tests.cpp
   bip324_tests.cpp
