@@ -7,6 +7,7 @@ add_executable(test_flowcoin
   address_tests.cpp
   arith_uint256_tests.cpp
   bech32_tests.cpp
+  bip324_tests.cpp
   block_tests.cpp
   blockindex_tests.cpp
   blockstorage_tests.cpp
@@ -52,7 +53,7 @@ add_executable(test_flowcoin
 )
 target_link_libraries(test_flowcoin PRIVATE
   flowcoin_chainstate flowcoin_node flowcoin_consensus flowcoin_db flowcoin_mlkem flowcoin_slhdsa flowcoin_crypto
-  flowcoin_util flowcoin_warnings)
+  flowcoin_net flowcoin_util flowcoin_warnings)
 
 # Vectors from NIST's ACVP server, the BIPs repository, Bitcoin Cash Node
 # and contrib/testgen.

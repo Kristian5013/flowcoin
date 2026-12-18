@@ -1798,6 +1798,17 @@ after LoadChainstate a UTXO set is new exactly when there is no tip.
   regtest 17444 / 17443.
 - DNS seeds on `flowprotocol.net` **[open]**; website on `flowcoin.org`.
 
+Implementation: the `flowcoin_net` library in `src/bip324.{h,cpp}`, after
+Bitcoin Core's `BIP324Cipher`, with the ECDH of an EllSwift key pair replaced
+by an ML-KEM-768 key encapsulation and the HKDF-SHA256 expansion of the
+session keys by SHAKE256 over the shared secret and the handshake
+transcript; the packet layer is BIP-324's, as section 2.5 describes. 5
+typical slips — a length written big-endian, the initiator sending with the
+responder's keys, the ignore bit read inverted, and the session keys derived
+without the shared secret or without the transcript — were introduced one at
+a time, and each was caught by a known-answer test that pins the session id,
+the garbage terminators and the first packet's bytes.
+
 ## 6. Software components
 
 `flowcoind` (node), `flowcoin-cli`, `flowcoin-qt` (Qt 6 GUI), `flowcoin-wallet`,
