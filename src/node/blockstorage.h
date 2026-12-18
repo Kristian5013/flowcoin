@@ -29,6 +29,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <span>
@@ -181,10 +182,12 @@ struct BlockIndexWorkComparator {
  * cSHAKE256(S = "FLC/undo") of the parent block's hash and the data. The
  * block index lives in memory, every block under its hash, and the blocks
  * and files changed since its last write go to the block index database,
- * blocks/index, with the next. ReadRawBlock and ReadBlockUndo only read
- * files, into buffers of their own, and may run on any thread; ReadBlock
- * reads into a buffer the manager reuses, so it, and everything else, must
- * be serialized by the caller, as cs_main serializes it in Bitcoin Core.
+ * blocks/index, with the next. Every read runs on any thread: ReadRawBlock
+ * and ReadBlockUndo read into buffers of their own, and ReadBlock takes the
+ * manager's spare buffer from a slot under its own small mutex, reads and
+ * parses without the lock, and puts the buffer back if it is the larger, so
+ * a reader never holds the lock for the whole read and a second reader
+ * simply allocates its own buffer, as Bitcoin Core's does.
  */
 class BlockManager
 {
@@ -328,10 +331,13 @@ private:
         int undo_height{0};
     };
     Cursor m_cursor;
-    /** The buffer ReadBlock reads a block into, reused from read to read, so
-     *  that a large block is not allocated and zeroed by the kernel every
-     *  time: it grows to the largest block read and keeps its capacity.
-     *  ReadBlock is serialized by the caller, as the class comment says. */
+    /** The spare buffer ReadBlock reads a block into, in a slot guarded by
+     *  m_read_buffer_mutex, so that a large block is not allocated and zeroed
+     *  by the kernel every time: it grows to the largest block read and keeps
+     *  its capacity. ReadBlock takes it from the slot under the lock, reads
+     *  and parses without the lock, and puts it back if it is the larger, so
+     *  any thread may read a block without holding the lock for the read. */
+    mutable std::mutex m_read_buffer_mutex;
     mutable std::vector<uint8_t> m_read_buffer;
 };
 

@@ -498,9 +498,28 @@ std::vector<uint8_t> BlockManager::ReadRawBlock(const FlatFilePos& pos) const
 
 Block BlockManager::ReadBlock(const FlatFilePos& pos, const std::optional<uint256>& expected_hash) const
 {
-    // Read into the manager's reused buffer, not a fresh one per block.
-    ReadRecord(m_block_files, m_params.MessageStart(), pos, 0, MAX_BLOCK_SIZE, m_read_buffer);
-    Block block = Parse<Block>(m_read_buffer, pos, "the block");
+    // Take the spare buffer from its slot under the lock, then read and parse
+    // without it: a reader never holds the lock for the whole read, and a
+    // second reader that finds the slot empty allocates its own buffer, as
+    // Bitcoin Core's does. The buffer goes back to the slot once it is
+    // parsed, so the next read reuses it; a read that throws leaves the slot
+    // empty and the next read allocates one.
+    std::vector<uint8_t> buffer;
+    {
+        std::lock_guard<std::mutex> lock(m_read_buffer_mutex);
+        buffer = std::exchange(m_read_buffer, std::vector<uint8_t>{});
+    }
+    ReadRecord(m_block_files, m_params.MessageStart(), pos, 0, MAX_BLOCK_SIZE, buffer);
+    Block block = Parse<Block>(buffer, pos, "the block");
+    {
+        // Put the buffer back if it is the larger of the two, so the next
+        // read reuses the biggest one and a large block is not allocated
+        // again.
+        std::lock_guard<std::mutex> lock(m_read_buffer_mutex);
+        if (buffer.capacity() > m_read_buffer.capacity()) {
+            m_read_buffer = std::move(buffer);
+        }
+    }
     const uint256 hash = block.header.GetHash();
     if (!CheckProofOfWork(hash, block.header.bits, m_params.GetConsensus())) {
         throw BlockFileError{"the block at " + Describe(pos) + " fails its proof of work"};

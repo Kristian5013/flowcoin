@@ -23,6 +23,7 @@
 #include <undo.h>
 #include <util/obfuscation.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -34,6 +35,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 using namespace flow;
@@ -266,6 +268,48 @@ FLOW_TEST(blockstorage, read_buffer_reused_across_sizes)
     FLOW_CHECK(Ser(manager.ReadBlock(small_pos)) == Ser(small));
     FLOW_CHECK(Ser(manager.ReadBlock(big_pos)) == Ser(big));
     FLOW_CHECK(Ser(manager.ReadBlock(small_pos)) == Ser(small));
+}
+
+FLOW_TEST(blockstorage, read_block_from_many_threads)
+{
+    // ReadBlock takes the manager's spare buffer from its slot under a small
+    // mutex, reads and parses without the lock, and puts the buffer back if
+    // it is the larger, so any thread may read a block. A second reader that
+    // finds the slot empty allocates its own buffer, as Bitcoin Core's does.
+    // Without the slot the buffer would be shared and two reads would mix one
+    // block's bytes onto another's; here several threads read blocks of
+    // different sizes at once, each checking it comes back whole.
+    const auto params = ChainParams::RegTest();
+    const TempDir dir{"blockstorage_threads"};
+    BlockManager manager{*params, {.blocks_dir = dir.Path()}};
+    std::vector<FlatFilePos> positions;
+    std::vector<std::vector<uint8_t>> serialized;
+    int height = 0;
+    for (size_t extra : {0uz, 3uz, 12uz, 40uz}) {
+        const Block block = MakeBlock(*params, 1000 + extra, extra);
+        positions.push_back(manager.WriteBlock(block, height));
+        serialized.push_back(Ser(block));
+        ++height;
+    }
+    std::atomic<int> wrong{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 8; ++t) {
+        threads.emplace_back([&] {
+            for (int round = 0; round < 40; ++round) {
+                for (size_t i = 0; i < positions.size(); ++i) {
+                    try {
+                        if (Ser(manager.ReadBlock(positions[i])) != serialized[i]) {
+                            wrong.fetch_add(1);
+                        }
+                    } catch (const BlockFileError&) {
+                        wrong.fetch_add(1); // a mixed buffer did not parse
+                    }
+                }
+            }
+        });
+    }
+    for (std::thread& thread : threads) thread.join();
+    FLOW_CHECK_EQUAL(wrong.load(), 0);
 }
 
 FLOW_TEST(blockstorage, block_read_failures)

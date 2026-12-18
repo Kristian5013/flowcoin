@@ -1375,11 +1375,14 @@ than asks for gigabytes. A block must take up its record to the byte, which
 Bitcoin Core does not check, meet its target and, when asked, have the hash
 expected; undo data must match its checksum and take up its record to the
 byte. A failure is a `BlockFileError` that names its reason, where Bitcoin
-Core logs the reason and returns false. ReadRawBlock and ReadBlockUndo only
-read files, into buffers of their own, and may run on any thread; ReadBlock
-reads into a buffer the manager keeps and reuses, so it, and the writes and
-flushes, are serialized by the caller, as cs_main serializes them in
-Bitcoin Core.
+Core logs the reason and returns false. Reads run on any thread: ReadRawBlock
+and ReadBlockUndo read into buffers of their own, and ReadBlock takes the
+manager's spare buffer from a slot under its own small mutex, reads and
+parses without the lock, and puts the buffer back if it is the larger, so a
+block is read without cs_main, as Bitcoin Core's is — a peer's block, an RPC
+call, the index thread — and a second reader that finds the slot empty simply
+allocates its own buffer. Writes and flushes are serialized by the caller, as
+cs_main serializes them in Bitcoin Core.
 
 On the core of section 3.1, with the files in memory, a full block takes
 about 0.12 s to write to its file and 68 ms to read back raw, as for a
@@ -1402,8 +1405,10 @@ file grown sparse past it included; the move to the next file at the limit,
 a block larger than a file, and the cutting back of the files left behind,
 with the undo data keeping up and lagging; that reading a big block, then a
 small one, then a big one again, each comes back whole from the buffer the
-manager reuses; and flushing. 39 typical slips in this code were introduced
-one at a time, and each was caught.
+manager reuses; that several threads reading different blocks at once each
+come back whole, the buffer going through its slot under the mutex; and
+flushing. 42 typical slips in this code were introduced one at a time, and
+each was caught.
 
 The block index database, `blocks/index`, holds Bitcoin Core's records:
 
