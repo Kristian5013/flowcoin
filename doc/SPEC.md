@@ -1840,6 +1840,8 @@ typical slips — IPv4 grouped by /8 instead of /16, GetAddr ignoring the
 max_addresses cap, Size ignoring the new/tried filter, and Good not moving an
 address to the tried table — were introduced one at a time, and each was caught.
 
+Implementation: the message framing is CMessageHeader, NetMsgType, MessageChecksum, FrameMessage and ParseMessage in `src/protocol.{h,cpp}`, the same `flowcoin_net` library, after Bitcoin Core's CMessageHeader and NetMsgType. The 24-byte header — four magic bytes, a twelve-byte type, the length, and the checksum — serialises field by field, and the checksum is the leading bytes of the payload's cSHAKE256 under the "FLC/msg" domain separator, in place of Core's leading bytes of a double SHA-256. FrameMessage and ParseMessage wrap that into a tested round trip: frame a message, parse it back, and reject a wrong magic, a truncated buffer, or a mismatched checksum. 4 typical slips — the checksum under the wrong domain separator, the checksum announced but not enforced, the announced payload length off by one, and the payload left out of the framed message — were introduced one at a time, and each was caught.
+
 ## 6. Software components
 
 `flowcoind` (node), `flowcoin-cli`, `flowcoin-qt` (Qt 6 GUI), `flowcoin-wallet`,

@@ -103,12 +103,13 @@ target_link_libraries(flowcoin_node PUBLIC flowcoin_chainstate flowcoin_consensu
 # The P2P network (SPEC, section 5): the address types the addrman and the peer
 # messages are built on (netaddress), the address manager that decides whom to
 # connect to (addrman), and the BIP-324 transport under a peer connection — the
-# ML-KEM-768 handshake and the packet cipher of BIP 324, as Bitcoin Core's
-# bip324.cpp does.
+# The network layer: the BIP 324 transport, the address types, the address
+# manager, and the message framing — as Bitcoin Core's net/ files do.
 add_library(flowcoin_net STATIC
   addrman.cpp
   bip324.cpp
   netaddress.cpp
+  protocol.cpp
 )
 target_include_directories(flowcoin_net PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(flowcoin_net PUBLIC flowcoin_util flowcoin_crypto PRIVATE flowcoin_warnings)

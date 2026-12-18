@@ -5,12 +5,21 @@
 #ifndef FLOWCOIN_PROTOCOL_H
 #define FLOWCOIN_PROTOCOL_H
 
+#include <crypto/sha3.h>
+#include <kernel/chainparams.h>
 #include <netaddress.h>
 #include <serialize.h>
 #include <util/time.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <limits>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace flow::net {
 
@@ -80,6 +89,122 @@ public:
                && static_cast<const CService&>(a) == static_cast<const CService&>(b);
     }
 };
+
+/**
+ * The header that starts every message on the wire: four magic bytes naming
+ * the chain, a twelve-byte message type, the payload length, and a checksum
+ * over the payload. After Bitcoin Core's CMessageHeader.
+ */
+class CMessageHeader
+{
+public:
+    static constexpr size_t MESSAGE_START_SIZE = 4;
+    static constexpr size_t MESSAGE_TYPE_SIZE = 12;
+    static constexpr size_t MESSAGE_SIZE_SIZE = 4;
+    static constexpr size_t CHECKSUM_SIZE = 4;
+    static constexpr size_t MESSAGE_SIZE_OFFSET = MESSAGE_START_SIZE + MESSAGE_TYPE_SIZE;
+    static constexpr size_t CHECKSUM_OFFSET = MESSAGE_SIZE_OFFSET + MESSAGE_SIZE_SIZE;
+    static constexpr size_t HEADER_SIZE =
+        MESSAGE_START_SIZE + MESSAGE_TYPE_SIZE + MESSAGE_SIZE_SIZE + CHECKSUM_SIZE;
+
+    CMessageHeader() = default;
+
+    /** A header for the given magic, message type and payload size. A type
+     *  longer than MESSAGE_TYPE_SIZE is truncated to it. */
+    CMessageHeader(MessageStartChars magic, std::string_view type, uint32_t size);
+
+    /** The message type as a string, up to the first NUL. */
+    std::string GetMessageType() const;
+
+    /** Whether the message type is one this node knows. */
+    bool IsMessageTypeValid() const;
+
+    template <typename Stream>
+    void Serialize(Stream& s) const
+    {
+        flow::Serialize(s, pchMessageStart);
+        for (const char c : m_msg_type)
+            flow::Serialize(s, static_cast<uint8_t>(c));
+        flow::Serialize(s, nMessageSize);
+        for (const uint8_t b : pchChecksum)
+            flow::Serialize(s, b);
+    }
+
+    template <typename Stream>
+    void Unserialize(Stream& s)
+    {
+        flow::Unserialize(s, pchMessageStart);
+        for (char& c : m_msg_type) {
+            uint8_t b{};
+            flow::Unserialize(s, b);
+            c = static_cast<char>(b);
+        }
+        flow::Unserialize(s, nMessageSize);
+        for (uint8_t& b : pchChecksum)
+            flow::Unserialize(s, b);
+    }
+
+    MessageStartChars pchMessageStart{};
+    char m_msg_type[MESSAGE_TYPE_SIZE]{};
+    uint32_t nMessageSize{std::numeric_limits<uint32_t>::max()};
+    uint8_t pchChecksum[CHECKSUM_SIZE]{};
+};
+
+/** The protocol message types, after Bitcoin Core's NetMsgType. */
+namespace NetMsgType
+{
+inline constexpr const char* VERSION{"version"};
+inline constexpr const char* VERACK{"verack"};
+inline constexpr const char* ADDR{"addr"};
+inline constexpr const char* INV{"inv"};
+inline constexpr const char* GETDATA{"getdata"};
+inline constexpr const char* GETBLOCKS{"getblocks"};
+inline constexpr const char* GETHEADERS{"getheaders"};
+inline constexpr const char* HEADERS{"headers"};
+inline constexpr const char* TX{"tx"};
+inline constexpr const char* BLOCK{"block"};
+inline constexpr const char* NOTFOUND{"notfound"};
+inline constexpr const char* PING{"ping"};
+inline constexpr const char* PONG{"pong"};
+inline constexpr const char* GETADDR{"getaddr"};
+inline constexpr const char* MEMPOOL{"mempool"};
+inline constexpr const char* FEEFILTER{"feefilter"};
+inline constexpr const char* SENDHEADERS{"sendheaders"};
+inline constexpr const char* SENDCMPCT{"sendcmpct"};
+inline constexpr const char* CMPCTBLOCK{"cmpctblock"};
+inline constexpr const char* GETBLOCKTXN{"getblocktxn"};
+inline constexpr const char* BLOCKTXN{"blocktxn"};
+inline constexpr const char* MERKLEBLOCK{"merkleblock"};
+inline constexpr const char* FILTERLOAD{"filterload"};
+inline constexpr const char* FILTERADD{"filteradd"};
+inline constexpr const char* FILTERCLEAR{"filterclear"};
+} // namespace NetMsgType
+
+/**
+ * The 4-byte checksum a message header carries: the leading bytes of the
+ * payload's cSHAKE256 under the "FLC/msg" domain separator, in place of Core's
+ * leading bytes of a double SHA-256.
+ */
+std::array<uint8_t, CMessageHeader::CHECKSUM_SIZE> MessageChecksum(std::span<const uint8_t> payload);
+
+/** One message read off the wire: its type and payload. */
+struct ParsedMessage
+{
+    std::string type;
+    std::vector<uint8_t> payload;
+};
+
+/** The wire bytes of one message: the header, the payload's checksum, and the
+ *  payload. */
+std::vector<uint8_t> FrameMessage(MessageStartChars magic, std::string_view type,
+                                  std::span<const uint8_t> payload);
+
+/**
+ * Read one message off the wire. Returns nullopt when the buffer holds fewer
+ * than a header plus the announced payload, when the magic does not match, or
+ * when the checksum does not.
+ */
+std::optional<ParsedMessage> ParseMessage(MessageStartChars magic, std::span<const uint8_t> buf);
 
 } // namespace flow::net
 
