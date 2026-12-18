@@ -1847,17 +1847,20 @@ Implementation: the version message that opens a connection is `CVersion` in
 the same order as Core's `PushNodeVersion` sends and its handler reads them:
 the protocol version, the services, the time, the two addresses, the nonce
 that detects a connection back to ourselves, the user agent, the best known
-height, and the relay flag of BIP 37. Two deviations, both FlowCoin's: the
-addresses are `CAddress`, which carries the time it was last seen, where
-Core's version message sends the addresses without theirs; and the integers
-are fixed-width little-endian, the user agent a CompactSize length and its
-bytes, as section 3.4 describes, where Core varints the protocol version,
-the time, the nonce and the height. One guard is Core's own on the reading
-side: a negative time clamps to the epoch as Core's handler clamps it, and a
-user agent above `MAX_SUBVERSION_LENGTH` — Core's 256 — throws as Core's
-LIMITED_STRING does. The known-answer test pins the 128 bytes of a full
-message field by field, and a negative start height pins the height's
-signedness. Seven typical slips — the version time serialised as zero, the
+height, and the relay flag of BIP 37. One deviation, FlowCoin's: the two
+addresses are `CAddress` — the address step's BIP155 encoding, carrying the
+time it was last seen — where Core's version message sends each address as
+bare service bits plus a fixed-width V1 address, without a time. The rest
+matches Core's wire in kind: fixed-width little-endian integers — Core's
+bare integers serialize that way, `ser_writedata32` and its kin, which is
+why its handler reads the protocol version, the time, the nonce and the
+height bare — the user agent a CompactSize length and its bytes, and a
+one-byte relay flag, as section 3.4 describes. Core's own reading-side
+guards are kept: a negative time clamps to the epoch as Core's handler
+clamps it, and a user agent above `MAX_SUBVERSION_LENGTH` — Core's 256 —
+throws as Core's LIMITED_STRING does. The known-answer test pins the 128
+bytes of a full message field by field, and a negative start height pins the
+height's signedness. Seven typical slips — the version time serialised as zero, the
 nonce serialised as zero, the relay flag serialised as always true, the two
 addresses sent in the wrong order, the message time narrowed to 32 bits, a
 negative time left unclamped, and the user agent's length limit dropped —

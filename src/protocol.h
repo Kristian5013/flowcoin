@@ -187,11 +187,13 @@ inline constexpr size_t MAX_SUBVERSION_LENGTH{256};
  * The version message a peer sends at the start of a connection: what it
  * speaks, when, from where, and how to reach it. After Bitcoin Core's version
  * message — the same fields in the same order, as Core's PushNodeVersion and
- * its handler send and read them — with two deviations and one guard of
- * Core's own on the reading side. The two addresses are FlowCoin's CAddress,
- * which carries the time it was last seen, where Core's version message sends
- * the addresses without theirs; a negative time clamps to the epoch, as
- * Core's handler clamps it; and a user agent longer than
+ * its handler send and read them, and the same fixed-width little-endian
+ * integers, CompactSize user agent and one-byte relay flag, Core's bare
+ * integers serializing that way. One deviation, FlowCoin's: the two addresses
+ * are CAddress — the address step's encoding, carrying the time it was last
+ * seen — where Core's version message sends the addresses without theirs.
+ * Core's reading-side guards are kept: a negative time clamps to the epoch,
+ * as Core's handler clamps it, and a user agent longer than
  * MAX_SUBVERSION_LENGTH throws, as Core's LIMITED_STRING does.
  */
 class CVersion
