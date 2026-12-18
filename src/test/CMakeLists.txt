@@ -31,6 +31,7 @@ add_executable(test_flowcoin
   dbwrapper_tests.cpp
   flatfile_tests.cpp
   merkle_tests.cpp
+  netaddress_tests.cpp
   obfuscation_tests.cpp
   pow_tests.cpp
   random_tests.cpp

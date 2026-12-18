@@ -100,14 +100,16 @@ target_include_directories(flowcoin_node PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(flowcoin_node PUBLIC flowcoin_chainstate flowcoin_consensus flowcoin_db flowcoin_util
   PRIVATE flowcoin_warnings)
 
-# The P2P network (SPEC, section 5): the BIP-324 transport under a peer
+# The P2P network (SPEC, section 5): the address types the addrman and the peer
+# messages are built on (netaddress), and the BIP-324 transport under a peer
 # connection — the ML-KEM-768 handshake and the packet cipher of BIP 324, as
 # Bitcoin Core's bip324.cpp does.
 add_library(flowcoin_net STATIC
   bip324.cpp
+  netaddress.cpp
 )
 target_include_directories(flowcoin_net PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(flowcoin_net PUBLIC flowcoin_crypto PRIVATE flowcoin_warnings)
+target_link_libraries(flowcoin_net PUBLIC flowcoin_util flowcoin_crypto PRIVATE flowcoin_warnings)
 
 if(FLOWCOIN_BUILD_TESTS)
   add_subdirectory(test)

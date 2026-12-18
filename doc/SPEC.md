@@ -1809,6 +1809,18 @@ without the shared secret or without the transcript — were introduced one at
 a time, and each was caught by a known-answer test that pins the session id,
 the garbage terminators and the first packet's bytes.
 
+Implementation: the address types are in `src/netaddress.{h,cpp}`, in the same
+`flowcoin_net` library, after Bitcoin Core's `CNetAddr`, `CSubNet` and
+`CService`. The address bytes are a `std::vector` rather than Core's prevector,
+and serialisation is BIP155 only — the legacy fixed-width encoding and the
+stream parameters that choose between the two are gone, a new protocol having
+no pre-BIP155 file to read; an internal address, the hash of a DNS-seed name,
+is stored wrapped in IPv6 as Core stores it. 6 typical slips — IPv4 bytes
+emitted in reverse, the `.onion` and `.b32.i2p` suffixes dropped, the broadcast
+address counted as valid, RFC1918 private space counted as routable, and a
+subnet's netmask ORed instead of ANDed — were introduced one at a time, and
+each was caught.
+
 ## 6. Software components
 
 `flowcoind` (node), `flowcoin-cli`, `flowcoin-qt` (Qt 6 GUI), `flowcoin-wallet`,
