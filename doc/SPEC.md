@@ -1375,16 +1375,22 @@ than asks for gigabytes. A block must take up its record to the byte, which
 Bitcoin Core does not check, meet its target and, when asked, have the hash
 expected; undo data must match its checksum and take up its record to the
 byte. A failure is a `BlockFileError` that names its reason, where Bitcoin
-Core logs the reason and returns false. Reads only read files and may run on
-any thread; writes and flushes are serialized by the caller, as cs_main
-serializes them in Bitcoin Core.
+Core logs the reason and returns false. ReadRawBlock and ReadBlockUndo only
+read files, into buffers of their own, and may run on any thread; ReadBlock
+reads into a buffer the manager keeps and reuses, so it, and the writes and
+flushes, are serialized by the caller, as cs_main serializes them in
+Bitcoin Core.
 
 On the core of section 3.1, with the files in memory, a full block takes
 about 0.12 s to write to its file and 68 ms to read back raw, as for a
-peer; read back with its transactions parsed and checked it takes 155 ms,
-about 60 ms more than the parse alone, under 3% of its signatures. About
+peer; read back with its transactions parsed and checked it takes 118 ms,
+about 23 ms more than the parse alone, under 3% of its signatures. About
 40 ms of the raw read is the kernel handing over, zeroed, the 128 MB that
-the record is read into, which is never the memory the last read freed.
+the record is read into, which is never the memory the last read freed,
+since glibc mmaps anything past its 32 MiB threshold afresh. ReadBlock does
+not pay it: it reads into a buffer the manager keeps and reuses, grown to
+the largest block read and kept at that capacity. ReadRawBlock hands its
+buffer to the caller and so allocates its own.
 
 Implementation: `src/node/blockstorage.{h,cpp}`, and the message starts in
 `src/kernel/chainparams.cpp`. `src/test/blockstorage_tests.cpp` checks,
@@ -1394,8 +1400,10 @@ files; the block and undo records byte for byte, masked by position; each
 read failure above by its reason, a length beyond the largest block in a
 file grown sparse past it included; the move to the next file at the limit,
 a block larger than a file, and the cutting back of the files left behind,
-with the undo data keeping up and lagging; and flushing. 34 typical slips
-in this code were introduced one at a time, and each was caught.
+with the undo data keeping up and lagging; that reading a big block, then a
+small one, then a big one again, each comes back whole from the buffer the
+manager reuses; and flushing. 39 typical slips in this code were introduced
+one at a time, and each was caught.
 
 The block index database, `blocks/index`, holds Bitcoin Core's records:
 

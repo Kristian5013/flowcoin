@@ -181,8 +181,8 @@ void WriteRecord(const FlatFileSeq& files, const MessageStartChars& message_star
 /** The data of the record whose data is at data_pos, and the trailer bytes
  *  after it. The length is checked against max_size and against the file
  *  before anything is allocated for it, so that a rotted length fails. */
-std::vector<uint8_t> ReadRecord(const FlatFileSeq& files, const MessageStartChars& message_start,
-                                const FlatFilePos& data_pos, size_t trailer, uint64_t max_size)
+void ReadRecord(const FlatFileSeq& files, const MessageStartChars& message_start,
+                const FlatFilePos& data_pos, size_t trailer, uint64_t max_size, std::vector<uint8_t>& buffer)
 {
     if (data_pos.IsNull() || data_pos.pos < STORAGE_HEADER_BYTES) {
         throw BlockFileError{"no record has its data at " + Describe(data_pos)};
@@ -203,9 +203,12 @@ std::vector<uint8_t> ReadRecord(const FlatFileSeq& files, const MessageStartChar
         if (ec || size > max_size || uint64_t{data_pos.pos} + size + trailer > file_size) {
             throw BlockFileError{"the record at " + Describe(record) + " runs past its file"};
         }
-        std::vector<uint8_t> data(size + trailer);
-        file.read(data);
-        return data;
+        // Resizing the caller's buffer reuses its allocation whenever it is
+        // large enough, so a big block is not handed out and zeroed by the
+        // kernel on every read: the buffer grows to the largest record read
+        // and its capacity stays there.
+        buffer.resize(size + trailer);
+        file.read(buffer);
     } catch (const std::ios_base::failure& e) {
         throw BlockFileError{"cannot read the record at " + Describe(record) + ": " + e.what()};
     }
@@ -488,12 +491,16 @@ FlatFilePos BlockManager::WriteBlock(const Block& block, int height)
 
 std::vector<uint8_t> BlockManager::ReadRawBlock(const FlatFilePos& pos) const
 {
-    return ReadRecord(m_block_files, m_params.MessageStart(), pos, 0, MAX_BLOCK_SIZE);
+    std::vector<uint8_t> data;
+    ReadRecord(m_block_files, m_params.MessageStart(), pos, 0, MAX_BLOCK_SIZE, data);
+    return data;
 }
 
 Block BlockManager::ReadBlock(const FlatFilePos& pos, const std::optional<uint256>& expected_hash) const
 {
-    Block block = Parse<Block>(ReadRawBlock(pos), pos, "the block");
+    // Read into the manager's reused buffer, not a fresh one per block.
+    ReadRecord(m_block_files, m_params.MessageStart(), pos, 0, MAX_BLOCK_SIZE, m_read_buffer);
+    Block block = Parse<Block>(m_read_buffer, pos, "the block");
     const uint256 hash = block.header.GetHash();
     if (!CheckProofOfWork(hash, block.header.bits, m_params.GetConsensus())) {
         throw BlockFileError{"the block at " + Describe(pos) + " fails its proof of work"};
@@ -532,8 +539,9 @@ FlatFilePos BlockManager::WriteBlockUndo(const BlockUndo& undo, const uint256& p
 
 BlockUndo BlockManager::ReadBlockUndo(const FlatFilePos& pos, const uint256& prev_hash) const
 {
-    const std::vector<uint8_t> record =
-        ReadRecord(m_undo_files, m_params.MessageStart(), pos, uint256::SIZE, std::numeric_limits<uint32_t>::max());
+    std::vector<uint8_t> record;
+    ReadRecord(m_undo_files, m_params.MessageStart(), pos, uint256::SIZE, std::numeric_limits<uint32_t>::max(),
+               record);
     const std::span<const uint8_t> data = std::span{record}.first(record.size() - uint256::SIZE);
     const uint256 checksum{std::span{record}.last<uint256::SIZE>()};
     if (UndoChecksum(prev_hash, data) != checksum) {

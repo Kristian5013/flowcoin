@@ -181,9 +181,10 @@ struct BlockIndexWorkComparator {
  * cSHAKE256(S = "FLC/undo") of the parent block's hash and the data. The
  * block index lives in memory, every block under its hash, and the blocks
  * and files changed since its last write go to the block index database,
- * blocks/index, with the next. Reads of the files only read files and may
- * run on any thread; everything else must be serialized by the caller, as
- * cs_main serializes it in Bitcoin Core.
+ * blocks/index, with the next. ReadRawBlock and ReadBlockUndo only read
+ * files, into buffers of their own, and may run on any thread; ReadBlock
+ * reads into a buffer the manager reuses, so it, and everything else, must
+ * be serialized by the caller, as cs_main serializes it in Bitcoin Core.
  */
 class BlockManager
 {
@@ -327,6 +328,11 @@ private:
         int undo_height{0};
     };
     Cursor m_cursor;
+    /** The buffer ReadBlock reads a block into, reused from read to read, so
+     *  that a large block is not allocated and zeroed by the kernel every
+     *  time: it grows to the largest block read and keeps its capacity.
+     *  ReadBlock is serialized by the caller, as the class comment says. */
+    mutable std::vector<uint8_t> m_read_buffer;
 };
 
 } // namespace flow::node

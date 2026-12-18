@@ -248,6 +248,26 @@ FLOW_TEST(blockstorage, block_records)
     FLOW_CHECK_EQUAL(info->time_last, genesis.header.time + 600);
 }
 
+FLOW_TEST(blockstorage, read_buffer_reused_across_sizes)
+{
+    // ReadBlock reads into one buffer the manager keeps and reuses, so a big
+    // block, then a small one, then a big one again must each come back whole:
+    // the buffer shrinks to the small record and grows back, with nothing of
+    // the previous block left in front of the next.
+    const auto params = ChainParams::RegTest();
+    const TempDir dir{"blockstorage_buffer_reuse"};
+    BlockManager manager{*params, {.blocks_dir = dir.Path()}};
+    const Block small = MakeBlock(*params, 1000, 0);
+    const Block big = MakeBlock(*params, 2000, 40);
+    FLOW_CHECK(Ser(small).size() < Ser(big).size());
+    const FlatFilePos small_pos = manager.WriteBlock(small, 1);
+    const FlatFilePos big_pos = manager.WriteBlock(big, 2);
+    FLOW_CHECK(Ser(manager.ReadBlock(big_pos)) == Ser(big));
+    FLOW_CHECK(Ser(manager.ReadBlock(small_pos)) == Ser(small));
+    FLOW_CHECK(Ser(manager.ReadBlock(big_pos)) == Ser(big));
+    FLOW_CHECK(Ser(manager.ReadBlock(small_pos)) == Ser(small));
+}
+
 FLOW_TEST(blockstorage, block_read_failures)
 {
     // A read fails rather than give back what is not the block written
