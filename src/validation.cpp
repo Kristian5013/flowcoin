@@ -443,6 +443,69 @@ void Chainstate::PopulateBlockIndexCandidates()
     }
 }
 
+VerifyDBResult VerifyDB(Chainstate& chainstate, const consensus::Params& params, CoinsView& coinsview, int check_level,
+                        int check_depth)
+{
+    AssertLockHeld(cs_main);
+    const Chain& chain = chainstate.m_chain;
+    if (chain.Tip() == nullptr || chain.Tip()->pprev == nullptr) return VerifyDBResult::SUCCESS;
+    if (check_depth <= 0 || check_depth > chain.Height()) check_depth = chain.Height();
+    const node::BlockManager& blockman = chainstate.m_blockman;
+    CoinsViewCache coins{&coinsview};
+    const BlockIndex* index = chain.Tip();
+    bool unclean = false;
+    bool skipped_l3_checks = false;
+    try {
+        for (; index->pprev != nullptr && index->height > chain.Height() - check_depth; index = index->pprev) {
+            // Level 0: the block reads back, as the block its index names.
+            const Block block = blockman.ReadBlock(*index);
+            // Level 1: its transactions are whole, as its merkle root says.
+            BlockValidationState state;
+            if (check_level >= 1 && !CheckBlock(block, state, params)) return VerifyDBResult::CORRUPTED_BLOCK_DB;
+            // Level 2: its undo data reads back and matches its checksum.
+            BlockUndo undo;
+            if (check_level >= 2) undo = blockman.ReadBlockUndo(*index);
+            // Level 3: it comes off the UTXO set cleanly, while there is
+            // memory for the coins taken off.
+            if (check_level >= 3) {
+                if (coins.DynamicMemoryUsage() + chainstate.CoinsTip().DynamicMemoryUsage() <=
+                    chainstate.m_coins_tip_cache_size_bytes) {
+                    assert(coins.GetBestBlock() == index->GetBlockHash());
+                    switch (DisconnectBlock(block, *index, undo, coins)) {
+                    case DisconnectResult::OK:
+                        break;
+                    case DisconnectResult::UNCLEAN:
+                        // The blocks below are checked too, as in Bitcoin Core.
+                        unclean = true;
+                        break;
+                    case DisconnectResult::FAILED:
+                        return VerifyDBResult::CORRUPTED_BLOCK_DB;
+                    }
+                } else {
+                    skipped_l3_checks = true;
+                }
+            }
+        }
+        if (unclean) return VerifyDBResult::CORRUPTED_BLOCK_DB;
+        // Level 4: the blocks taken off connect again, up to the tip.
+        if (check_level >= 4 && !skipped_l3_checks) {
+            while (index != chain.Tip()) {
+                index = chain.Next(*index);
+                const Block block = blockman.ReadBlock(*index);
+                BlockUndo undo;
+                BlockValidationState state;
+                if (!ConnectBlock(block, *index, coins, undo, params, state)) {
+                    return VerifyDBResult::CORRUPTED_BLOCK_DB;
+                }
+            }
+        }
+    } catch (const node::BlockFileError&) {
+        // A block or undo data that cannot be read or does not check out.
+        return VerifyDBResult::CORRUPTED_BLOCK_DB;
+    }
+    return skipped_l3_checks ? VerifyDBResult::SKIPPED_L3_CHECKS : VerifyDBResult::SUCCESS;
+}
+
 bool Chainstate::ConnectTip(BlockValidationState& state, BlockIndex* index, std::shared_ptr<const Block> block)
 {
     AssertLockHeld(cs_main);

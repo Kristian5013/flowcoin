@@ -1687,6 +1687,54 @@ rather than at it, a time drawn to the microsecond; and blocks at
 for a block whose transactions and every ancestor's are counted is at
 `BLOCK_VALID_TRANSACTIONS` unless it failed.
 
+Before it moves the tip, a node checks the last blocks of its chain as
+Bitcoin Core's does (VerifyLoadedChainstate and VerifyDB): the last 6 at
+level 3, unless told otherwise (Bitcoin Core's `-checkblocks` and
+`-checklevel`). Each level adds to the checks of the one below: level 0
+reads each block back from its block file, as the block its index names;
+level 1 runs CheckBlock on it, which a damaged transaction fails; level 2
+reads its undo data back and checks its checksum; level 3 takes the blocks
+off the UTXO set's database, one after another in a cache over it, and
+fails if one does not come off cleanly; level 4 connects them again, their
+witnesses verified. The genesis block, never connected, is not checked.
+Level 3 takes a block off only while that cache and the cache of the UTXO
+set together use no more memory than the latter was given; the blocks past
+that stay on and level 4 is skipped, which fails the start when every
+check was asked for (a Bitcoin Core node asks for them when told
+`-checklevel` or `-checkblocks`) and passes it otherwise. A tip more than
+two hours past the node's clock fails the start too, as in Bitcoin Core,
+the clock perhaps to blame rather than the databases. A UTXO set that is
+new is not checked. The verdict comes back as a status, as Bitcoin Core's
+does, rather than thrown, so that a caller can tell a failure that
+rebuilding the databases may put right from a lack of memory; coins that
+cannot be read are a `DBError`. Bitcoin Core passes a block without undo
+data at level 2, as pruning or a snapshot may leave one; FlowCoin, with
+neither, keeps the undo data of every block of the chain but the genesis
+block, and fails a block without it.
+
+Implementation: `VerifyDB` in `src/validation.{h,cpp}` and
+`VerifyLoadedChainstate` in `src/node/chainstate.{h,cpp}`.
+`src/test/validation_verifydb_tests.cpp` checks, on mined regtest blocks
+that spend coins: damage that each level finds and the levels below it
+miss, a block's header, its coinbase and its undo data damaged on disk, a
+block whose index points at another block's data or lost its undo data, a
+UTXO set without a coin the tip made, and undo data written again, with
+its checksum, with a spent coin worth less, which only level 4 finds while
+the block that made the coin stays on; a UTXO set that disagrees with the
+blocks in each way that keeps a block from coming off cleanly; the depth,
+at its bound, down to the first block and never the genesis block; the
+memory of level 3, at its bound to the byte, before the tip and before the
+sixth block down; a node's start, at the default depth and level, a tip
+from the future, at its bound to the second, and a new UTXO set; and coins
+behind the tip, which abort, or that cannot be read, which throw.
+47 typical slips in this code were introduced one at a time. The tests
+catch the 42 that change a result; each of the other 5 takes out one of
+two checks that cover the same case: the depth's bound at the tip's
+height, or the walk's stop above the genesis block; the return for a
+chain of the genesis block alone, which the walk and level 4 pass over
+anyway; and, at the start, the check for a new UTXO set, or for a tip, for
+after LoadChainstate a UTXO set is new exactly when there is no tip.
+
 ## 5. P2P network
 
 - Transport: ML-KEM-768 handshake (initiator sends the encapsulation key,

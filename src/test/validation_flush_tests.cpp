@@ -47,14 +47,6 @@ using namespace std::chrono_literals;
 
 namespace {
 
-/** The standard caches, with bytes of memory for the cache of the UTXO set. */
-kernel::CacheSizes CoinsCache(size_t bytes)
-{
-    kernel::CacheSizes sizes{kernel::DEFAULT_KERNEL_CACHE};
-    sizes.coins = bytes;
-    return sizes;
-}
-
 /** Add the n-th of a run of coins that no block made to cache. */
 void AddTestCoin(CoinsViewCache& cache, uint32_t n)
 {

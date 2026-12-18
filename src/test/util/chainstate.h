@@ -5,7 +5,7 @@
 // A node's chainstate for the tests of validation: regtest blocks taken in
 // as a peer's, in a data directory of the test's own, which the node can be
 // stopped and started on again or crash on; the UTXO set that the chain's
-// blocks make, to check the node's against; and blocks damaged on disk.
+// blocks make, to check the node's against; and block files damaged on disk.
 
 #ifndef FLOWCOIN_TEST_UTIL_CHAINSTATE_H
 #define FLOWCOIN_TEST_UTIL_CHAINSTATE_H
@@ -48,6 +48,14 @@ namespace flow::test {
 
 using Coins = std::map<OutPoint, Coin>;
 
+/** The standard caches, with bytes of memory for the cache of the UTXO set. */
+inline kernel::CacheSizes CoinsCache(size_t bytes)
+{
+    kernel::CacheSizes sizes{kernel::DEFAULT_KERNEL_CACHE};
+    sizes.coins = bytes;
+    return sizes;
+}
+
 /** The caches of a TestNode, and what its UTXO set's database is opened
  *  with. Outside the class, whose default argument it is. */
 struct TestNodeOptions {
@@ -68,8 +76,18 @@ public:
         Start();
     }
 
+    /** What the node starts with from its next start on. */
+    void SetOptions(Options options) { m_options = std::move(options); }
+    /** What the chainstate is loaded and checked with: as a Bitcoin Core
+     *  node told neither -checkblocks nor -checklevel checks it, the last 6
+     *  blocks at level 3, as far as the cache of the UTXO set has room. */
+    node::ChainstateLoadOptions LoadOptions() const
+    {
+        return {.coins_db = m_options.coins_db, .require_full_verification = false};
+    }
+
     /** Load the chainstate the data directory holds, as a node does when it
-     *  starts (node::LoadChainstate), without moving the tip. */
+     *  starts (node::LoadChainstate), without checking it or moving the tip. */
     void Load()
     {
         const kernel::CacheSizes& caches = m_options.cache_sizes;
@@ -77,13 +95,16 @@ public:
             ChainstateManager::Options{.chainparams = RegTest(), .datadir = DataDir(), .check_block_index = true},
             node::BlockManager::Options{.blocks_dir = BlocksDir(),
                                         .block_tree_db = DBWrapper::Options::ForCache(caches.block_tree_db)});
-        node::LoadChainstate(*m_chainman, caches, m_options.coins_db);
+        node::LoadChainstate(*m_chainman, caches, LoadOptions());
     }
-    /** Load the chainstate and move the tip to the best candidate, as a
-     *  node starts. */
+    /** Load the chainstate, check its last blocks (VerifyLoadedChainstate),
+     *  which must pass, and move the tip to the best candidate, as a node
+     *  starts. */
     void Start()
     {
         Load();
+        const auto [status, error] = node::VerifyLoadedChainstate(*m_chainman, LoadOptions());
+        FLOW_CHECK(status == node::ChainstateLoadStatus::SUCCESS && error.empty());
         Active().ActivateBestChain();
     }
     /** Write the chainstate to disk and close it, as a node stops. */
@@ -201,9 +222,31 @@ inline OutPoint CoinbaseOutput(const Block& block) { return OutPoint{block.trans
 
 inline OutPoint FirstOutput(const TransactionRef& tx) { return OutPoint{tx->GetTxid(), 0}; }
 
+/** Flip the lowest bit of the byte at offset in the file at path, as damage
+ *  on disk would; under the mask of a block or undo file, the same bit of
+ *  the data flips. A second call puts the bit back. */
+inline void FlipBit(const std::filesystem::path& path, std::streamoff offset)
+{
+    std::fstream file{path, std::ios::in | std::ios::out | std::ios::binary};
+    file.seekg(offset);
+    const int byte = file.get();
+    file.seekp(offset);
+    file.put(static_cast<char>(byte ^ 1));
+    FLOW_CHECK(file.good());
+}
+
+/** The block file, and the undo file, that hold block's data. */
+inline std::filesystem::path BlockFile(TestNode& node, const Block& block)
+{
+    return node.BlocksDir() / std::format("blk{:05}.dat", node.Index(block)->file);
+}
+inline std::filesystem::path UndoFile(TestNode& node, const Block& block)
+{
+    return node.BlocksDir() / std::format("rev{:05}.dat", node.Index(block)->file);
+}
+
 /** Flip a bit of block's coinbase program, which is Run(tag, 32), in its
- *  block file, as damage on disk would, its header left whole; the file's
- *  mask flips with it. A second call puts the bit back. */
+ *  block file, its header left whole. A second call puts the bit back. */
 inline void DamageOnDisk(TestNode& node, const Block& block, uint8_t tag)
 {
     std::vector<uint8_t> bytes;
@@ -211,15 +254,7 @@ inline void DamageOnDisk(TestNode& node, const Block& block, uint8_t tag)
     const Bytes program = Run(tag, 32);
     const auto at = std::ranges::search(bytes, program).begin();
     FLOW_CHECK(at != bytes.end());
-    const BlockIndex* const index = node.Index(block);
-    const auto offset = static_cast<std::streamoff>(index->data_pos) + (at - bytes.begin());
-    std::fstream file{node.BlocksDir() / std::format("blk{:05}.dat", index->file),
-                      std::ios::in | std::ios::out | std::ios::binary};
-    file.seekg(offset);
-    const int byte = file.get();
-    file.seekp(offset);
-    file.put(static_cast<char>(byte ^ 1));
-    FLOW_CHECK(file.good());
+    FlipBit(BlockFile(node, block), static_cast<std::streamoff>(node.Index(block)->data_pos) + (at - bytes.begin()));
 }
 
 } // namespace flow::test

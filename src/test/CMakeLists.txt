@@ -47,6 +47,7 @@ add_executable(test_flowcoin
   validation_flush_tests.cpp
   validation_replay_tests.cpp
   validation_tests.cpp
+  validation_verifydb_tests.cpp
   witness_tests.cpp
 )
 target_link_libraries(test_flowcoin PRIVATE

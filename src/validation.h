@@ -5,9 +5,9 @@
 // Validation (doc/SPEC.md, sections 3.6, 3.8 and 4), after Bitcoin Core's
 // validation.cpp: the rules a block must follow given the chain it extends,
 // the subsidy, connecting blocks to the UTXO set and taking them back off,
-// replaying blocks over a coins database that a flush cut short, and the
+// replaying blocks over a coins database that a flush cut short, the
 // chainstate, which takes headers and blocks in, moves the tip, and writes
-// itself to disk.
+// itself to disk, and the check of its last blocks.
 
 #ifndef FLOWCOIN_VALIDATION_H
 #define FLOWCOIN_VALIDATION_H
@@ -182,7 +182,54 @@ constexpr int64_t LargeCoinsCacheThreshold(int64_t total_space) noexcept
 inline constexpr std::chrono::minutes DATABASE_WRITE_INTERVAL_MIN{50};
 inline constexpr std::chrono::minutes DATABASE_WRITE_INTERVAL_MAX{70};
 
+/** How many blocks a node checks when it starts, the tip and those below
+ *  it, and how thoroughly (VerifyDB), unless told otherwise, as in Bitcoin
+ *  Core (-checkblocks, -checklevel). */
+inline constexpr int DEFAULT_CHECKBLOCKS{6};
+inline constexpr int DEFAULT_CHECKLEVEL{3};
+
+/** What VerifyDB found, after Bitcoin Core's VerifyDBResult. Bitcoin Core
+ *  has two more: one for an interrupt, which FlowCoin has no way to ask for
+ *  yet, and one for blocks whose data pruning or a snapshot left out, which
+ *  FlowCoin's chain never lacks. */
+enum class VerifyDBResult {
+    SUCCESS,            ///< every check passed
+    CORRUPTED_BLOCK_DB, ///< a check failed
+    SKIPPED_L3_CHECKS,  ///< the checks made passed, but the cache had no room for some of levels 3 and 4
+};
+
+class Chainstate;
 class ChainstateManager;
+
+/**
+ * Check the last check_depth blocks of chainstate's chain, from the tip
+ * down, against the block files and the UTXO set, after Bitcoin Core's
+ * CVerifyDB::VerifyDB; a depth of 0 or less, or past the tip's height,
+ * checks every block but the genesis block, which is never connected. Each
+ * level adds to the checks of those below it:
+ *
+ * - 0: the block reads back from its block file, as the block its index
+ *   names;
+ * - 1: it passes CheckBlock, which a damaged transaction fails;
+ * - 2: its undo data reads back and matches its checksum;
+ * - 3: the blocks come off coinsview cleanly (DisconnectBlock), one after
+ *   another in a cache over it, as long as that cache and the cache of the
+ *   UTXO set together use no more memory than InitCoinsCache gave the
+ *   latter, as in Bitcoin Core; the rest are not taken off;
+ * - 4: once every block came off, they connect again (ConnectBlock), their
+ *   witnesses verified.
+ *
+ * A level below 0 checks what 0 does, and one above 4 what 4 does; a chain
+ * of the genesis block alone, or none, has nothing to check. coinsview must
+ * stand at the tip, and its coins are left as they are. Bitcoin Core passes
+ * a block without undo data at level 2, as pruning or a snapshot may leave
+ * one; FlowCoin keeps the undo data of every block of the chain but the
+ * genesis block, so a block without it fails. Bitcoin Core logs which block
+ * failed and why; FlowCoin has no log yet. Throws DBError when coinsview
+ * cannot be read.
+ */
+[[nodiscard]] VerifyDBResult VerifyDB(Chainstate& chainstate, const consensus::Params& params, CoinsView& coinsview,
+                                      int check_level, int check_depth) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 /**
  * The chain the node follows, its UTXO set, and the blocks its tip may move
@@ -362,6 +409,8 @@ private:
     NodeClock::time_point m_next_write GUARDED_BY(cs_main){NodeClock::time_point::max()};
 
     friend ChainstateManager;
+    friend VerifyDBResult VerifyDB(Chainstate& chainstate, const consensus::Params& params, CoinsView& coinsview,
+                                   int check_level, int check_depth);
 };
 
 /**
