@@ -3,8 +3,10 @@
 // file LICENSE or https://opensource.org/license/mit
 
 // Tests of protocol.h: the CAddress serialisation round trip, the default and
-// clamped times, the service flags, and the message framing — the header round
-// trip, the type validity, and frame/parse with its checksum.
+// clamped times, the service flags, the message framing — the header round
+// trip, the type validity, and frame/parse with its checksum — and the version
+// message: its round trip, its exact wire bytes, the clamping of a negative
+// time and the user agent's length limit.
 
 #include <test/util/framework.h>
 
@@ -155,6 +157,113 @@ FLOW_TEST(protocol, checksum_known_answer)
     FLOW_CHECK(MessageChecksum(payload) == checksum);
     const std::vector<uint8_t> other{uint8_t{1}, uint8_t{2}, uint8_t{3}, uint8_t{4}, uint8_t{6}};
     FLOW_CHECK(MessageChecksum(other) != checksum);
+}
+
+FLOW_TEST(protocol, version_message_round_trip)
+{
+    CNetAddr onion;
+    FLOW_CHECK(onion.SetSpecial("pg6mmjiyjmcrsslvykfwnntlaru7p5svn6y2ymmju6nubxndf4pscryd.onion"));
+    CVersion version;
+    version.protover = 1;
+    version.services = static_cast<uint64_t>(NODE_NETWORK);
+    version.time = NodeSeconds{std::chrono::seconds{1700000000}};
+    version.addr_recv = CAddress{CService(onion, 8333), NODE_NETWORK};
+    version.addr_from = CAddress{CService{}, NODE_NONE};
+    version.nonce = 0xdeadbeefcafebabeULL;
+    version.user_agent = "/FlowCoin:0.1/";
+    version.start_height = 1000;
+    version.relay = true;
+
+    const CVersion decoded = RoundTrip(version);
+    FLOW_CHECK_EQUAL(decoded.protover, int32_t{1});
+    FLOW_CHECK_EQUAL(decoded.services, static_cast<uint64_t>(NODE_NETWORK));
+    FLOW_CHECK(decoded.time == version.time);
+    FLOW_CHECK(decoded.addr_recv == version.addr_recv);
+    FLOW_CHECK(decoded.addr_from == version.addr_from);
+    FLOW_CHECK_EQUAL(decoded.nonce, 0xdeadbeefcafebabeULL);
+    FLOW_CHECK(decoded.user_agent == version.user_agent);
+    FLOW_CHECK_EQUAL(decoded.start_height, int32_t{1000});
+    FLOW_CHECK(decoded.relay == version.relay);
+
+    // The relay flag survives in both directions, not just when it is true.
+    version.relay = false;
+    FLOW_CHECK(!RoundTrip(version).relay);
+}
+
+FLOW_TEST(protocol, version_message_known_bytes)
+{
+    // Pins the field order and widths against the wire: the protocol version,
+    // the services, the time, the two addresses, the nonce, the user agent,
+    // the start height and the relay flag — the order Core's version message
+    // uses — each integer fixed-width little-endian, the user agent a
+    // CompactSize length and its bytes, as section 3.4 describes. A round
+    // trip alone cannot tell the two addresses apart when they are swapped on
+    // both sides; these bytes can.
+    CNetAddr onion;
+    FLOW_CHECK(onion.SetSpecial("pg6mmjiyjmcrsslvykfwnntlaru7p5svn6y2ymmju6nubxndf4pscryd.onion"));
+    CVersion version;
+    version.protover = 1;
+    version.services = static_cast<uint64_t>(NODE_NETWORK);
+    version.time = NodeSeconds{std::chrono::seconds{1700000000}};
+    version.addr_recv = CAddress{CService(onion, 8333), NODE_NETWORK};
+    version.addr_from = CAddress{CService{}, NODE_NONE};
+    version.nonce = 0xdeadbeefcafebabeULL;
+    version.user_agent = "/FlowCoin:0.1/";
+    version.start_height = 1000;
+    version.relay = true;
+
+    std::vector<uint8_t> bytes;
+    VectorWriter{bytes} << version;
+    FLOW_CHECK_EQUAL(bytes.size(), size_t{128});
+    const std::string expected =
+        "01000000"           // protover 1
+        "0100000000000000"   // services NODE_NETWORK
+        "00f1536500000000"   // time 1700000000
+        "00e1f5050100000000000000042079bcc625184b05194975c28b66b66b0469f7f655"
+        "6fb1ac3189a79b40dda32f1f8d20"  // addr_recv: the init time, the services, the torv3 address and port
+        "00e1f505"                      // addr_from: the init time
+        "0000000000000000"              // no services
+        "0210"                          // the unspecified address: its network and its 16 bytes
+        "000000000000000000000000000000000000"  // those 16 bytes and port 0
+        "bebafecaefbeadde"   // nonce
+        "0e2f466c6f77436f696e3a302e312f"  // the user agent, 14 bytes
+        "e8030000"           // start height 1000
+        "01";                // relay
+    FLOW_CHECK_EQUAL(HexStr(bytes), expected);
+
+    // A negative start height serialises as its two's-complement bytes, which
+    // pins the field's signedness: uint32_t would write the same bytes, but
+    // only an int32_t can hold the negative the round trip below reads back.
+    version.start_height = -1;
+    std::vector<uint8_t> negative;
+    VectorWriter{negative} << version;
+    FLOW_CHECK_EQUAL(HexStr(std::span<const uint8_t>{negative}.subspan(negative.size() - 5)),
+                     std::string{"ffffffff01"});
+    FLOW_CHECK_EQUAL(RoundTrip(version).start_height, int32_t{-1});
+}
+
+FLOW_TEST(protocol, version_message_negative_time_clamps_to_epoch)
+{
+    CVersion version;
+    version.time = NodeSeconds{std::chrono::seconds{-5}};
+    // A negative time clamps to the epoch on the reading side, as Core's
+    // version handler clamps it; the bytes themselves keep the negative.
+    std::vector<uint8_t> bytes;
+    VectorWriter{bytes} << version;
+    FLOW_CHECK_EQUAL(HexStr(std::span<const uint8_t>{bytes}.subspan(12, 8)),
+                     std::string{"fbffffffffffffff"});
+    FLOW_CHECK_EQUAL(TicksSinceEpoch<std::chrono::seconds>(RoundTrip(version).time), int64_t{0});
+}
+
+FLOW_TEST(protocol, version_message_user_agent_length_limited)
+{
+    CVersion version;
+    // A user agent at the limit round-trips; one above it throws, as Core's
+    // LIMITED_STRING does.
+    version.user_agent = std::string(MAX_SUBVERSION_LENGTH, '/');
+    FLOW_CHECK_EQUAL(RoundTrip(version).user_agent.size(), MAX_SUBVERSION_LENGTH);
+    version.user_agent = std::string(MAX_SUBVERSION_LENGTH + 1, '/');
+    FLOW_CHECK_THROWS(RoundTrip(version), DeserializeError);
 }
 
 } // namespace

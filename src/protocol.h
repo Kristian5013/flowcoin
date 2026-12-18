@@ -180,6 +180,78 @@ inline constexpr const char* FILTERADD{"filteradd"};
 inline constexpr const char* FILTERCLEAR{"filterclear"};
 } // namespace NetMsgType
 
+/** The longest user agent a version message carries, as Core's MAX_SUBVERSION_LENGTH. */
+inline constexpr size_t MAX_SUBVERSION_LENGTH{256};
+
+/**
+ * The version message a peer sends at the start of a connection: what it
+ * speaks, when, from where, and how to reach it. After Bitcoin Core's version
+ * message — the same fields in the same order, as Core's PushNodeVersion and
+ * its handler send and read them — with two deviations and one guard of
+ * Core's own on the reading side. The two addresses are FlowCoin's CAddress,
+ * which carries the time it was last seen, where Core's version message sends
+ * the addresses without theirs; a negative time clamps to the epoch, as
+ * Core's handler clamps it; and a user agent longer than
+ * MAX_SUBVERSION_LENGTH throws, as Core's LIMITED_STRING does.
+ */
+class CVersion
+{
+public:
+    /** The protocol version the sending peer speaks. */
+    int32_t protover{0};
+    /** The services the sending peer advertises. */
+    uint64_t services{0};
+    /** When the sending peer built this message. */
+    NodeSeconds time{};
+    /** The sending peer's view of the receiving peer's address. */
+    CAddress addr_recv{};
+    /** The sending peer's own address. */
+    CAddress addr_from{};
+    /** A nonce that detects a connection back to ourselves. */
+    uint64_t nonce{0};
+    /** The sending peer's user agent. */
+    std::string user_agent;
+    /** The sending peer's best known block height. */
+    int32_t start_height{0};
+    /** Whether the sending peer wants transactions relayed (BIP 37, as Core's fRelay). */
+    bool relay{false};
+
+    template <typename Stream>
+    void Serialize(Stream& s) const
+    {
+        flow::Serialize(s, protover);
+        flow::Serialize(s, services);
+        flow::Serialize(s, TicksSinceEpoch<std::chrono::seconds>(time));
+        addr_recv.Serialize(s);
+        addr_from.Serialize(s);
+        flow::Serialize(s, nonce);
+        flow::Serialize(s, user_agent);
+        flow::Serialize(s, start_height);
+        flow::Serialize(s, relay);
+    }
+
+    template <typename Stream>
+    void Unserialize(Stream& s)
+    {
+        flow::Unserialize(s, protover);
+        flow::Unserialize(s, services);
+        int64_t seconds;
+        flow::Unserialize(s, seconds);
+        // A negative time clamps to the epoch, as Core's handler clamps it.
+        if (seconds < 0) seconds = 0;
+        time = NodeSeconds{std::chrono::seconds{seconds}};
+        addr_recv.Unserialize(s);
+        addr_from.Unserialize(s);
+        flow::Unserialize(s, nonce);
+        flow::Unserialize(s, user_agent);
+        // A user agent longer than the limit throws, as Core's LIMITED_STRING does.
+        if (user_agent.size() > MAX_SUBVERSION_LENGTH)
+            throw DeserializeError{"user agent above MAX_SUBVERSION_LENGTH"};
+        flow::Unserialize(s, start_height);
+        flow::Unserialize(s, relay);
+    }
+};
+
 /**
  * The 4-byte checksum a message header carries: the leading bytes of the
  * payload's cSHAKE256 under the "FLC/msg" domain separator, in place of Core's

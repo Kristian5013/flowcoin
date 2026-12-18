@@ -1842,6 +1842,29 @@ address to the tried table — were introduced one at a time, and each was caugh
 
 Implementation: the message framing is CMessageHeader, NetMsgType, MessageChecksum, FrameMessage and ParseMessage in `src/protocol.{h,cpp}`, the same `flowcoin_net` library, after Bitcoin Core's CMessageHeader and NetMsgType. The 24-byte header — four magic bytes, a twelve-byte type, the length, and the checksum — serialises field by field, and the checksum is the leading bytes of the payload's cSHAKE256 under the "FLC/msg" domain separator, in place of Core's leading bytes of a double SHA-256. FrameMessage and ParseMessage wrap that into a tested round trip: frame a message, parse it back, and reject a wrong magic, a truncated buffer, or a mismatched checksum. 4 typical slips — the checksum under the wrong domain separator, the checksum announced but not enforced, the announced payload length off by one, and the payload left out of the framed message — were introduced one at a time, and each was caught.
 
+Implementation: the version message that opens a connection is `CVersion` in
+`src/protocol.h`, after Bitcoin Core's version message — the same fields in
+the same order as Core's `PushNodeVersion` sends and its handler reads them:
+the protocol version, the services, the time, the two addresses, the nonce
+that detects a connection back to ourselves, the user agent, the best known
+height, and the relay flag of BIP 37. Two deviations, both FlowCoin's: the
+addresses are `CAddress`, which carries the time it was last seen, where
+Core's version message sends the addresses without theirs; and the integers
+are fixed-width little-endian, the user agent a CompactSize length and its
+bytes, as section 3.4 describes, where Core varints the protocol version,
+the time, the nonce and the height. One guard is Core's own on the reading
+side: a negative time clamps to the epoch as Core's handler clamps it, and a
+user agent above `MAX_SUBVERSION_LENGTH` — Core's 256 — throws as Core's
+LIMITED_STRING does. The known-answer test pins the 128 bytes of a full
+message field by field, and a negative start height pins the height's
+signedness. Seven typical slips — the version time serialised as zero, the
+nonce serialised as zero, the relay flag serialised as always true, the two
+addresses sent in the wrong order, the message time narrowed to 32 bits, a
+negative time left unclamped, and the user agent's length limit dropped —
+were introduced one at a time, and each was caught; an eighth, the start
+height written as uint32_t, survives by construction, the wire's own:
+int32_t and uint32_t serialise to the same bytes.
+
 ## 6. Software components
 
 `flowcoind` (node), `flowcoin-cli`, `flowcoin-qt` (Qt 6 GUI), `flowcoin-wallet`,
