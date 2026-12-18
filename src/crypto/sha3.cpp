@@ -57,6 +57,78 @@ std::span<const uint8_t> AsBytes(std::string_view s) noexcept
     return {reinterpret_cast<const uint8_t*>(s.data()), s.size()};
 }
 
+/** XOR bytes into state j of WAYS lane-interleaved states, from its lane 0 on. */
+template <unsigned WAYS>
+void XorIntoWay(uint64_t* st, unsigned j, std::span<const uint8_t> bytes) noexcept
+{
+    size_t i = 0;
+    for (; i + 8 <= bytes.size(); i += 8) st[WAYS * (i / 8) + j] ^= ReadLE64(bytes.data() + i);
+    for (; i < bytes.size(); ++i) st[WAYS * (i / 8) + j] ^= static_cast<uint64_t>(bytes[i]) << (8 * (i % 8));
+}
+
+/** Where a job of CSHAKE256Batch starts: its prototype's state and domain byte. */
+struct BatchStart {
+    const uint64_t* state;
+    uint8_t domain;
+};
+
+/**
+ * CSHAKE256Batch on WAYS lane-interleaved states, laid out as permute
+ * expects. Each step absorbs one block into every state that has a job and
+ * permutes them all; a state whose job absorbed its last, padded block gives
+ * its output and starts the next job. States without a job are permuted
+ * along and ignored. start_of(job) is the job's BatchStart.
+ */
+template <unsigned WAYS, typename StartOf>
+void BatchWays(std::span<const CSHAKE256Job> jobs, KeccakPermutationFn permute, StartOf start_of) noexcept
+{
+    constexpr size_t RATE{136};
+    uint64_t st[WAYS * KECCAK_LANES]{};
+    std::array<const CSHAKE256Job*, WAYS> job{};
+    std::array<std::span<const uint8_t>, WAYS> left{};
+    std::array<uint8_t, WAYS> domain{};
+    size_t next = 0;
+    unsigned busy = 0;
+    const auto start_next = [&](unsigned j) {
+        if (next == jobs.size()) {
+            job[j] = nullptr;
+            return;
+        }
+        job[j] = &jobs[next++];
+        const BatchStart start = start_of(*job[j]);
+        for (size_t i = 0; i < KECCAK_LANES; ++i) st[WAYS * i + j] = start.state[i];
+        left[j] = job[j]->message;
+        domain[j] = start.domain;
+        ++busy;
+    };
+    for (unsigned j = 0; j < WAYS; ++j) start_next(j);
+    while (busy != 0) {
+        std::array<bool, WAYS> done{};
+        for (unsigned j = 0; j < WAYS; ++j) {
+            if (job[j] == nullptr) continue;
+            if (left[j].size() >= RATE) {
+                XorIntoWay<WAYS>(st, j, left[j].first(RATE));
+                left[j] = left[j].subspan(RATE);
+                continue;
+            }
+            // The last block: the rest of the message, then pad10*1 as KeccakSponge::Pad has it.
+            const size_t n = left[j].size();
+            XorIntoWay<WAYS>(st, j, left[j]);
+            st[WAYS * (n / 8) + j] ^= static_cast<uint64_t>(domain[j]) << (8 * (n % 8));
+            st[WAYS * (RATE / 8 - 1) + j] ^= 0x80ULL << 56;
+            done[j] = true;
+        }
+        permute(st);
+        for (unsigned j = 0; j < WAYS; ++j) {
+            if (!done[j]) continue;
+            for (size_t i = 0; i < 4; ++i) WriteLE64(job[j]->out.data() + 8 * i, st[WAYS * i + j]);
+            --busy;
+            start_next(j);
+        }
+    }
+    MemoryCleanse(st, sizeof(st));
+}
+
 } // namespace
 
 KeccakSponge::KeccakSponge(size_t rate_bytes, uint8_t domain_byte) noexcept
@@ -189,6 +261,30 @@ void Shake128(std::span<uint8_t> out, std::span<const uint8_t> data) noexcept
 void Shake256(std::span<uint8_t> out, std::span<const uint8_t> data) noexcept
 {
     SHAKE256{}.Write(data).Squeeze(out);
+}
+
+void CSHAKE256Batch(std::span<const CSHAKE256Job> jobs) noexcept
+{
+    CSHAKE256Batch(jobs, KeccakActiveBackend().simd_states);
+}
+
+void CSHAKE256Batch(std::span<const CSHAKE256Job> jobs, unsigned ways) noexcept
+{
+    // A prototype that something was written to may hold part of a block.
+    const auto start_of = [](const CSHAKE256Job& job) {
+        const KeccakSponge& sponge = job.prototype->m_sponge;
+        assert(sponge.m_pos == 0 && !sponge.m_squeezing);
+        return BatchStart{sponge.m_state, sponge.m_domain};
+    };
+    const KeccakBackend& backend = KeccakActiveBackend();
+    if (ways >= 8) return BatchWays<8>(jobs, backend.x8, start_of);
+    if (ways >= 4) return BatchWays<4>(jobs, backend.x4, start_of);
+    // One state: the sponge, which keeps the state in registers across blocks where the back end can.
+    for (const CSHAKE256Job& job : jobs) {
+        assert(job.prototype->m_sponge.m_pos == 0 && !job.prototype->m_sponge.m_squeezing);
+        CSHAKE256 hasher = *job.prototype;
+        hasher.Write(job.message).Squeeze(job.out);
+    }
 }
 
 } // namespace flow::crypto

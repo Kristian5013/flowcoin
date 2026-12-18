@@ -7,6 +7,7 @@
 // OpenSSL KMAC256 for cSHAKE). Every test runs on every available Keccak
 // back end.
 
+#include <test/util/abort.h>
 #include <test/util/framework.h>
 #include <test/util/keccak_backends.h>
 
@@ -14,7 +15,10 @@
 #include <crypto/sha3.h>
 #include <util/strencodings.h>
 
+#include <algorithm>
+#include <array>
 #include <random>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -203,4 +207,84 @@ FLOW_TEST(sha3, cshake256_midstate_reuse)
     // A different customization string gives an unrelated output.
     CSHAKE256{"FLC/other"}.Write(StringBytes("payload")).Squeeze(other);
     FLOW_CHECK(fresh != other);
+}
+
+FLOW_TEST(sha3, cshake256_batch)
+{
+    // Every length up to three blocks and some long messages, under two
+    // customization strings and none (plain SHAKE256), shuffled so that long
+    // and short messages share the states.
+    std::mt19937_64 rng{7};
+    std::vector<uint8_t> data(20'000);
+    for (uint8_t& b : data) b = static_cast<uint8_t>(rng());
+    const CSHAKE256 txid{"FLC/txid"}, wtxid{"FLC/wtxid"}, plain{""};
+    const std::array<const CSHAKE256*, 3> prototypes{&txid, &wtxid, &plain};
+    struct Message {
+        const CSHAKE256* prototype;
+        std::span<const uint8_t> bytes;
+        std::array<uint8_t, 32> hash;
+    };
+    std::vector<Message> messages;
+    for (size_t len = 0; len <= 3 * 136 + 1; ++len) {
+        messages.push_back({prototypes[len % 3], std::span{data}.subspan(len, len), {}});
+    }
+    for (const size_t len : {7998, 58 * 136, 58 * 136 + 1, 19'999}) {
+        messages.push_back({prototypes[len % 3], std::span{data}.first(len), {}});
+    }
+    std::shuffle(messages.begin(), messages.end(), rng);
+    for (Message& message : messages) {
+        CSHAKE256 hasher = *message.prototype;
+        hasher.Write(message.bytes).Squeeze(message.hash);
+    }
+
+    test::ForEachKeccakBackend([&] {
+        // The back end's width, and each width whatever the back end.
+        for (const unsigned ways : {0u, 1u, 4u, 8u}) {
+            // Fewer jobs than states, as many, a few more, and all.
+            for (const size_t count : {0uz, 1uz, 3uz, 4uz, 5uz, 8uz, 9uz, messages.size()}) {
+                std::vector<std::array<uint8_t, 32>> out(count);
+                std::vector<CSHAKE256Job> jobs;
+                for (size_t i = 0; i < count; ++i) jobs.push_back({messages[i].prototype, messages[i].bytes, out[i]});
+                if (ways == 0) {
+                    CSHAKE256Batch(jobs);
+                } else {
+                    CSHAKE256Batch(jobs, ways);
+                }
+                size_t wrong = 0;
+                for (size_t i = 0; i < count; ++i) wrong += out[i] != messages[i].hash;
+                if (wrong != 0) {
+                    test::ReportFailure(__FILE__, __LINE__,
+                                        std::to_string(wrong) + " of " + std::to_string(count) + " hashes differ on " +
+                                            std::string{KeccakActiveBackend().name} + " with ways " +
+                                            std::to_string(ways));
+                }
+            }
+        }
+    });
+}
+
+FLOW_TEST(sha3, cshake256_batch_takes_unused_prototypes)
+{
+    // A prototype that was written to, or squeezed, is a mistake, whatever the width.
+    // Squeezing nothing pads all the same, and leaves the sponge at the start of a block.
+    std::array<uint8_t, 32> out{};
+    for (const unsigned ways : {1u, 4u, 8u}) {
+        FLOW_CHECK(test::Aborts([&] {
+            CSHAKE256 written{"FLC/txid"};
+            written.Write(StringBytes("a"));
+            const CSHAKE256Job job{&written, {}, out};
+            CSHAKE256Batch({&job, 1}, ways);
+        }));
+        FLOW_CHECK(test::Aborts([&] {
+            CSHAKE256 squeezed{"FLC/txid"};
+            squeezed.Squeeze({});
+            const CSHAKE256Job job{&squeezed, {}, out};
+            CSHAKE256Batch({&job, 1}, ways);
+        }));
+        FLOW_CHECK(!test::Aborts([&] {
+            const CSHAKE256 unused{"FLC/txid"};
+            const CSHAKE256Job job{&unused, {}, out};
+            CSHAKE256Batch({&job, 1}, ways);
+        }));
+    }
 }

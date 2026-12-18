@@ -529,6 +529,34 @@ int main(int argc, char** argv)
             }, 1.0, 5);
             bench::PrintRow(name, r, static_cast<double>(msg.size()));
         }
+        // As many messages as a payment's wtxid hashes, one at a time and in a batch.
+        const std::string one_name = "cSHAKE256, 256 x 8000 bytes, one at a time" + tag;
+        const std::string batch_name = "cSHAKE256, 256 x 8000 bytes, CSHAKE256Batch" + tag;
+        if (want(one_name) || want(batch_name)) {
+            const CSHAKE256 prototype{"FLC/wtxid"};
+            const std::vector<uint8_t> msgs(256 * 8000, 0x5A);
+            std::vector<std::array<uint8_t, 32>> outs(256);
+            std::vector<CSHAKE256Job> jobs;
+            for (size_t i = 0; i < outs.size(); ++i) {
+                jobs.push_back({&prototype, std::span{msgs}.subspan(i * 8000, 8000), outs[i]});
+            }
+            if (const std::string& name = one_name; want(name)) {
+                const auto r = bench::Measure(counter, [&](uint64_t n) {
+                    for (uint64_t i = 0; i < n; ++i) {
+                        for (const CSHAKE256Job& job : jobs) CSHAKE256{prototype}.Write(job.message).Squeeze(job.out);
+                    }
+                    bench::DoNotOptimize(outs.data());
+                }, 1.0, 5);
+                bench::PrintRow(name, r, static_cast<double>(msgs.size()));
+            }
+            if (const std::string& name = batch_name; want(name)) {
+                const auto r = bench::Measure(counter, [&](uint64_t n) {
+                    for (uint64_t i = 0; i < n; ++i) CSHAKE256Batch(jobs);
+                    bench::DoNotOptimize(outs.data());
+                }, 1.0, 5);
+                bench::PrintRow(name, r, static_cast<double>(msgs.size()));
+            }
+        }
         if (const std::string name = "SHA3-256, 32-byte message" + tag; want(name)) {
             std::array<uint8_t, 32> buf{};
             const auto r = bench::Measure(counter, [&](uint64_t n) {

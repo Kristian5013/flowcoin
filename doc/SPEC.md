@@ -597,7 +597,7 @@ On one core of a Core Ultra 9 275HX, for a full block of a coinbase and
 | Operation                                        | Time    |
 |--------------------------------------------------|---------|
 | Block hash (872 cycles; one permutation is 707)  | 0.17 µs |
-| Read the block and hash its transactions         | 194 ms  |
+| Read the block and hash its transactions         | 94 ms   |
 | Both Merkle roots                                | 4.8 ms  |
 | `CheckBlock`, the Merkle roots included          | 5.8 ms  |
 | Verify the signatures (16,000 × 145 µs)          | 2.3 s   |
@@ -605,9 +605,14 @@ On one core of a Core Ultra 9 275HX, for a full block of a coinbase and
 `CheckBlock` thus adds about 0.25% to the cost of the signatures. Hashing
 four Merkle nodes at a time with AVX2 (323 cycles a permutation instead
 of 707) would save about 2.5 ms a block, 0.1%, so the trees hash one
-node at a time. Reading the block costs 8% as much as the signatures,
-but on one thread, while the signatures can be checked on every core: it
-is the part of block validation to speed up first (section 7, step 3).
+node at a time. Reading the block is mostly hashing it, since the wtxids
+cover every byte, and it runs on one thread, while the signatures can be
+checked on every core. One transaction at a time it took 194 ms, 8% as
+much as the signatures. A block read from memory, as one is from its
+file, hashes its transactions together instead, as many at a time as
+the Keccak back end permutes: four with AVX2, at 2.55 cycles a byte
+instead of 5.25, and eight with AVX-512. That halves the read, to 4% of
+the signatures.
 
 ### 3.2 Transactions and outputs
 
@@ -659,12 +664,29 @@ Implementation: `src/primitives/transaction.h` and
 cannot change once made, and it computes its txid and wtxid once. Txids
 and wtxids have different types, so one cannot be passed for the other.
 A program keeps its bytes inline, without a heap allocation per output.
-The tests check the encoding, txid and wtxid of a transaction built by
-hand, with the hashes from an independent cSHAKE256, and every rule at
-its bounds, down to a transaction of exactly 128,000,000 bytes and one a
-byte larger. Of 10,000 damaged encodings, every one the reader accepts is
-written back byte for byte. 66 typical slips were introduced one at a
-time, and each was caught.
+Bitcoin Core hashes a transaction as it is read; FlowCoin does too,
+except for the transactions of a block read from memory, which
+`UnserializeTransactions` hashes together afterwards, with
+`CSHAKE256Batch` of `src/crypto/sha3.h`, from the bytes they were read
+from. A field reads only from the encoding it is written as, so those
+bytes are the serialization that the hashes cover. The tests check the
+encoding, txid and wtxid of a transaction built by hand, with the hashes
+from an independent cSHAKE256, and every rule at its bounds, down to a
+transaction of exactly 128,000,000 bytes and one a byte larger. Of
+10,000 damaged encodings, every one the reader accepts is written back
+byte for byte. 66 typical slips were introduced one at a time, and each
+was caught.
+
+The tests of the batch check that it gives each message the hash it has
+alone, at every length up to three blocks and beyond, on every Keccak
+back end and with four and eight states, and that a block read from
+memory gives the transactions, hashes and errors that reading it from a
+stream gives. 61 typical slips in the batch and in reading a block were
+introduced one at a time. The tests catch the 51 that change a result.
+Of the other 10, seven change only the speed (fewer states, a state left
+idle, no batch, no reservation); the others change the size of an
+allocation step, a loop bound whose last bytes the byte loop then takes,
+and whether the batch wipes its states.
 
 On one core of a Core Ultra 9 275HX, for a payment with one input and two
 outputs (7,998 bytes, nearly all of it the signature):
@@ -1063,9 +1085,9 @@ while HAVE_CRC32C is off. On one core of the Core Ultra 9 275HX the CRC takes
 takes about 1.6 µs checked and 0.95 µs not: the check is 40% of the read. A
 read that goes to the disk costs far more, and the share only falls. Even a
 free CRC would save at most 0.65 µs a coin, 10 ms in a full block whose
-16,000 inputs all miss the coins cache, against 2.3 s of signatures and 194 ms
-of reading the block on one thread (section 3.1), which is to be sped up
-first. The CRC therefore stays in software. bench_flowcoin measures the CRC,
+16,000 inputs all miss the coins cache, against 2.3 s of signatures and 94 ms
+of reading the block on one thread (section 3.1). The CRC therefore stays in
+software. bench_flowcoin measures the CRC,
 a coin read through `CoinsViewDB`, and a read through LevelDB with the check
 and without it.
 
@@ -1358,9 +1380,11 @@ any thread; writes and flushes are serialized by the caller, as cs_main
 serializes them in Bitcoin Core.
 
 On the core of section 3.1, with the files in memory, a full block takes
-about 0.12 s to write to its file and 60 ms to read back raw, as for a
-peer; read back with its transactions parsed and checked it takes 258 ms,
-about 60 ms more than the parse alone, under 3% of its signatures.
+about 0.12 s to write to its file and 68 ms to read back raw, as for a
+peer; read back with its transactions parsed and checked it takes 155 ms,
+about 60 ms more than the parse alone, under 3% of its signatures. About
+40 ms of the raw read is the kernel handing over, zeroed, the 128 MB that
+the record is read into, which is never the memory the last read freed.
 
 Implementation: `src/node/blockstorage.{h,cpp}`, and the message starts in
 `src/kernel/chainparams.cpp`. `src/test/blockstorage_tests.cpp` checks,

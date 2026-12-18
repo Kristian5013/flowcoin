@@ -6,6 +6,7 @@
 
 #include <crypto/sha3.h>
 #include <hash.h>
+#include <streams.h>
 
 namespace flow {
 
@@ -15,6 +16,12 @@ uint256 BlockHeader::GetHash() const
     HashWriter writer{hasher};
     writer << *this;
     return writer.GetHash();
+}
+
+void Block::Unserialize(SpanReader& s)
+{
+    s >> header;
+    UnserializeTransactions(s, transactions);
 }
 
 } // namespace flow

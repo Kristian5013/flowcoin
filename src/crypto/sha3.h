@@ -15,6 +15,30 @@
 
 namespace flow::crypto {
 
+class CSHAKE256;
+
+/** One message for CSHAKE256Batch. */
+struct CSHAKE256Job {
+    /** A CSHAKE256 that nothing was written to; it is read, not changed. */
+    const CSHAKE256* prototype;
+    std::span<const uint8_t> message;
+    /** Where the first 32 bytes of output go. It must not overlap any message of the batch. */
+    std::span<uint8_t, 32> out;
+};
+
+/**
+ * For each job, the 32 bytes that copying the prototype, writing the message
+ * and squeezing give. The messages are hashed as many at a time as the active
+ * Keccak back end permutes in parallel (KeccakBackend::simd_states), each
+ * state taking the next message as soon as its last one is done, so that
+ * messages of any lengths keep all the states busy. With AVX2 that is about
+ * twice as fast as one message at a time.
+ */
+void CSHAKE256Batch(std::span<const CSHAKE256Job> jobs) noexcept;
+
+/** The same with `ways` messages at a time (1, 4 or 8), whatever the back end: for tests and benchmarks. */
+void CSHAKE256Batch(std::span<const CSHAKE256Job> jobs, unsigned ways) noexcept;
+
 /**
  * Keccak sponge over Keccak-p[1600, 24] with byte-granular absorb and squeeze
  * (FIPS 202, section 4). The domain-separation byte holds the suffix bits
@@ -39,6 +63,8 @@ public:
     bool IsSqueezing() const noexcept { return m_squeezing; }
 
 private:
+    friend void CSHAKE256Batch(std::span<const CSHAKE256Job> jobs, unsigned ways) noexcept;
+
     void Pad() noexcept;
 
     uint64_t m_state[KECCAK_LANES];
@@ -122,6 +148,8 @@ public:
     void Squeeze(std::span<uint8_t> out) noexcept { m_sponge.Squeeze(out); }
 
 private:
+    friend void CSHAKE256Batch(std::span<const CSHAKE256Job> jobs, unsigned ways) noexcept;
+
     KeccakSponge m_sponge;
 };
 

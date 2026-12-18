@@ -8,6 +8,7 @@
 // random transactions; and each rule of CheckTransaction at its bounds.
 
 #include <test/util/framework.h>
+#include <test/util/keccak_backends.h>
 #include <test/util/primitives.h>
 
 #include <consensus/amount.h>
@@ -45,37 +46,6 @@ Bytes WriteCS(uint64_t n)
     VectorWriter writer{out};
     WriteCompactSize(writer, n);
     return out;
-}
-
-/**
- * Any number of inputs and outputs below 4, witness items on both sides of
- * the 253-byte CompactSize step, and any values in the fields: whatever
- * serializes, whether or not CheckTransaction would accept it.
- */
-MutableTransaction RandomTransaction(FastRandomContext& rng)
-{
-    MutableTransaction tx;
-    tx.version = rng.Rand32();
-    tx.inputs.resize(rng.RandRange(size_t{4}));
-    for (TxIn& input : tx.inputs) {
-        std::array<uint8_t, 32> txid{};
-        rng.FillRand(txid);
-        const uint32_t index = rng.RandBool() ? OutPoint::NULL_INDEX : rng.Rand32();
-        input.prevout = OutPoint{Txid::FromUint256(uint256{txid}), index};
-        input.sequence = rng.Rand32();
-        input.witness.resize(rng.RandRange(size_t{4}));
-        for (Bytes& item : input.witness) item = rng.RandBytes(rng.RandRange(size_t{300}));
-    }
-    tx.outputs.resize(rng.RandRange(size_t{4}));
-    for (TxOut& output : tx.outputs) {
-        output.amount = static_cast<Amount>(rng.Rand64());
-        // Half the programs are v0 or v1, the others of any version.
-        const uint32_t version = rng.RandBool() ? rng.RandRange(uint32_t{2}) : rng.Rand32();
-        const size_t length = Program::MIN_LENGTH + rng.RandRange(Program::MAX_LENGTH - Program::MIN_LENGTH + 1);
-        output.program = Program{static_cast<uint8_t>(version), rng.RandBytes(length)};
-    }
-    tx.locktime = rng.Rand64();
-    return tx;
 }
 
 /** Flip a byte, cut the end off, append bytes, or turn a byte into a CompactSize marker. */
@@ -196,11 +166,20 @@ FLOW_TEST(transaction, round_trip)
     SpanReader reader{all};
     std::vector<TransactionRef> read;
     reader >> read;
-    FLOW_CHECK(reader.empty() && read.size() == refs.size());
-    bool same = read.size() == refs.size();
-    for (size_t i = 0; same && i < read.size(); ++i) same = *read[i] == *refs[i] && Ser(*read[i]) == Ser(*refs[i]);
-    FLOW_CHECK(same);
+    FLOW_CHECK(reader.empty() && SameTransactions(read, refs));
+
+    // The same with the transactions hashed together, on every Keccak back
+    // end. What the vector held before goes.
+    ForEachKeccakBackend([&] {
+        SpanReader batch_reader{all};
+        std::vector<TransactionRef> batch{MakeTransactionRef(Coinbase())};
+        UnserializeTransactions(batch_reader, batch);
+        FLOW_CHECK(batch_reader.empty() && SameTransactions(batch, refs));
+    });
 }
+
+// Only UnserializeTransactions, which hashes the bytes a transaction was read from, makes its hashes.
+static_assert(!std::is_constructible_v<Transaction::Hashes, const Txid&, const Wtxid&>);
 
 FLOW_TEST(transaction, accepted_encodings_are_canonical)
 {

@@ -222,6 +222,19 @@ struct MutableTransaction {
     }
 };
 
+class SpanReader;
+class Transaction;
+using TransactionRef = std::shared_ptr<const Transaction>;
+
+/**
+ * Reads a CompactSize count and then that many transactions from s, as
+ * Unserialize does, but hashes them afterwards from the bytes they were read
+ * from, many at a time (crypto::CSHAKE256Batch): with AVX2, about twice as
+ * fast as hashing each one as it is read. Those bytes are what Serialize
+ * writes, since a field reads only from the encoding it is written as.
+ */
+void UnserializeTransactions(SpanReader& s, std::vector<TransactionRef>& transactions);
+
 /** A transaction that no longer changes, with its txid and wtxid computed once. */
 class Transaction
 {
@@ -237,6 +250,20 @@ public:
     Transaction(deserialize_type, S& s) : Transaction{MutableTransaction{deserialize, s}}
     {
     }
+
+    /** The hashes UnserializeTransactions computed from the bytes of a transaction, which only it can make. */
+    class Hashes
+    {
+    public:
+        const Txid txid;
+        const Wtxid wtxid;
+
+    private:
+        friend void UnserializeTransactions(SpanReader& s, std::vector<TransactionRef>& transactions);
+        Hashes(const Txid& txid_in, const Wtxid& wtxid_in) noexcept : txid{txid_in}, wtxid{wtxid_in} {}
+    };
+    /** The transaction with the hashes UnserializeTransactions computed for it. */
+    Transaction(MutableTransaction&& tx, const Hashes& hashes);
 
     const Txid& GetTxid() const noexcept { return m_txid; }
     const Wtxid& GetWtxid() const noexcept { return m_wtxid; }
@@ -263,8 +290,6 @@ private:
     const Txid m_txid;
     const Wtxid m_wtxid;
 };
-
-using TransactionRef = std::shared_ptr<const Transaction>;
 
 template <typename Tx>
 TransactionRef MakeTransactionRef(Tx&& tx)

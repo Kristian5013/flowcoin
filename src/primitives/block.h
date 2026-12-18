@@ -50,6 +50,8 @@ struct Block {
     std::vector<TransactionRef> transactions;
 
     SERIALIZE_METHODS(Block, obj) { READWRITE(obj.header, obj.transactions); }
+    /** The same from memory, but with the transactions hashed together: UnserializeTransactions. */
+    void Unserialize(SpanReader& s);
 };
 
 } // namespace flow

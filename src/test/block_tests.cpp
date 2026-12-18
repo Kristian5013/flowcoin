@@ -4,11 +4,13 @@
 
 // Block tests (primitives/block.h, consensus/merkle.h, consensus/block_check.h):
 // the encoding, merkle root and hash of a block built by hand, with the
-// hashes from an independent cSHAKE256, and each rule of CheckBlockHeader
-// and CheckBlock, with the result that tells a mutated block from an
-// invalid one.
+// hashes from an independent cSHAKE256; reading a block from memory, which
+// hashes its transactions together, against reading it from a stream; and
+// each rule of CheckBlockHeader and CheckBlock, with the result that tells a
+// mutated block from an invalid one.
 
 #include <test/util/framework.h>
+#include <test/util/keccak_backends.h>
 #include <test/util/primitives.h>
 
 #include <consensus/block_check.h>
@@ -19,10 +21,12 @@
 #include <pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <random.h>
 #include <serialize.h>
 #include <streams.h>
 #include <uint256.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -173,6 +177,86 @@ FLOW_TEST(block, block_encoding)
     FLOW_CHECK(reader.empty() && read.header == block.header && read.transactions.size() == 2);
     FLOW_CHECK(read.transactions.size() == 2 && *read.transactions[0] == *block.transactions[0] &&
                *read.transactions[1] == *block.transactions[1]);
+}
+
+FLOW_TEST(block, read_from_memory)
+{
+    // From memory a block's transactions are hashed together
+    // (UnserializeTransactions), from a DataStream one at a time as they are
+    // read. Both give the block that was written and take up the same bytes,
+    // on every Keccak back end. Witnesses of up to 20 kB mix long messages
+    // with short ones in the Keccak states.
+    FastRandomContext rng{std::array<uint8_t, 32>{5}};
+    std::vector<TransactionRef> transactions;
+    for (int i = 0; i < 100; ++i) {
+        MutableTransaction tx = RandomTransaction(rng);
+        if (i % 8 == 0 && !tx.inputs.empty()) {
+            tx.inputs[0].witness.push_back(rng.RandBytes(rng.RandRange(size_t{20'000})));
+        }
+        transactions.push_back(MakeTransactionRef(std::move(tx)));
+    }
+    bool same = true;
+    const auto check = [&](const std::vector<TransactionRef>& written) {
+        Block block;
+        block.header = KnownHeader();
+        block.transactions = written;
+        const Bytes bytes = Concat({Ser(block), Hex("abcd")});
+        SpanReader reader{bytes};
+        Block read = KnownBlock(); // what it held before goes
+        reader >> read;
+        DataStream stream{bytes};
+        Block streamed;
+        stream >> streamed;
+        same = same && reader.size() == 2 && stream.size() == 2 && read.header == block.header &&
+               SameTransactions(read.transactions, written) && SameTransactions(streamed.transactions, written);
+    };
+    ForEachKeccakBackend([&] {
+        for (const size_t count : {0uz, 1uz, 2uz, 5uz, transactions.size()}) {
+            check({transactions.begin(), transactions.begin() + static_cast<std::ptrdiff_t>(count)});
+        }
+    });
+    // More transactions than the first allocation holds, whose elements are
+    // larger than a MutableTransaction.
+    check(std::vector(MAX_VECTOR_ALLOCATE / sizeof(MutableTransaction) + 1, MakeTransactionRef(MutableTransaction{})));
+    FLOW_CHECK(same);
+}
+
+FLOW_TEST(block, read_from_memory_errors)
+{
+    // A block cut short anywhere fails to read from memory as from a stream,
+    // with the same error, and so does a count of transactions that the bytes
+    // do not hold.
+    const auto error_of = [](const Bytes& bytes, bool from_memory) -> std::string {
+        try {
+            Block block;
+            if (from_memory) {
+                SpanReader reader{bytes};
+                reader >> block;
+            } else {
+                DataStream stream{bytes};
+                stream >> block;
+            }
+        } catch (const DeserializeError& e) {
+            return e.what();
+        }
+        return "";
+    };
+    const Bytes bytes = Ser(KnownBlock());
+    bool same = true;
+    for (size_t size = 0; size < bytes.size(); ++size) {
+        const Bytes cut(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(size));
+        const std::string error = error_of(cut, true);
+        same = same && !error.empty() && error == error_of(cut, false);
+    }
+    FLOW_CHECK(same);
+    for (const uint64_t count : {uint64_t{3}, MAX_SIZE, MAX_SIZE + 1}) {
+        Bytes inflated = Ser(KnownHeader());
+        VectorWriter writer{inflated};
+        WriteCompactSize(writer, count);
+        writer << KnownBlock().transactions;
+        const std::string error = error_of(inflated, true);
+        FLOW_CHECK(!error.empty() && error == error_of(inflated, false));
+    }
 }
 
 FLOW_TEST(block, merkle_roots)
