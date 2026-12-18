@@ -402,6 +402,7 @@ FLOW_TEST(chain, block_positions)
 
 FLOW_TEST(chain, disk_block_index)
 {
+    LOCK(cs_main);
     // The header's fields, from index_from_header, under a parent whose
     // hash is HashFrom(0x40).
     const uint256 parent_hash = HashFrom(0x40);

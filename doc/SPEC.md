@@ -1502,8 +1502,9 @@ theirs; failed blocks' descendants marked and the mark written back; a
 record marked `BLOCK_FAILED_CHILD` read as `BLOCK_FAILED_VALID`, with its
 descendants, and written back so; and each refusal above by its reason. 51
 typical slips in this code were introduced one at a time, 11 more in the
-failure flags when they followed Bitcoin Core's change, and 3 more in the
-cs_main locking, and each was caught.
+failure flags when they followed Bitcoin Core's change, 3 more in the
+cs_main locking and 2 more in the Clang thread-safety check, and each was
+caught.
 
 The chain a node follows is a `Chain`, after Bitcoin Core's `CChain`: its
 blocks from the genesis block to the tip, by height, so that the block at
@@ -1812,9 +1813,11 @@ its `Mutex` and `RecursiveMutex`, `LOCK` and its kin, and the annotations
 of Clang's thread safety analysis (`src/threadsafety.h`): built with Clang,
 which takes `-Wthread-safety`, the compiler checks that what a mutex guards
 is used only with the mutex held, and that a function that takes a mutex
-is not called with it held; GCC ignores them. As in Bitcoin Core, one
-recursive mutex, `cs_main`, guards the chainstate and the block index, and
-new code takes a `Mutex` of its own.
+is not called with it held; GCC ignores them. CI builds with Clang as well,
+in a job of its own, so a change that drops an annotation or reads a guarded
+field without the mutex held fails the build rather than rotting unnoticed.
+As in Bitcoin Core, one recursive mutex, `cs_main`, guards the chainstate
+and the block index, and new code takes a `Mutex` of its own.
 
 Builds with `DEBUG_LOCKORDER` check the locks as they are taken, too: a
 thread that takes two locks in the opposite order to an earlier one, which

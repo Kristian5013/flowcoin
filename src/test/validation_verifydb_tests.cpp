@@ -215,7 +215,7 @@ FLOW_TEST(validation_verifydb, each_level)
     FLOW_CHECK(node.UtxoSetIsTheChains());
 
     BlockIndex* const index = node.Index(s.b);
-    const uint32_t data_pos = index->data_pos;
+    const uint32_t data_pos = WITH_LOCK(cs_main, return index->data_pos);
     FlipBit(BlockFile(node, s.b), data_pos);
     FLOW_CHECK_EQUAL(Verdicts(node), std::string{"CCCCC"});
     FlipBit(BlockFile(node, s.b), data_pos);
@@ -227,7 +227,7 @@ FLOW_TEST(validation_verifydb, each_level)
     FLOW_CHECK_EQUAL(Verdicts(node), std::string{".CCCC"});
     DamageOnDisk(node, s.b, 0x03);
 
-    const uint32_t undo_pos = index->undo_pos;
+    const uint32_t undo_pos = WITH_LOCK(cs_main, return index->undo_pos);
     FlipBit(UndoFile(node, s.b), undo_pos);
     FLOW_CHECK_EQUAL(Verdicts(node), std::string{"..CCC"});
     FlipBit(UndoFile(node, s.b), undo_pos);
@@ -317,14 +317,14 @@ FLOW_TEST(validation_verifydb, depth)
     FLOW_CHECK_EQUAL(Verdicts(node, 9), std::string{"....."});
     DamageOnDisk(node, chain[0], 0x01);
 
-    const uint32_t header = node.Index(Genesis())->data_pos;
+    const uint32_t header = WITH_LOCK(cs_main, return node.Index(Genesis())->data_pos);
     FlipBit(BlockFile(node, Genesis()), header);
     FLOW_CHECK_EQUAL(Verdicts(node), std::string{"....."});
     FlipBit(BlockFile(node, Genesis()), header);
 
     TestNode lone{"verifydb_depth_lone"};
     FLOW_CHECK(lone.IsTip(Genesis()));
-    const uint32_t lone_header = lone.Index(Genesis())->data_pos;
+    const uint32_t lone_header = WITH_LOCK(cs_main, return lone.Index(Genesis())->data_pos);
     FlipBit(BlockFile(lone, Genesis()), lone_header);
     FLOW_CHECK_EQUAL(Verdicts(lone), std::string{"....."});
     FlipBit(BlockFile(lone, Genesis()), lone_header);

@@ -69,7 +69,7 @@ public:
 
     size_t size() const noexcept { return m_blocks.size(); }
 
-    void Load(const BlockTreeDB& db, const ChainParams& params)
+    void Load(const BlockTreeDB& db, const ChainParams& params) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
     {
         db.LoadBlockIndexGuts(params.GetConsensus(), [this](const uint256& hash) { return Insert(hash); });
     }
@@ -190,6 +190,7 @@ FLOW_TEST(blocktreedb, flags)
 
 FLOW_TEST(blocktreedb, load_block_index)
 {
+    LOCK(cs_main);
     // Three blocks written in one batch, with what a file holds and the
     // flags, come back field by field, linked to their parents; the records
     // around the blocks' are not taken for blocks.
@@ -252,6 +253,7 @@ FLOW_TEST(blocktreedb, load_block_index)
     // load, as a key that does not parse does.
     // The load's error, or none.
     auto load_with = [&](const Bytes& key, const Bytes& value) -> std::optional<std::string> {
+        LOCK(cs_main);
         const TempDir other{"blocktreedb_other"};
         written_db(other);
         RawWrite(other.Path(), Chars(key), Chars(value));

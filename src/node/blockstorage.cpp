@@ -338,8 +338,10 @@ BlockIndex* BlockManager::AddToBlockIndex(const BlockHeader& header, BlockIndex*
 void BlockManager::LoadBlockIndex()
 {
     AssertLockHeld(cs_main);
-    m_block_tree_db.LoadBlockIndexGuts(m_params.GetConsensus(),
-                                       [this](const uint256& hash) { return InsertBlockIndex(hash); });
+    m_block_tree_db.LoadBlockIndexGuts(m_params.GetConsensus(), [this](const uint256& hash) {
+        LOCK(cs_main);
+        return InsertBlockIndex(hash);
+    });
 
     // In height order, so that each parent is done before its children.
     std::vector<BlockIndex*> sorted = GetAllBlockIndices();

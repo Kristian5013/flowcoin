@@ -273,7 +273,8 @@ FLOW_TEST(validation_chainstate, process_new_block)
     FLOW_CHECK(node.Chainman().ProcessNewBlock(shared(side), /*force_processing=*/false, /*min_pow_checked=*/true,
                                                &new_block) &&
                !new_block);
-    FLOW_CHECK(node.Index(side) != nullptr && (node.Index(side)->status & BLOCK_HAVE_DATA) == 0);
+    FLOW_CHECK(WITH_LOCK(cs_main,
+                         return node.Index(side) != nullptr && (node.Index(side)->status & BLOCK_HAVE_DATA) == 0));
     const Block last = Mine(next.header, 3, 0x01);
     FLOW_CHECK(!node.Chainman().ProcessNewBlock(shared(last), /*force_processing=*/true, /*min_pow_checked=*/false));
     FLOW_CHECK(node.Index(last) == nullptr && node.Process(last) && node.IsTip(last));

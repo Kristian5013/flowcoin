@@ -69,7 +69,7 @@ BlockUndo MakeUndo(uint8_t seed)
 class IndexMap
 {
 public:
-    BlockIndex& Add(const BlockHeader& header, BlockIndex* parent, int height)
+    BlockIndex& Add(const BlockHeader& header, BlockIndex* parent, int height) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
     {
         auto [it, inserted] = m_blocks.try_emplace(header.GetHash(), header);
         it->second.phash_block = &it->first;
@@ -109,7 +109,8 @@ bool FailsFor(F&& f, std::string_view reason)
 template <typename E>
 bool LoadFailsFor(const ChainParams& params, const std::string& dir, std::string_view reason)
 {
-    return FailsFor<E>([&] { BlockManager{params, {.blocks_dir = dir}}.LoadBlockIndexDB(); }, reason);
+    return FailsFor<E>([&] NO_THREAD_SAFETY_ANALYSIS { BlockManager{params, {.blocks_dir = dir}}.LoadBlockIndexDB(); },
+                       reason);
 }
 
 } // namespace
@@ -363,7 +364,7 @@ FLOW_TEST(blockindex, counts_and_failures)
         manager.LookupBlockIndex(headers[6].GetHash())->status |= BLOCK_FAILED_VALID;
         manager.WriteBlockIndexDB();
     }
-    auto status_of = [&](BlockManager& manager, size_t height) {
+    auto status_of = [&](BlockManager& manager, size_t height) NO_THREAD_SAFETY_ANALYSIS {
         return manager.LookupBlockIndex(headers[height].GetHash())->status;
     };
     {
@@ -429,7 +430,9 @@ FLOW_TEST(blockindex, failed_child_replaced)
     {
         BlockManager manager{*params, {.blocks_dir = dir.Path()}};
         manager.LoadBlockIndexDB();
-        auto status_of = [&](size_t height) { return manager.LookupBlockIndex(headers[height].GetHash())->status; };
+        auto status_of = [&](size_t height) NO_THREAD_SAFETY_ANALYSIS {
+            return manager.LookupBlockIndex(headers[height].GetHash())->status;
+        };
         FLOW_CHECK_EQUAL(status_of(1), uint32_t{BLOCK_VALID_TREE});
         FLOW_CHECK_EQUAL(status_of(2), uint32_t{BLOCK_VALID_TREE | BLOCK_FAILED_VALID});
         FLOW_CHECK_EQUAL(status_of(3), uint32_t{BLOCK_VALID_TREE | BLOCK_FAILED_VALID});

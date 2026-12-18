@@ -338,7 +338,9 @@ public:
      * shuts the node down, the tip and the UTXO set at the last block
      * connected or taken off.
      */
-    void ActivateBestChain(std::shared_ptr<const Block> block = nullptr) LOCKS_EXCLUDED(m_chainstate_mutex, cs_main);
+    void ActivateBestChain(std::shared_ptr<const Block> block = nullptr)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_chainstate_mutex)
+        LOCKS_EXCLUDED(cs_main);
 
     /**
      * Take the tip's block off the UTXO set and off the chain, with its undo

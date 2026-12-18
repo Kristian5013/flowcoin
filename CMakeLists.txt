@@ -46,12 +46,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
 endif()
 
 # Warnings for FlowCoin's own targets. A flag the compiler does not know is
-# left out, so that one list serves GCC and Clang.
+# left out, so that one list serves GCC and Clang. -Wno-c2y-extensions is
+# Clang's: the LOCK and WITH_LOCK macros name their lock variable with
+# __COUNTER__, a C2y extension Clang warns about under -Wpedantic, and that
+# is how Bitcoin Core names them too.
 add_library(flowcoin_warnings INTERFACE)
 try_append_cxx_flags(
   -Wall -Wextra -Wpedantic -Wformat=2 -Wshadow=local -Wvla -Wundef
   -Wdate-time -Wduplicated-branches -Wduplicated-cond -Wlogical-op
   -Wimplicit-fallthrough -Wsuggest-override -Wbidi-chars=any -Wthread-safety
+  -Wno-c2y-extensions
   TARGET flowcoin_warnings
 )
 if(FLOWCOIN_WERROR)

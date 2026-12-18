@@ -141,7 +141,8 @@ public:
      * work.
      */
     void LoadBlockIndexGuts(const consensus::Params& params,
-                            const std::function<BlockIndex*(const uint256&)>& insert_block_index) const;
+                            const std::function<BlockIndex*(const uint256&)>& insert_block_index) const
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 private:
     DBWrapper m_db;

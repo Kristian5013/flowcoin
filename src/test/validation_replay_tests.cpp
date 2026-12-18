@@ -191,7 +191,7 @@ public:
     }
 
 private:
-    void Store(const Block& block, BlockIndex& index)
+    void Store(const Block& block, BlockIndex& index) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
     {
         const FlatFilePos pos = m_manager.WriteBlock(block, index.height);
         index.file = pos.file;

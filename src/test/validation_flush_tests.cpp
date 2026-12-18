@@ -97,7 +97,9 @@ FLOW_TEST(validation_flush, cache_size_state)
     Chainstate& chainstate = node.Active();
     CoinsViewCache& cache = chainstate.CoinsTip();
     const auto usage = [&] { return static_cast<int64_t>(cache.DynamicMemoryUsage()); };
-    const auto state = [&](int64_t limit) { return chainstate.GetCoinsCacheSizeState(static_cast<size_t>(limit)); };
+    const auto state = [&](int64_t limit) NO_THREAD_SAFETY_ANALYSIS {
+        return chainstate.GetCoinsCacheSizeState(static_cast<size_t>(limit));
+    };
     constexpr int64_t LIMIT{int64_t{64} << 10};
     uint32_t n = 0;
     while (usage() <= LargeCoinsCacheThreshold(LIMIT)) {

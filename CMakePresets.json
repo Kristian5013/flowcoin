@@ -49,6 +49,16 @@
         "FLOWCOIN_BUILD_BENCH": "OFF",
         "FLOWCOIN_CT_VALGRIND": "ON"
       }
+    },
+    {
+      "name": "clang",
+      "displayName": "Clang",
+      "description": "A Clang build that checks the thread-safety annotations with -Wthread-safety, in build-clang/",
+      "inherits": "dev",
+      "binaryDir": "${sourceDir}/build-clang",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "clang++"
+      }
     }
   ],
   "buildPresets": [
@@ -67,6 +77,10 @@
     {
       "name": "constant-time",
       "configurePreset": "constant-time"
+    },
+    {
+      "name": "clang",
+      "configurePreset": "clang"
     }
   ],
   "testPresets": [
@@ -103,6 +117,11 @@
           "name": "^constant_time_valgrind$"
         }
       }
+    },
+    {
+      "name": "clang",
+      "inherits": "release",
+      "configurePreset": "clang"
     }
   ],
   "workflowPresets": [
@@ -171,6 +190,23 @@
         {
           "type": "test",
           "name": "constant-time"
+        }
+      ]
+    },
+    {
+      "name": "clang",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "clang"
+        },
+        {
+          "type": "build",
+          "name": "clang"
+        },
+        {
+          "type": "test",
+          "name": "clang"
         }
       ]
     }

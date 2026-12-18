@@ -212,11 +212,17 @@ private:
     std::unique_ptr<ChainstateManager> m_chainman;
 };
 
-inline bool Failed(const BlockIndex* index) { return (index->status & BLOCK_FAILED_VALID) != 0; }
+inline bool Failed(const BlockIndex* index) NO_THREAD_SAFETY_ANALYSIS
+{
+    return (index->status & BLOCK_FAILED_VALID) != 0;
+}
 
-inline uint32_t Level(const BlockIndex* index) { return index->status & BLOCK_VALID_MASK; }
+inline uint32_t Level(const BlockIndex* index) NO_THREAD_SAFETY_ANALYSIS { return index->status & BLOCK_VALID_MASK; }
 
-inline bool HasUndo(const BlockIndex* index) { return (index->status & BLOCK_HAVE_UNDO) != 0; }
+inline bool HasUndo(const BlockIndex* index) NO_THREAD_SAFETY_ANALYSIS
+{
+    return (index->status & BLOCK_HAVE_UNDO) != 0;
+}
 
 inline OutPoint CoinbaseOutput(const Block& block) { return OutPoint{block.transactions[0]->GetTxid(), 0}; }
 
@@ -236,18 +242,18 @@ inline void FlipBit(const std::filesystem::path& path, std::streamoff offset)
 }
 
 /** The block file, and the undo file, that hold block's data. */
-inline std::filesystem::path BlockFile(TestNode& node, const Block& block)
+inline std::filesystem::path BlockFile(TestNode& node, const Block& block) NO_THREAD_SAFETY_ANALYSIS
 {
     return node.BlocksDir() / std::format("blk{:05}.dat", node.Index(block)->file);
 }
-inline std::filesystem::path UndoFile(TestNode& node, const Block& block)
+inline std::filesystem::path UndoFile(TestNode& node, const Block& block) NO_THREAD_SAFETY_ANALYSIS
 {
     return node.BlocksDir() / std::format("rev{:05}.dat", node.Index(block)->file);
 }
 
 /** Flip a bit of block's coinbase program, which is Run(tag, 32), in its
  *  block file, its header left whole. A second call puts the bit back. */
-inline void DamageOnDisk(TestNode& node, const Block& block, uint8_t tag)
+inline void DamageOnDisk(TestNode& node, const Block& block, uint8_t tag) NO_THREAD_SAFETY_ANALYSIS
 {
     std::vector<uint8_t> bytes;
     VectorWriter{bytes} << block;

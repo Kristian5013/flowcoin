@@ -170,9 +170,9 @@ private:
     ChainstateManager m_chainman;
 };
 
-bool Failed(const BlockIndex* index) { return (index->status & BLOCK_FAILED_VALID) != 0; }
+bool Failed(const BlockIndex* index) NO_THREAD_SAFETY_ANALYSIS { return (index->status & BLOCK_FAILED_VALID) != 0; }
 
-bool HasData(const BlockIndex* index) { return (index->status & BLOCK_HAVE_DATA) != 0; }
+bool HasData(const BlockIndex* index) NO_THREAD_SAFETY_ANALYSIS { return (index->status & BLOCK_HAVE_DATA) != 0; }
 
 bool Refused(const BlockValidationState& state, BlockValidationResult result, std::string_view reason)
 {
@@ -665,6 +665,7 @@ FLOW_TEST(validation_chainstatemanager, reload)
     // The failed block's descendants were written failed, as the block was,
     // not left for a load to mark.
     {
+        LOCK(cs_main);
         node::BlockTreeDB db{(std::filesystem::path{dir.Path()} / "index").string(), {}};
         std::map<uint256, BlockIndex> records;
         db.LoadBlockIndexGuts(RegTest().GetConsensus(), [&](const uint256& hash) -> BlockIndex* {
@@ -680,7 +681,9 @@ FLOW_TEST(validation_chainstatemanager, reload)
     node::BlockManager& blockman = chainman.GetBlockManager();
     LOCK(cs_main);
     chainman.LoadBlockIndex();
-    const auto index = [&](const Block& block) { return blockman.LookupBlockIndex(block.header.GetHash()); };
+    const auto index = [&](const Block& block) NO_THREAD_SAFETY_ANALYSIS {
+        return blockman.LookupBlockIndex(block.header.GetHash());
+    };
     // The blocks come back with their data and their failures, each with
     // the sequence id of a block loaded.
     for (size_t i = 0; i < a.size(); ++i) {
@@ -770,27 +773,27 @@ FLOW_TEST(validation_chainstatemanager, check_block_index)
             chainman.CheckBlockIndex();
         });
     };
-    const auto set_level = [](BlockIndex* block, BlockStatus level) {
+    const auto set_level = [](BlockIndex* block, BlockStatus level) NO_THREAD_SAFETY_ANALYSIS {
         block->status = (block->status & ~uint32_t{BLOCK_VALID_MASK}) | level;
     };
     FLOW_CHECK(!aborts([] {}));
 
     // A failure marks every descendant, and nothing else; the best header
     // did not fail.
-    FLOW_CHECK(aborts([&] { a2->status |= BLOCK_FAILED_VALID; }));
-    FLOW_CHECK(aborts([&] { x3_index->status &= ~uint32_t{BLOCK_FAILED_VALID}; }));
-    FLOW_CHECK(aborts([&] { a4->status |= BLOCK_FAILED_VALID; }));
+    FLOW_CHECK(aborts([&] NO_THREAD_SAFETY_ANALYSIS { a2->status |= BLOCK_FAILED_VALID; }));
+    FLOW_CHECK(aborts([&] NO_THREAD_SAFETY_ANALYSIS { x3_index->status &= ~uint32_t{BLOCK_FAILED_VALID}; }));
+    FLOW_CHECK(aborts([&] NO_THREAD_SAFETY_ANALYSIS { a4->status |= BLOCK_FAILED_VALID; }));
     // Data, undo data and the counts of transactions.
-    FLOW_CHECK(aborts([&] { a1->status &= ~uint32_t{BLOCK_HAVE_DATA}; }));
-    FLOW_CHECK(aborts([&] {
+    FLOW_CHECK(aborts([&] NO_THREAD_SAFETY_ANALYSIS { a1->status &= ~uint32_t{BLOCK_HAVE_DATA}; }));
+    FLOW_CHECK(aborts([&] NO_THREAD_SAFETY_ANALYSIS {
         a4->tx_count = 0;
         set_level(a4, BLOCK_VALID_TREE);
     }));
-    FLOW_CHECK(aborts([&] { a3->status |= BLOCK_HAVE_UNDO; }));
-    FLOW_CHECK(aborts([&] { genesis->chain_tx_count = 2; }));
-    FLOW_CHECK(aborts([&] { genesis->tx_count = 2; }));
-    FLOW_CHECK(aborts([&] { a2->chain_tx_count += 1; }));
-    FLOW_CHECK(aborts([&] { a4->chain_tx_count = 6; }));
+    FLOW_CHECK(aborts([&] NO_THREAD_SAFETY_ANALYSIS { a3->status |= BLOCK_HAVE_UNDO; }));
+    FLOW_CHECK(aborts([&] NO_THREAD_SAFETY_ANALYSIS { genesis->chain_tx_count = 2; }));
+    FLOW_CHECK(aborts([&] NO_THREAD_SAFETY_ANALYSIS { genesis->tx_count = 2; }));
+    FLOW_CHECK(aborts([&] NO_THREAD_SAFETY_ANALYSIS { a2->chain_tx_count += 1; }));
+    FLOW_CHECK(aborts([&] NO_THREAD_SAFETY_ANALYSIS { a4->chain_tx_count = 6; }));
     // A sequence id of its own for a block that waits.
     FLOW_CHECK(aborts([&] { a4->sequence_id = SEQ_ID_INIT_FROM_DISK + 1; }));
     FLOW_CHECK(!aborts([&] { a4->sequence_id = SEQ_ID_BEST_CHAIN_FROM_DISK; }));
@@ -837,10 +840,10 @@ FLOW_TEST(validation_chainstatemanager, check_block_index)
     }));
     // The blocks that wait: exactly those with their data and an ancestor's
     // transactions not counted, each once.
-    FLOW_CHECK(aborts([&] { chain.Blockman().BlocksUnlinked().clear(); }));
-    FLOW_CHECK(aborts([&] { chain.Blockman().BlocksUnlinked().emplace(a3, a4); }));
-    FLOW_CHECK(aborts([&] { chain.Blockman().BlocksUnlinked().emplace(a1, a2); }));
-    FLOW_CHECK(aborts([&] { chain.Blockman().BlocksUnlinked().emplace(a2, a3); }));
+    FLOW_CHECK(aborts([&] NO_THREAD_SAFETY_ANALYSIS { chain.Blockman().BlocksUnlinked().clear(); }));
+    FLOW_CHECK(aborts([&] NO_THREAD_SAFETY_ANALYSIS { chain.Blockman().BlocksUnlinked().emplace(a3, a4); }));
+    FLOW_CHECK(aborts([&] NO_THREAD_SAFETY_ANALYSIS { chain.Blockman().BlocksUnlinked().emplace(a1, a2); }));
+    FLOW_CHECK(aborts([&] NO_THREAD_SAFETY_ANALYSIS { chain.Blockman().BlocksUnlinked().emplace(a2, a3); }));
     // Every block is reached from the genesis block, and the chain starts
     // at it: a block of another block index is neither, whose a1 is worse
     // than this one's.
