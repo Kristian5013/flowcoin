@@ -212,6 +212,7 @@ FLOW_TEST(blockstorage, file_info)
 
 FLOW_TEST(blockstorage, block_records)
 {
+    LOCK(cs_main);
     // Each block is the chain's message start, its length as 4 bytes and the
     // block, the file masked by position; the position given back is the
     // block's, after its header. The file grows in 16 MiB chunks.
@@ -252,6 +253,7 @@ FLOW_TEST(blockstorage, block_records)
 
 FLOW_TEST(blockstorage, read_buffer_reused_across_sizes)
 {
+    LOCK(cs_main);
     // ReadBlock reads into one buffer the manager keeps and reuses, so a big
     // block, then a small one, then a big one again must each come back whole:
     // the buffer shrinks to the small record and grows back, with nothing of
@@ -272,6 +274,7 @@ FLOW_TEST(blockstorage, read_buffer_reused_across_sizes)
 
 FLOW_TEST(blockstorage, read_block_from_many_threads)
 {
+    LOCK(cs_main);
     // ReadBlock takes the manager's spare buffer from its slot under a small
     // mutex, reads and parses without the lock, and puts the buffer back if
     // it is the larger, so any thread may read a block. A second reader that
@@ -314,6 +317,7 @@ FLOW_TEST(blockstorage, read_block_from_many_threads)
 
 FLOW_TEST(blockstorage, block_read_failures)
 {
+    LOCK(cs_main);
     // A read fails rather than give back what is not the block written
     // there: no record can start before position 8 or in a file that is not
     // there, and a record must carry the chain's message start, a length
@@ -370,6 +374,7 @@ FLOW_TEST(blockstorage, block_read_failures)
 
 FLOW_TEST(blockstorage, undo_records)
 {
+    LOCK(cs_main);
     // Undo data goes to the undo file of its block's file: the message
     // start, the length, the data and cSHAKE256(S = "FLC/undo") of the
     // parent's hash and the data. It reads back only for that parent and
@@ -436,6 +441,7 @@ FLOW_TEST(blockstorage, undo_records)
 
 FLOW_TEST(blockstorage, next_file)
 {
+    LOCK(cs_main);
     // With files of at most 1,000 bytes, a block that would reach the limit
     // goes to the next file, and the file left behind is cut back to its
     // data, its undo file too when the undo data has kept up with the
@@ -480,6 +486,7 @@ FLOW_TEST(blockstorage, next_file)
 
 FLOW_TEST(blockstorage, file_limit)
 {
+    LOCK(cs_main);
     // A file stays below its limit, as in Bitcoin Core: with room for
     // exactly three records it takes two.
     const auto params = ChainParams::RegTest();
@@ -495,6 +502,7 @@ FLOW_TEST(blockstorage, file_limit)
 
 FLOW_TEST(blockstorage, lagging_undo)
 {
+    LOCK(cs_main);
     // Blocks arrive ahead of their connection, so the undo files lag: a block
     // file left behind is cut back at once, its undo file once the undo data
     // of its last block is in.
@@ -522,6 +530,7 @@ FLOW_TEST(blockstorage, lagging_undo)
 
 FLOW_TEST(blockstorage, flush)
 {
+    LOCK(cs_main);
     // A flush commits the block file and its undo file as they are; a
     // finalizing one cuts them back to their data, the undo file only when
     // asked to. Before the first block there is nothing to flush.

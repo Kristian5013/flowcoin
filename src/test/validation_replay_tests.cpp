@@ -83,6 +83,7 @@ class Blocks
 public:
     explicit Blocks(const std::string& dir) : m_manager{RegTest(), {.blocks_dir = dir}}
     {
+        LOCK(cs_main);
         const Block& genesis = RegTest().GenesisBlock();
         BlockIndex& index = *m_manager.AddToBlockIndex(genesis.header, m_best_header);
         Store(genesis, index);
@@ -144,6 +145,7 @@ public:
     const BlockIndex& Add(const BlockIndex& parent, uint8_t tag, std::vector<TransactionRef> txs = {},
                           bool wrong_undo = false)
     {
+        LOCK(cs_main);
         const Block block = Mine(parent, tag, std::move(txs));
         BlockIndex& index = AddHeader(block.header);
         Store(block, index);
@@ -163,7 +165,11 @@ public:
     }
 
     /** header in the block index, with nothing on disk. */
-    BlockIndex& AddHeader(const BlockHeader& header) { return *m_manager.AddToBlockIndex(header, m_best_header); }
+    BlockIndex& AddHeader(const BlockHeader& header)
+    {
+        LOCK(cs_main);
+        return *m_manager.AddToBlockIndex(header, m_best_header);
+    }
 
     /** Move cache from block from, or from no block, to block to, as a node
      *  does: take the blocks of from's branch back off down to the last block

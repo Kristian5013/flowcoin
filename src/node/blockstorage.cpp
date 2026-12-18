@@ -8,10 +8,12 @@
 #include <consensus/consensus.h>
 #include <crypto/sha3.h>
 #include <hash.h>
+#include <kernel/cs_main.h>
 #include <pow.h>
 #include <random.h>
 #include <serialize.h>
 #include <streams.h>
+#include <sync.h>
 #include <util/fs_helpers.h>
 
 #include <algorithm>
@@ -263,18 +265,21 @@ BlockManager::BlockManager(const ChainParams& params, Options options)
 
 BlockIndex* BlockManager::LookupBlockIndex(const uint256& hash)
 {
+    AssertLockHeld(cs_main);
     const auto it = m_block_index.find(hash);
     return it == m_block_index.end() ? nullptr : &it->second;
 }
 
 const BlockIndex* BlockManager::LookupBlockIndex(const uint256& hash) const
 {
+    AssertLockHeld(cs_main);
     const auto it = m_block_index.find(hash);
     return it == m_block_index.end() ? nullptr : &it->second;
 }
 
 std::vector<BlockIndex*> BlockManager::GetAllBlockIndices()
 {
+    AssertLockHeld(cs_main);
     std::vector<BlockIndex*> blocks;
     blocks.reserve(m_block_index.size());
     for (auto& [hash, block] : m_block_index) blocks.push_back(&block);
@@ -283,6 +288,7 @@ std::vector<BlockIndex*> BlockManager::GetAllBlockIndices()
 
 std::vector<const BlockIndex*> BlockManager::GetAllBlockIndices() const
 {
+    AssertLockHeld(cs_main);
     std::vector<const BlockIndex*> blocks;
     blocks.reserve(m_block_index.size());
     for (const auto& [hash, block] : m_block_index) blocks.push_back(&block);
@@ -291,6 +297,7 @@ std::vector<const BlockIndex*> BlockManager::GetAllBlockIndices() const
 
 BlockIndex* BlockManager::InsertBlockIndex(const uint256& hash)
 {
+    AssertLockHeld(cs_main);
     if (hash.IsNull()) return nullptr;
     const auto [it, inserted] = m_block_index.try_emplace(hash);
     if (inserted) it->second.phash_block = &it->first;
@@ -299,6 +306,7 @@ BlockIndex* BlockManager::InsertBlockIndex(const uint256& hash)
 
 BlockIndex* BlockManager::AddToBlockIndex(const BlockHeader& header, BlockIndex*& best_header)
 {
+    AssertLockHeld(cs_main);
     const uint256 hash = header.GetHash();
     if (BlockIndex* known = LookupBlockIndex(hash)) return known;
     BlockIndex* parent = nullptr;
@@ -329,6 +337,7 @@ BlockIndex* BlockManager::AddToBlockIndex(const BlockHeader& header, BlockIndex*
 
 void BlockManager::LoadBlockIndex()
 {
+    AssertLockHeld(cs_main);
     m_block_tree_db.LoadBlockIndexGuts(m_params.GetConsensus(),
                                        [this](const uint256& hash) { return InsertBlockIndex(hash); });
 
@@ -381,6 +390,7 @@ void BlockManager::LoadBlockIndex()
 
 void BlockManager::LoadBlockIndexDB()
 {
+    AssertLockHeld(cs_main);
     if (!m_block_index.empty() || !m_blockfile_info.empty()) {
         throw std::logic_error{"LoadBlockIndexDB: the block index is loaded before anything is added or written"};
     }
@@ -413,6 +423,7 @@ void BlockManager::LoadBlockIndexDB()
 
 void BlockManager::WriteBlockIndexDB()
 {
+    AssertLockHeld(cs_main);
     std::vector<std::pair<int, const BlockFileInfo*>> files;
     files.reserve(m_dirty_fileinfo.size());
     for (const int file : m_dirty_fileinfo) files.emplace_back(file, &FileInfo(file));
@@ -425,12 +436,14 @@ void BlockManager::WriteBlockIndexDB()
 
 const BlockFileInfo* BlockManager::GetBlockFileInfo(int file) const
 {
+    AssertLockHeld(cs_main);
     if (file < 0 || file > MaxBlockfileNum()) return nullptr;
     return &FileInfo(file);
 }
 
 FlatFilePos BlockManager::FindNextBlockPos(uint32_t add_size, int height, uint64_t time)
 {
+    AssertLockHeld(cs_main);
     const int last_file = m_cursor.file_num;
     int file = last_file;
     if (MaxBlockfileNum() < file) m_blockfile_info.resize(static_cast<size_t>(file) + 1);
@@ -464,6 +477,7 @@ FlatFilePos BlockManager::FindNextBlockPos(uint32_t add_size, int height, uint64
 
 FlatFilePos BlockManager::FindUndoPos(int file, uint32_t add_size)
 {
+    AssertLockHeld(cs_main);
     BlockFileInfo& info = FileInfo(file);
     if (uint64_t{info.undo_size} + add_size > std::numeric_limits<uint32_t>::max()) {
         throw BlockFileError{"undo file " + std::to_string(file) + " is full"};
@@ -479,6 +493,7 @@ FlatFilePos BlockManager::FindUndoPos(int file, uint32_t add_size)
 
 FlatFilePos BlockManager::WriteBlock(const Block& block, int height)
 {
+    AssertLockHeld(cs_main);
     std::vector<uint8_t> data;
     VectorWriter{data} << block;
     if (data.size() > MAX_BLOCK_SIZE) throw std::logic_error{"WriteBlock: the block is larger than a block may be"};
@@ -532,6 +547,7 @@ Block BlockManager::ReadBlock(const FlatFilePos& pos, const std::optional<uint25
 
 FlatFilePos BlockManager::WriteBlockUndo(const BlockUndo& undo, const uint256& prev_hash, int block_file, int height)
 {
+    AssertLockHeld(cs_main);
     if (!GetBlockFileInfo(block_file)) throw std::logic_error{"WriteBlockUndo: no such block file"};
     std::vector<uint8_t> data;
     VectorWriter{data} << undo;
@@ -571,11 +587,16 @@ BlockUndo BlockManager::ReadBlockUndo(const FlatFilePos& pos, const uint256& pre
 
 Block BlockManager::ReadBlock(const BlockIndex& index) const
 {
-    return ReadBlock(index.GetBlockPos(), index.GetBlockHash());
+    // The position comes from the index under cs_main; the block itself is
+    // read without it, as Bitcoin Core's does, so the index thread and a peer
+    // can read a block without holding cs_main for the read.
+    const FlatFilePos pos{WITH_LOCK(cs_main, return index.GetBlockPos())};
+    return ReadBlock(pos, index.GetBlockHash());
 }
 
 void BlockManager::WriteBlockUndo(const BlockUndo& undo, BlockIndex& index)
 {
+    AssertLockHeld(cs_main);
     if (!index.GetUndoPos().IsNull()) return;
     if (index.pprev == nullptr) throw std::logic_error{"WriteBlockUndo: the genesis block has no undo data"};
     if ((index.status & BLOCK_HAVE_DATA) == 0) throw std::logic_error{"WriteBlockUndo: the block is not on disk"};
@@ -587,24 +608,30 @@ void BlockManager::WriteBlockUndo(const BlockUndo& undo, BlockIndex& index)
 
 BlockUndo BlockManager::ReadBlockUndo(const BlockIndex& index) const
 {
-    if (index.GetUndoPos().IsNull() || index.pprev == nullptr) {
+    // The position comes from the index under cs_main; the undo data itself
+    // is read without it, as Bitcoin Core's does.
+    const FlatFilePos pos{WITH_LOCK(cs_main, return index.GetUndoPos())};
+    if (pos.IsNull() || index.pprev == nullptr) {
         throw BlockFileError{"the block " + index.GetBlockHash().ToHex() + " has no undo data"};
     }
-    return ReadBlockUndo(index.GetUndoPos(), index.pprev->GetBlockHash());
+    return ReadBlockUndo(pos, index.pprev->GetBlockHash());
 }
 
 bool BlockManager::FlushUndoFile(int file, bool finalize)
 {
+    AssertLockHeld(cs_main);
     return m_undo_files.Flush(FlatFilePos{file, FileInfo(file).undo_size}, finalize);
 }
 
 bool BlockManager::FlushChainstateBlockFile()
 {
+    AssertLockHeld(cs_main);
     return FlushBlockFile(m_cursor.file_num, /*finalize=*/false, /*finalize_undo=*/false);
 }
 
 bool BlockManager::FlushBlockFile(int file, bool finalize, bool finalize_undo)
 {
+    AssertLockHeld(cs_main);
     // Nothing is written before the first block, as in Bitcoin Core.
     if (m_blockfile_info.empty()) return true;
     if (!GetBlockFileInfo(file)) throw std::logic_error{"FlushBlockFile: no such block file"};

@@ -1470,6 +1470,15 @@ blocks and files changed since the last write go to the database with the
 next, in one synced batch; before the first block the last file is file 0,
 with nothing in it, as in Bitcoin Core.
 
+The block index and the `BlockManager` are kept under `cs_main`, after
+Bitcoin Core: the index map, the block tree database and the cursor, and a
+`BlockIndex`'s status, file, the positions of its data and undo, and its
+transaction counts, are guarded by it. The methods that read or change them
+carry `EXCLUSIVE_LOCKS_REQUIRED(cs_main)` and assert it under
+`DEBUG_LOCKORDER`. The `ReadBlock` and `ReadBlockUndo` overloads that take an
+index take `cs_main` for the position from the index and read the block and
+its undo data without it, as the index thread and a peer do.
+
 A load reads every block, then goes through them in height order: it works
 out each block's chain work, latest time and count of the chain's
 transactions, sets its skip pointer, and marks a block under a failed one
@@ -1492,9 +1501,9 @@ on after a load; the count of transactions through ancestors without
 theirs; failed blocks' descendants marked and the mark written back; a
 record marked `BLOCK_FAILED_CHILD` read as `BLOCK_FAILED_VALID`, with its
 descendants, and written back so; and each refusal above by its reason. 51
-typical slips in this code were introduced one at a time, and 11 more in
-the failure flags when they followed Bitcoin Core's change, and each was
-caught.
+typical slips in this code were introduced one at a time, 11 more in the
+failure flags when they followed Bitcoin Core's change, and 3 more in the
+cs_main locking, and each was caught.
 
 The chain a node follows is a `Chain`, after Bitcoin Core's `CChain`: its
 blocks from the genesis block to the tip, by height, so that the block at

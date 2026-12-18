@@ -360,6 +360,7 @@ FLOW_TEST(chain, index_from_header)
 
 FLOW_TEST(chain, block_status)
 {
+    LOCK(cs_main);
     // Validity only rises, keeps the other flags, and stops at a failure.
     BlockIndex block;
     FLOW_CHECK(!block.IsValid(BLOCK_VALID_TREE));
@@ -383,6 +384,7 @@ FLOW_TEST(chain, block_status)
 
 FLOW_TEST(chain, block_positions)
 {
+    LOCK(cs_main);
     // A position is the file and the offset only while the flag says the
     // data is there.
     BlockIndex block;

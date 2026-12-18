@@ -13,8 +13,11 @@
 #include <arith_uint256.h>
 #include <clientversion.h>
 #include <flatfile.h>
+#include <kernel/cs_main.h>
 #include <primitives/block.h>
 #include <serialize.h>
+#include <sync.h>
+#include <threadsafety.h>
 #include <uint256.h>
 
 #include <cstdint>
@@ -94,19 +97,19 @@ public:
     /** The block's hash, the key it is kept under; null until it is kept. */
     const uint256* phash_block{nullptr};
     /** The BlockStatus flags. */
-    uint32_t status{BLOCK_VALID_UNKNOWN};
+    uint32_t status GUARDED_BY(cs_main){BLOCK_VALID_UNKNOWN};
     /** The block and undo files and the positions of its data in them,
      *  with BLOCK_HAVE_DATA and BLOCK_HAVE_UNDO. */
-    int file{0};
-    uint32_t data_pos{0};
-    uint32_t undo_pos{0};
+    int file GUARDED_BY(cs_main){0};
+    uint32_t data_pos GUARDED_BY(cs_main){0};
+    uint32_t undo_pos GUARDED_BY(cs_main){0};
     /** The number of transactions in the block, once
      *  BLOCK_VALID_TRANSACTIONS is reached; 0 before. */
-    uint32_t tx_count{0};
+    uint32_t tx_count GUARDED_BY(cs_main){0};
     /** The number of transactions in the chain up to and including this
      *  block, once this block and every ancestor have theirs counted; 0
      *  before. */
-    uint64_t chain_tx_count{0};
+    uint64_t chain_tx_count GUARDED_BY(cs_main){0};
     /** The latest time of a block in the chain up to and including this one. */
     uint64_t time_max{0};
     /** In memory only, after Bitcoin Core's nSequenceId: the order in which
@@ -133,20 +136,20 @@ public:
     BlockHeader GetBlockHeader() const;
 
     /** Where the block is in the block files, or a null position. */
-    FlatFilePos GetBlockPos() const noexcept;
+    FlatFilePos GetBlockPos() const noexcept EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     /** Where its undo data is in the undo files, or a null position. */
-    FlatFilePos GetUndoPos() const noexcept;
+    FlatFilePos GetUndoPos() const noexcept EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     /** Whether the block reached the validity level up_to, one of the
      *  BLOCK_VALID_ levels, and did not fail. */
-    bool IsValid(BlockStatus up_to = BLOCK_VALID_TRANSACTIONS) const;
+    bool IsValid(BlockStatus up_to = BLOCK_VALID_TRANSACTIONS) const EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     /** Raise the validity level to up_to, unless the block failed or is
      *  there already; whether it changed. */
-    bool RaiseValidity(BlockStatus up_to);
+    bool RaiseValidity(BlockStatus up_to) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     /** Whether the chain's transactions are counted up to this block: its
      *  own and every ancestor's are, after Bitcoin Core's HaveNumChainTxs. */
-    bool HaveNumChainTxs() const noexcept { return chain_tx_count != 0; }
+    bool HaveNumChainTxs() const noexcept EXCLUSIVE_LOCKS_REQUIRED(cs_main) { return chain_tx_count != 0; }
 
     /**
      * The median of the times of this block and the MEDIAN_TIME_SPAN - 1
@@ -187,6 +190,7 @@ public:
 
     SERIALIZE_METHODS(DiskBlockIndex, obj)
     {
+        LOCK(cs_main);
         READWRITE(VARINT(obj.record_version), VARINT(obj.height), VARINT(obj.status), VARINT(obj.tx_count));
         if ((obj.status & BLOCK_HAVE_MASK) != 0) READWRITE(VARINT(obj.file));
         if ((obj.status & BLOCK_HAVE_DATA) != 0) READWRITE(VARINT(obj.data_pos));

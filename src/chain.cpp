@@ -4,7 +4,9 @@
 
 #include <chain.h>
 
+#include <kernel/cs_main.h>
 #include <primitives/block.h>
+#include <sync.h>
 
 #include <algorithm>
 #include <array>
@@ -58,18 +60,21 @@ BlockHeader BlockIndex::GetBlockHeader() const
 
 FlatFilePos BlockIndex::GetBlockPos() const noexcept
 {
+    AssertLockHeld(cs_main);
     if ((status & BLOCK_HAVE_DATA) == 0) return {};
     return {file, data_pos};
 }
 
 FlatFilePos BlockIndex::GetUndoPos() const noexcept
 {
+    AssertLockHeld(cs_main);
     if ((status & BLOCK_HAVE_UNDO) == 0) return {};
     return {file, undo_pos};
 }
 
 bool BlockIndex::IsValid(BlockStatus up_to) const
 {
+    AssertLockHeld(cs_main);
     assert((up_to & ~BLOCK_VALID_MASK) == 0);
     if ((status & BLOCK_FAILED_VALID) != 0) return false;
     return (status & BLOCK_VALID_MASK) >= up_to;
@@ -77,6 +82,7 @@ bool BlockIndex::IsValid(BlockStatus up_to) const
 
 bool BlockIndex::RaiseValidity(BlockStatus up_to)
 {
+    AssertLockHeld(cs_main);
     assert((up_to & ~BLOCK_VALID_MASK) == 0);
     if ((status & BLOCK_FAILED_VALID) != 0) return false;
     if ((status & BLOCK_VALID_MASK) >= up_to) return false;

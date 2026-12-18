@@ -18,8 +18,10 @@
 #include <dbwrapper.h>
 #include <flatfile.h>
 #include <kernel/chainparams.h>
+#include <kernel/cs_main.h>
 #include <primitives/block.h>
 #include <serialize.h>
+#include <threadsafety.h>
 #include <uint256.h>
 #include <undo.h>
 #include <util/obfuscation.h>
@@ -226,17 +228,17 @@ public:
      * the last; BlockFileError for a block file that holds blocks and is
      * missing.
      */
-    void LoadBlockIndexDB();
+    void LoadBlockIndexDB() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     /** Write the blocks and files changed since the last write, and the last
      *  block file, to the block index database in one batch, synced. */
-    void WriteBlockIndexDB();
+    void WriteBlockIndexDB() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     /** The block under hash; null if there is none. */
-    BlockIndex* LookupBlockIndex(const uint256& hash);
-    const BlockIndex* LookupBlockIndex(const uint256& hash) const;
+    BlockIndex* LookupBlockIndex(const uint256& hash) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    const BlockIndex* LookupBlockIndex(const uint256& hash) const EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     /** Every block, in no order. */
-    std::vector<BlockIndex*> GetAllBlockIndices();
-    std::vector<const BlockIndex*> GetAllBlockIndices() const;
+    std::vector<BlockIndex*> GetAllBlockIndices() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    std::vector<const BlockIndex*> GetAllBlockIndices() const EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     /**
      * Add header to the block index, after Bitcoin Core's AddToBlockIndex,
      * under its parent, which must be there unless header is this chain's
@@ -244,19 +246,25 @@ public:
      * BLOCK_VALID_TREE; the block already there if it is. best_header
      * becomes the block if it is null or the block has more work.
      */
-    BlockIndex* AddToBlockIndex(const BlockHeader& header, BlockIndex*& best_header);
+    BlockIndex* AddToBlockIndex(const BlockHeader& header, BlockIndex*& best_header) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     /** Write block with the next WriteBlockIndexDB. */
-    void SetDirty(BlockIndex& block) { m_dirty_blockindex.insert(&block); }
+    void SetDirty(BlockIndex& block) EXCLUSIVE_LOCKS_REQUIRED(cs_main) { m_dirty_blockindex.insert(&block); }
     /** Blocks whose transactions are counted while an ancestor's are not,
      *  under their parent, after Bitcoin Core's m_blocks_unlinked. */
-    std::multimap<BlockIndex*, BlockIndex*>& BlocksUnlinked() noexcept { return m_blocks_unlinked; }
-    const std::multimap<BlockIndex*, BlockIndex*>& BlocksUnlinked() const noexcept { return m_blocks_unlinked; }
+    std::multimap<BlockIndex*, BlockIndex*>& BlocksUnlinked() noexcept EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+    {
+        return m_blocks_unlinked;
+    }
+    const std::multimap<BlockIndex*, BlockIndex*>& BlocksUnlinked() const noexcept EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+    {
+        return m_blocks_unlinked;
+    }
 
     const Obfuscation& GetObfuscation() const noexcept { return m_obfuscation; }
 
     /** Append block, at height, to the block files: the position of its
      *  data, after the record's header. */
-    FlatFilePos WriteBlock(const Block& block, int height);
+    FlatFilePos WriteBlock(const Block& block, int height) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     /** The serialized block whose data is at pos. */
     std::vector<uint8_t> ReadRawBlock(const FlatFilePos& pos) const;
     /** The block whose data is at pos, checked for its proof of work and,
@@ -266,7 +274,8 @@ public:
     /** Append the undo data of the block at height, kept in block file
      *  block_file and whose parent is prev_hash, to the undo file of that
      *  number: the position of its data. */
-    FlatFilePos WriteBlockUndo(const BlockUndo& undo, const uint256& prev_hash, int block_file, int height);
+    FlatFilePos WriteBlockUndo(const BlockUndo& undo, const uint256& prev_hash, int block_file,
+                               int height) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     /** The undo data at pos of the block whose parent is prev_hash, checked
      *  against its checksum. */
     BlockUndo ReadBlockUndo(const FlatFilePos& pos, const uint256& prev_hash) const;
@@ -277,7 +286,7 @@ public:
      *  Bitcoin Core's WriteBlockUndo: index gets its position and is written
      *  with the next WriteBlockIndexDB. The block must be on disk and not be
      *  the genesis block (std::logic_error otherwise). */
-    void WriteBlockUndo(const BlockUndo& undo, BlockIndex& index);
+    void WriteBlockUndo(const BlockUndo& undo, BlockIndex& index) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     /** The undo data of the block of index; BlockFileError if it has none. */
     BlockUndo ReadBlockUndo(const BlockIndex& index) const;
 
@@ -285,29 +294,33 @@ public:
      *  finalize_undo, its undo file to stable storage; finalizing cuts each
      *  back to its data first. False if any of it failed; true with nothing
      *  to flush before the first block. */
-    bool FlushBlockFile(int file, bool finalize, bool finalize_undo);
+    bool FlushBlockFile(int file, bool finalize, bool finalize_undo) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     /** Commit the block file blocks are appended to, and its undo file, to
      *  stable storage, after Bitcoin Core's FlushChainstateBlockFile. */
-    bool FlushChainstateBlockFile();
+    bool FlushChainstateBlockFile() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     const std::filesystem::path& BlocksDir() const noexcept { return m_opts.blocks_dir; }
 
     /** What block file file holds; null for a file not yet started. */
-    const BlockFileInfo* GetBlockFileInfo(int file) const;
+    const BlockFileInfo* GetBlockFileInfo(int file) const EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     /** The highest block file number started, -1 for none. */
-    int MaxBlockfileNum() const noexcept { return static_cast<int>(m_blockfile_info.size()) - 1; }
+    int MaxBlockfileNum() const noexcept EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+    {
+        AssertLockHeld(cs_main);
+        return static_cast<int>(m_blockfile_info.size()) - 1;
+    }
 
 private:
     /** The block under hash, made if need be; null for the null hash. */
-    BlockIndex* InsertBlockIndex(const uint256& hash);
+    BlockIndex* InsertBlockIndex(const uint256& hash) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     /** The block index half of LoadBlockIndexDB. */
-    void LoadBlockIndex();
+    void LoadBlockIndex() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     /** Where add_size bytes of the block at height go: the next file if
      *  they do not fit in the last one, which is then finalized. */
-    FlatFilePos FindNextBlockPos(uint32_t add_size, int height, uint64_t time);
-    FlatFilePos FindUndoPos(int file, uint32_t add_size);
-    bool FlushUndoFile(int file, bool finalize);
+    FlatFilePos FindNextBlockPos(uint32_t add_size, int height, uint64_t time) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    FlatFilePos FindUndoPos(int file, uint32_t add_size) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    bool FlushUndoFile(int file, bool finalize) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     BlockFileInfo& FileInfo(int file) { return m_blockfile_info[static_cast<size_t>(file)]; }
     const BlockFileInfo& FileInfo(int file) const { return m_blockfile_info[static_cast<size_t>(file)]; }
 
@@ -316,9 +329,9 @@ private:
     const Obfuscation m_obfuscation;
     const FlatFileSeq m_block_files;
     const FlatFileSeq m_undo_files;
-    BlockTreeDB m_block_tree_db;
+    BlockTreeDB m_block_tree_db GUARDED_BY(cs_main);
     std::vector<BlockFileInfo> m_blockfile_info;
-    BlockMap m_block_index;
+    BlockMap m_block_index GUARDED_BY(cs_main);
     /** What changed since the last WriteBlockIndexDB. */
     std::set<BlockIndex*> m_dirty_blockindex;
     std::set<int> m_dirty_fileinfo;
@@ -330,7 +343,7 @@ private:
         int file_num{0};
         int undo_height{0};
     };
-    Cursor m_cursor;
+    Cursor m_cursor GUARDED_BY(cs_main);
     /** The spare buffer ReadBlock reads a block into, in a slot guarded by
      *  m_read_buffer_mutex, so that a large block is not allocated and zeroed
      *  by the kernel every time: it grows to the largest block read and keeps

@@ -116,6 +116,7 @@ bool LoadFailsFor(const ChainParams& params, const std::string& dir, std::string
 
 FLOW_TEST(blockindex, add_to_block_index)
 {
+    LOCK(cs_main);
     // A header goes under its parent, one higher, with the chain's work and
     // latest time so far, raised to BLOCK_VALID_TREE; the best header is
     // the one with the most work, the first of those with as much.
@@ -169,6 +170,7 @@ FLOW_TEST(blockindex, add_to_block_index)
 
 FLOW_TEST(blockindex, write_and_load)
 {
+    LOCK(cs_main);
     // Headers, then their blocks and undo data, written with two writes of
     // the index, come back with everything a load works out, and the files
     // go on where they stopped.
@@ -271,6 +273,7 @@ FLOW_TEST(blockindex, write_and_load)
 
 FLOW_TEST(blockindex, empty_index)
 {
+    LOCK(cs_main);
     // Written before the first block, the index holds file 0, empty, as
     // Bitcoin Core's does, and a load finds it so.
     const auto params = ChainParams::RegTest();
@@ -300,6 +303,7 @@ FLOW_TEST(blockindex, empty_index)
 
 FLOW_TEST(blockindex, files_after_load)
 {
+    LOCK(cs_main);
     // With two blocks to a file, three blocks fill file 0 and start file 1;
     // after a load, the next block goes to file 1, after the first, and
     // what each file holds comes back.
@@ -336,6 +340,7 @@ FLOW_TEST(blockindex, block_hasher)
 
 FLOW_TEST(blockindex, counts_and_failures)
 {
+    LOCK(cs_main);
     // The chain's transactions are counted up to a block only through
     // ancestors with theirs counted; a block with its own counted under one
     // without waits under its parent. A failed block's descendants are
@@ -402,6 +407,7 @@ FLOW_TEST(blockindex, counts_and_failures)
 
 FLOW_TEST(blockindex, failed_child_replaced)
 {
+    LOCK(cs_main);
     // BLOCK_FAILED_CHILD, which Bitcoin Core no longer sets, loads as
     // BLOCK_FAILED_VALID, as in Core, with the block's descendants failed
     // too, and the record is written back so.
@@ -444,6 +450,7 @@ FLOW_TEST(blockindex, failed_child_replaced)
 
 FLOW_TEST(blockindex, load_failures)
 {
+    LOCK(cs_main);
     // A load refuses a block whose parent has no record, a block without a
     // parent that is not this chain's genesis block, a height that does not
     // follow the parent's, a block in a file past the last, and a block file

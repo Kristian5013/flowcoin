@@ -230,6 +230,7 @@ void RollforwardBlock(const Block& block, const BlockIndex& index, CoinsViewCach
 
 void ReplayBlocks(CoinsView& db, const node::BlockManager& blockman)
 {
+    LOCK(cs_main);
     const std::vector<uint256> heads = db.GetHeadBlocks();
     if (heads.empty()) return; // at a block, or new
     if (heads.size() != 2) throw DBError{"coins database: the head blocks are not two"};
