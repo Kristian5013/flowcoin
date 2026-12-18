@@ -1821,6 +1821,14 @@ address counted as valid, RFC1918 private space counted as routable, and a
 subnet's netmask ORed instead of ANDed — were introduced one at a time, and
 each was caught.
 
+Implementation: the peer address the addrman stores — a CService with the time
+it was last seen and the service flags it advertises — is `CAddress` in
+`src/protocol.h`, after Bitcoin Core's, with one serialisation format rather
+than Core's disk and network variants, and the time clamped to 32 bits on the
+wire as Core's lossy formatter does. 3 typical slips — the time left unclamped,
+a fresh address stamped with the epoch, and the services left out of the
+equality — were introduced one at a time, and each was caught.
+
 ## 6. Software components
 
 `flowcoind` (node), `flowcoin-cli`, `flowcoin-qt` (Qt 6 GUI), `flowcoin-wallet`,

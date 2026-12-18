@@ -72,7 +72,9 @@ std::string OnionToString(std::span<const uint8_t> addr);
 class CNetAddr
 {
 protected:
-    /** The address bytes, in network byte order for IPv4 and IPv6. */
+    /** The address bytes, in network byte order for IPv4 and IPv6. The default
+     *  constructor fills it with the unspecified IPv6 address ::/128, which is
+     *  !IsValid(), as Core's pre-filled prevector does. */
     std::vector<uint8_t> m_addr;
     /** The network this address belongs to. */
     Network m_net{NET_IPV6};
@@ -80,7 +82,9 @@ protected:
     uint32_t m_scope_id{0};
 
 public:
-    CNetAddr() = default;
+    /** The unspecified IPv6 address ::/128, which is !IsValid(), as Core's
+     *  default CNetAddr is. */
+    CNetAddr() : m_addr(ADDR_IPV6_SIZE, 0x0) {}
 
     /** Set from an IPv4 address. */
     explicit CNetAddr(const struct in_addr& ipv4Addr);

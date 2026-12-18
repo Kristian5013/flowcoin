@@ -34,6 +34,7 @@ add_executable(test_flowcoin
   netaddress_tests.cpp
   obfuscation_tests.cpp
   pow_tests.cpp
+  protocol_tests.cpp
   random_tests.cpp
   serialize_tests.cpp
   streams_tests.cpp
