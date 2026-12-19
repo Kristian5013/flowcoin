@@ -261,9 +261,10 @@ bool AddrMan::Add(const std::vector<CAddress>& vAddr, const CNetAddr& source, st
     return added > 0;
 }
 
-bool AddrMan::Good(const CService& addr, NodeSeconds time)
+bool AddrMan::Good_(const CService& addr, bool test_before_evict, NodeSeconds time)
 {
-    LOCK(cs);
+    m_last_good = time;
+
     nid_type nId;
     AddrInfo* pinfo = Find(addr, &nId);
     if (!pinfo) return false;
@@ -275,8 +276,24 @@ bool AddrMan::Good(const CService& addr, NodeSeconds time)
     if (info.fInTried) return false;
     if (info.nRefCount <= 0) return false;
 
+    const int tried_bucket = info.GetTriedBucket(m_key);
+    const int tried_pos = info.GetBucketPosition(m_key, false, tried_bucket);
+    if (test_before_evict && m_vv_tried[tried_bucket][tried_pos] != NO_ID) {
+        // The slot is occupied: queue the challenger for a feeler test of
+        // the incumbent instead of evicting it on an untested claim.
+        if (m_tried_collisions.size() < ADDRMAN_SET_TRIED_COLLISION_SIZE) {
+            m_tried_collisions.insert(nId);
+        }
+        return false;
+    }
     MakeTried(info, nId);
     return true;
+}
+
+bool AddrMan::Good(const CService& addr, NodeSeconds time)
+{
+    LOCK(cs);
+    return Good_(addr, true, time);
 }
 
 void AddrMan::Attempt(const CService& addr, bool fCountFailure, NodeSeconds time)
@@ -286,10 +303,78 @@ void AddrMan::Attempt(const CService& addr, bool fCountFailure, NodeSeconds time
     if (!pinfo) return;
     AddrInfo& info = *pinfo;
     info.m_last_try = time;
-    if (fCountFailure) {
+    // Only count a failure against an attempt made before the last Good:
+    // attempts recorded after a success are not evidence against the entry.
+    if (fCountFailure && info.m_last_count_attempt < m_last_good) {
         info.m_last_count_attempt = time;
         info.nAttempts++;
     }
+}
+
+void AddrMan::ResolveCollisions()
+{
+    LOCK(cs);
+    for (auto it = m_tried_collisions.begin(); it != m_tried_collisions.end();) {
+        const nid_type n_id_new = *it;
+        const auto found = m_map_info.find(n_id_new);
+        if (found == m_map_info.end() || !found->second.IsValid()) {
+            it = m_tried_collisions.erase(it);
+            continue;
+        }
+        AddrInfo& info_new = found->second;
+        const int tried_bucket = info_new.GetTriedBucket(m_key);
+        const int tried_pos = info_new.GetBucketPosition(m_key, false, tried_bucket);
+        const nid_type n_id_old = m_vv_tried[tried_bucket][tried_pos];
+        const auto found_old = m_map_info.find(n_id_old);
+        if (n_id_old == NO_ID || found_old == m_map_info.end()) {
+            it = m_tried_collisions.erase(it);
+            continue;
+        }
+        const AddrInfo& info_old = found_old->second;
+        const NodeSeconds now = Now<NodeSeconds>();
+        if (now - info_old.m_last_success < ADDRMAN_REPLACEMENT) {
+            // The incumbent succeeded recently; keep it and drop the queue entry.
+            it = m_tried_collisions.erase(it);
+        } else if (now - info_old.m_last_try < ADDRMAN_REPLACEMENT) {
+            // The incumbent was attempted recently; evict it only once the
+            // feeler attempt has had a minute to succeed.
+            if (now - info_old.m_last_try > 1min) {
+                Good_(info_new, false, now);
+                it = m_tried_collisions.erase(it);
+            } else {
+                ++it;
+            }
+        } else if (now - info_new.m_last_success > ADDRMAN_TEST_WINDOW) {
+            // Untestable for too long: evict rather than let the slot stall.
+            Good_(info_new, false, now);
+            it = m_tried_collisions.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+std::optional<std::pair<CAddress, NodeSeconds>> AddrMan::SelectTriedCollision()
+{
+    LOCK(cs);
+    if (m_tried_collisions.empty()) return std::nullopt;
+    auto it = m_tried_collisions.begin();
+    std::advance(it, m_rand.RandRange(m_tried_collisions.size()));
+    const nid_type n_id_new = *it;
+    if (!m_map_info.contains(n_id_new)) {
+        m_tried_collisions.erase(it);
+        return std::nullopt;
+    }
+    const AddrInfo& info_new = m_map_info.at(n_id_new);
+    const int tried_bucket = info_new.GetTriedBucket(m_key);
+    const int tried_pos = info_new.GetBucketPosition(m_key, false, tried_bucket);
+    const nid_type n_id_old = m_vv_tried[tried_bucket][tried_pos];
+    if (n_id_old == NO_ID || !m_map_info.contains(n_id_old)) {
+        m_tried_collisions.erase(it);
+        return std::nullopt;
+    }
+    const AddrInfo& info_old = m_map_info.at(n_id_old);
+    return std::pair{CAddress{info_old}, info_old.m_last_try};
 }
 
 std::optional<CAddress> AddrMan::Select(bool new_only) const

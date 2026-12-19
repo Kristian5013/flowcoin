@@ -470,7 +470,7 @@ Connection::~Connection()
 
 bool Connection::Pump()
 {
-    RecvFromSocket();
+    if (!RecvFromSocket()) return false;
     AdvanceHandshake();
     SendToSocket();
     return m_alive;
@@ -562,6 +562,7 @@ void Connection::SendToSocket()
                 if (static_cast<size_t>(sent) == bytes.data.size()) continue; // Fully sent.
                 break; // Partial; the rest goes on the next Pump.
             }
+            if (sent == 0) break; // Nothing written; retry on the next Pump.
             if (sent < 0 && errno == EINTR) continue;
             if (sent < 0 && errno == EAGAIN) break; // Would block; the rest on the next Pump.
             m_alive = false; // A real error; the connection is done.

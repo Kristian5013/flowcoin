@@ -277,7 +277,10 @@ bool CNetAddr::IsRFC9637() const
 bool CNetAddr::IsRFC3964() const { return IsIPv6() && m_addr[0] == 0x20 && m_addr[1] == 0x02; }
 bool CNetAddr::IsRFC6052() const
 {
-    return IsIPv6() && m_addr[0] == 0x00 && m_addr[1] == 0x64 && m_addr[2] == 0xFF && m_addr[3] == 0x9B;
+    // Well-known prefix 64:ff:9b::/96, all twelve bytes, as Core's.
+    return IsIPv6() && m_addr[0] == 0x00 && m_addr[1] == 0x64 && m_addr[2] == 0xFF && m_addr[3] == 0x9B &&
+           m_addr[4] == 0x00 && m_addr[5] == 0x00 && m_addr[6] == 0x00 && m_addr[7] == 0x00 &&
+           m_addr[8] == 0x00 && m_addr[9] == 0x00 && m_addr[10] == 0x00 && m_addr[11] == 0x00;
 }
 bool CNetAddr::IsRFC4380() const
 {
@@ -285,7 +288,10 @@ bool CNetAddr::IsRFC4380() const
 }
 bool CNetAddr::IsRFC4862() const
 {
-    return IsIPv6() && m_addr[0] == 0xFE && m_addr[1] == 0x80;
+    // Link-local FE80::/64, all eight bytes, as Core's: FE80:1:: is not
+    // link-local and stays routable.
+    return IsIPv6() && m_addr[0] == 0xFE && m_addr[1] == 0x80 && m_addr[2] == 0x00 && m_addr[3] == 0x00 &&
+           m_addr[4] == 0x00 && m_addr[5] == 0x00 && m_addr[6] == 0x00 && m_addr[7] == 0x00;
 }
 bool CNetAddr::IsRFC4193() const { return IsIPv6() && (m_addr[0] & 0xFE) == 0xFC; }
 bool CNetAddr::IsRFC6145() const

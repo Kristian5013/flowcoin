@@ -133,6 +133,25 @@ FLOW_TEST(netaddress, valid_routable_local)
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
     FLOW_CHECK(IPv6Addr(loopback).IsLocal());
     FLOW_CHECK(!IPv6Addr(loopback).IsRoutable());
+
+    // RFC 4862 is FE80::/64 only: FE80:1:: is not link-local.
+    const std::array<uint8_t, ADDR_IPV6_SIZE> link_local{
+        0xFE, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    FLOW_CHECK(IPv6Addr(link_local).IsRFC4862());
+    FLOW_CHECK(!IPv6Addr(link_local).IsRoutable());
+    const std::array<uint8_t, ADDR_IPV6_SIZE> fe80_1{
+        0xFE, 0x80, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    FLOW_CHECK(!IPv6Addr(fe80_1).IsRFC4862());
+    FLOW_CHECK(IPv6Addr(fe80_1).IsRoutable());
+
+    // RFC 6052 is the well-known prefix 64:ff:9b::/96, all twelve bytes:
+    // a non-zero byte past the first four is not the well-known prefix.
+    const std::array<uint8_t, ADDR_IPV6_SIZE> well_known{
+        0x00, 0x64, 0xFF, 0x9B, 0, 0, 0, 0, 0, 0, 0, 0, 8, 8, 8, 8};
+    FLOW_CHECK(IPv6Addr(well_known).IsRFC6052());
+    const std::array<uint8_t, ADDR_IPV6_SIZE> not_well_known{
+        0x00, 0x64, 0xFF, 0x9B, 0, 0, 0, 1, 0, 0, 0, 0, 8, 8, 8, 8};
+    FLOW_CHECK(!IPv6Addr(not_well_known).IsRFC6052());
 }
 
 FLOW_TEST(netaddress, bip155_round_trip)
