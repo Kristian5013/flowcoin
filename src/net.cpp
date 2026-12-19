@@ -529,6 +529,7 @@ void Connection::AdvanceHandshake()
         switch (m_actions[m_action]) {
         case Action::SEND_VERSION:
             m_handshake.SendVersion(channel);
+            ++m_action;
             break;
         case Action::RECEIVE_VERSION:
             if (m_recv.empty()) return;
@@ -635,6 +636,9 @@ void ConnectionManager::Pump()
 {
     for (auto& connection : m_connections) {
         connection->Pump();
+        std::deque<ParsedMessage> received = connection->TakeReceived();
+        m_recv.insert(m_recv.end(), std::make_move_iterator(received.begin()),
+                      std::make_move_iterator(received.end()));
     }
     std::erase_if(m_connections,
                   [](const std::unique_ptr<Connection>& connection) { return !connection->Alive(); });
