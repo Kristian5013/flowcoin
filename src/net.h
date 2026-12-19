@@ -13,6 +13,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -184,6 +186,101 @@ private:
     bool ProcessReceivedPacketBytes() noexcept EXCLUSIVE_LOCKS_REQUIRED(m_recv_mutex);
     /** How many received bytes may be processed in one go. */
     size_t GetMaxBytesToProcess() noexcept EXCLUSIVE_LOCKS_REQUIRED(m_recv_mutex);
+};
+
+/**
+ * One peer connection: the socket, the BIP 324 transport over it, and the
+ * version/verack handshake. After Bitcoin Core's CNode and the send and
+ * receive halves of its SocketHandler, minus the threads and the connection
+ * manager — the caller drives Pump, and the connection is synchronous: one
+ * call moves as much as the socket and the transport allow without blocking.
+ *
+ * The connection owns the socket and the transport. Pump reads the socket
+ * into the transport and takes completed messages off it, runs the
+ * version/verack handshake once the transport's keys are agreed, queues
+ * outgoing messages through the transport, and writes the transport's bytes
+ * to the socket. The handshake consumes the version and verack itself; the
+ * messages after it wait in the receive queue for the caller, which reads
+ * them once Connected is true.
+ */
+class Connection
+{
+public:
+    /** A connection over a connected socket — `socket` the descriptor, which
+     *  the connection sets non-blocking and closes — with the transport, the
+     *  peer's address, and the version message we send. `initiating` says
+     *  whether we dialled: the dialer sends its version first, as the
+     *  Handshake says. */
+    Connection(int socket, std::unique_ptr<Transport> transport, CAddress peer, bool initiating,
+               CVersion our_version);
+    ~Connection();
+    Connection(const Connection&) = delete;
+    Connection& operator=(const Connection&) = delete;
+
+    /** Move as much as the socket and the transport allow without blocking:
+     *  socket bytes into the transport, completed messages off it, the
+     *  handshake forward, queued messages through the transport, and the
+     *  transport's bytes to the socket. False once the socket is closed or
+     *  the transport has failed; the caller then drops the connection. */
+    bool Pump();
+
+    /** Queue a message to send. It goes out on a later Pump, through the
+     *  transport, once the transport can carry it. */
+    void Send(const ParsedMessage& message) { m_send.push_back(message); }
+
+    /** The messages received after the handshake, in order, for the caller.
+     *  The handshake consumes the version and verack itself. */
+    const std::deque<ParsedMessage>& Received() const { return m_recv; }
+
+    /** The peer's address, and whether the version/verack handshake is up. */
+    const CAddress& Peer() const { return m_peer; }
+    bool Connected() const { return m_handshake.Connected(); }
+
+private:
+    /** One step of the version/verack exchange. The dialer's order is
+     *  SEND_VERSION, RECEIVE_VERSION, SEND_VERACK, RECEIVE_VERACK; the
+     *  answerer's is RECEIVE_VERSION, SEND_VERSION, SEND_VERACK,
+     *  RECEIVE_VERACK — the answerer answers the dialer's version with its
+     *  own and a verack. */
+    enum class Action : uint8_t { SEND_VERSION, RECEIVE_VERSION, SEND_VERACK, RECEIVE_VERACK };
+
+    /** The handshake's message channel over the connection's queues: Send
+     *  queues a message, Receive takes the next received one. */
+    struct HandshakeChannel
+    {
+        std::deque<ParsedMessage>& send;
+        std::deque<ParsedMessage>& recv;
+
+        void Send(const ParsedMessage& message) { send.push_back(message); }
+        std::optional<ParsedMessage> Receive()
+        {
+            if (recv.empty()) return std::nullopt;
+            ParsedMessage message = std::move(recv.front());
+            recv.pop_front();
+            return message;
+        }
+    };
+
+    /** Run the handshake's next action, once the transport's keys are agreed
+     *  and, for a receive, the message has arrived. */
+    void AdvanceHandshake();
+    /** Socket bytes into the transport, completed messages off it. False on
+     *  a closed socket or a failed transport. */
+    bool RecvFromSocket();
+    /** Queued messages through the transport, and the transport's bytes to
+     *  the socket. */
+    void SendToSocket();
+
+    int m_fd;
+    std::unique_ptr<Transport> m_transport;
+    CAddress m_peer;
+    const bool m_initiating;
+    Handshake m_handshake;
+    std::vector<Action> m_actions;
+    size_t m_action{0};
+    std::deque<ParsedMessage> m_send;
+    std::deque<ParsedMessage> m_recv;
+    bool m_alive{true};
 };
 
 } // namespace flow::net

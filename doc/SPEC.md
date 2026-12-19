@@ -1924,6 +1924,27 @@ twelfth, every packet changing state decoys included, survives by
 construction, the transport never sending a decoy, so the ignore bit never
 appears in the tests.
 
+Implementation: one peer connection is `Connection` in `src/net.{h,cpp}`,
+after Bitcoin Core's `CNode` and the send and receive halves of its
+`SocketHandler`, minus the threads and the connection manager — the caller
+drives `Pump`, and the connection is synchronous: one call moves as much as
+the socket and the transport allow without blocking. The connection owns the
+socket and the transport, and sets the socket non-blocking, as Core's are.
+`Pump` reads the socket into the transport and takes completed messages off
+it, runs the version/verack `Handshake` once the transport's keys are agreed
+— the dialer's version first, the answerer answering with its own version
+and a verack — queues outgoing messages through the transport, and writes
+the transport's bytes to the socket. The handshake consumes the version and
+verack itself; the messages after it wait in the receive queue for the
+caller, which reads them once `Connected` is true. The connection manager
+with its threads and the address-manager integration follow in a later
+commit. 5 typical slips — the handshake channel handing messages back-first,
+reversing version and verack; completed messages not taken off the transport
+into the receive queue; queued messages never going through the transport to
+the socket; the socket left blocking, so a Pump with nothing to read holds
+the thread; and the version sent again and again without the handshake
+advancing past it — were introduced one at a time, and each was caught.
+
 ## 6. Software components
 
 `flowcoind` (node), `flowcoin-cli`, `flowcoin-qt` (Qt 6 GUI), `flowcoin-wallet`,

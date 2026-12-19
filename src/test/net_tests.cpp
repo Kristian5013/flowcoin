@@ -12,10 +12,13 @@
 #include <crypto/mlkem/mlkem.h>
 #include <net.h>
 
+#include <sys/socket.h>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <optional>
 #include <span>
@@ -310,6 +313,114 @@ FLOW_TEST(net, transport_chunked_handshake)
     FLOW_CHECK(initiator_id.has_value());
     FLOW_CHECK(responder_id.has_value());
     FLOW_CHECK(*initiator_id == *responder_id);
+}
+
+/** A version message with the fields the connection's handshake judges set. */
+CVersion MakeVersion(int32_t protover, uint64_t nonce)
+{
+    CVersion version;
+    version.protover = protover;
+    version.services = static_cast<uint64_t>(NODE_NETWORK);
+    version.nonce = nonce;
+    version.user_agent = "/FlowCoin:0.1/";
+    return version;
+}
+
+/** Two Connections, one end of a socketpair each — the tests' stand-in for a
+ *  connection manager. Handshake drives both until the version/verack
+ *  exchange is up, a Pump apiece per round. */
+struct ConnectionPair
+{
+    std::unique_ptr<Connection> dialer;
+    std::unique_ptr<Connection> answerer;
+
+    bool Handshake(int rounds = 400)
+    {
+        for (int round = 0; round < rounds; ++round) {
+            if (dialer->Connected() && answerer->Connected()) return true;
+            dialer->Pump();
+            answerer->Pump();
+        }
+        return dialer->Connected() && answerer->Connected();
+    }
+};
+
+ConnectionPair MakeConnectionPair()
+{
+    int fds[2];
+    FLOW_CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    const TestKeys dialer_keys = MakeKeys(0x11);
+    const TestKeys answerer_keys = MakeKeys(0x22);
+    return ConnectionPair{
+        std::make_unique<Connection>(fds[0], MakeInitiator(dialer_keys), CAddress{}, true,
+                                     MakeVersion(PROTOCOL_VERSION, 1)),
+        std::make_unique<Connection>(fds[1], MakeResponder(answerer_keys), CAddress{}, false,
+                                     MakeVersion(PROTOCOL_VERSION, 2))};
+}
+
+FLOW_TEST(net, connection_handshake_over_socketpair)
+{
+    auto pair = MakeConnectionPair();
+    FLOW_CHECK(pair.Handshake());
+    FLOW_CHECK(pair.dialer->Connected());
+    FLOW_CHECK(pair.answerer->Connected());
+}
+
+FLOW_TEST(net, connection_message_flow)
+{
+    auto pair = MakeConnectionPair();
+    FLOW_CHECK(pair.Handshake());
+
+    // The dialer's message reaches the answerer.
+    pair.dialer->Send(MakeMessage("inv", {1, 2, 3}));
+    for (int round = 0; round < 50 && pair.answerer->Received().empty(); ++round) {
+        pair.dialer->Pump();
+        pair.answerer->Pump();
+    }
+    FLOW_CHECK_EQUAL(pair.answerer->Received().size(), size_t{1});
+    FLOW_CHECK(pair.answerer->Received()[0].type == std::string{"inv"});
+    const std::vector<uint8_t> expected{1, 2, 3};
+    FLOW_CHECK(pair.answerer->Received()[0].payload == expected);
+
+    // And the answerer's message reaches the dialer.
+    pair.answerer->Send(MakeMessage("ping", {9}));
+    for (int round = 0; round < 50 && pair.dialer->Received().empty(); ++round) {
+        pair.dialer->Pump();
+        pair.answerer->Pump();
+    }
+    FLOW_CHECK_EQUAL(pair.dialer->Received().size(), size_t{1});
+    FLOW_CHECK(pair.dialer->Received()[0].type == std::string{"ping"});
+}
+
+FLOW_TEST(net, connection_pump_ends_when_peer_closes)
+{
+    auto pair = MakeConnectionPair();
+    FLOW_CHECK(pair.Handshake());
+    // Drop the answerer; the dialer's next Pump sees the closed socket, and
+    // the connection is done.
+    pair.answerer.reset();
+    FLOW_CHECK(!pair.dialer->Pump());
+}
+
+FLOW_TEST(net, connection_multiple_messages_arrive_in_order)
+{
+    auto pair = MakeConnectionPair();
+    FLOW_CHECK(pair.Handshake());
+
+    // Two messages sent before the answerer reads: one read of the socket
+    // brings both packets, and the connection must process both, in order —
+    // the re-feed of the unread remainder included.
+    pair.dialer->Send(MakeMessage("inv", {1}));
+    pair.dialer->Send(MakeMessage("tx", {2, 3}));
+    for (int round = 0; round < 50 && pair.answerer->Received().size() < 2; ++round) {
+        pair.dialer->Pump();
+        pair.answerer->Pump();
+    }
+    FLOW_CHECK_EQUAL(pair.answerer->Received().size(), size_t{2});
+    FLOW_CHECK(pair.answerer->Received()[0].type == std::string{"inv"});
+    FLOW_CHECK(pair.answerer->Received()[1].type == std::string{"tx"});
+    const std::vector<uint8_t> expected{2, 3};
+    FLOW_CHECK(pair.answerer->Received()[1].payload == expected);
 }
 
 } // namespace

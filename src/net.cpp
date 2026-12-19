@@ -8,12 +8,19 @@
 #include <memusage.h>
 #include <random.h>
 
+#include <sys/socket.h>
+#include <unistd.h>
+#include <fcntl.h>
+
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <iterator>
+#include <memory>
 #include <span>
 #include <utility>
 #include <vector>
@@ -428,6 +435,143 @@ std::optional<std::array<uint8_t, BIP324Cipher::SESSION_ID_LEN>> Transport::Sess
     const std::span<const uint8_t> id = m_cipher.GetSessionID();
     std::copy(id.begin(), id.end(), session_id.begin());
     return session_id;
+}
+
+Connection::Connection(int socket, std::unique_ptr<Transport> transport, CAddress peer, bool initiating,
+                       CVersion our_version)
+    : m_fd{socket},
+      m_transport{std::move(transport)},
+      m_peer{std::move(peer)},
+      m_initiating{initiating},
+      m_handshake{std::move(our_version)}
+{
+    // The socket is non-blocking, as Core's are: a read or a write that would
+    // wait returns EAGAIN rather than holding the thread.
+    const int flags = fcntl(m_fd, F_GETFL, 0);
+    if (flags >= 0) fcntl(m_fd, F_SETFL, flags | O_NONBLOCK);
+
+    // The dialer sends its version first; the answerer answers the dialer's
+    // version with its own and a verack. The two orders differ only in the
+    // first step.
+    if (m_initiating) {
+        m_actions = {Action::SEND_VERSION, Action::RECEIVE_VERSION, Action::SEND_VERACK,
+                     Action::RECEIVE_VERACK};
+    } else {
+        m_actions = {Action::RECEIVE_VERSION, Action::SEND_VERSION, Action::SEND_VERACK,
+                     Action::RECEIVE_VERACK};
+    }
+}
+
+Connection::~Connection()
+{
+    ::close(m_fd);
+}
+
+bool Connection::Pump()
+{
+    RecvFromSocket();
+    AdvanceHandshake();
+    SendToSocket();
+    return m_alive;
+}
+
+bool Connection::RecvFromSocket()
+{
+    for (;;) {
+        uint8_t buffer[0x10000];
+        const ssize_t received = ::recv(m_fd, buffer, sizeof(buffer), 0);
+        if (received > 0) {
+            std::span<const uint8_t> bytes{buffer, static_cast<size_t>(received)};
+            // ReceivedBytes stops at APP_READY with the rest of the buffer
+            // unconsumed; take the completed message off — which returns the
+            // transport to APP — and feed the rest in, so that several packets
+            // arriving in one read are all processed.
+            while (!bytes.empty()) {
+                if (!m_transport->ReceivedBytes(bytes)) {
+                    // A serious transport problem: the connection is done.
+                    m_alive = false;
+                    return false;
+                }
+                while (m_transport->ReceivedMessageComplete()) {
+                    const std::optional<ParsedMessage> message = m_transport->GetReceivedMessage();
+                    // A rejected message is dropped; the connection stays up.
+                    if (message) m_recv.push_back(std::move(*message));
+                }
+            }
+            continue;
+        }
+        if (received == 0) {
+            // The peer closed the socket gracefully.
+            m_alive = false;
+            return false;
+        }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN) return m_alive; // Nothing to read now; EWOULDBLOCK is the same on Linux.
+        m_alive = false;
+        return false;
+    }
+}
+
+void Connection::AdvanceHandshake()
+{
+    // The handshake runs over messages, once the transport's keys are agreed
+    // — its version packet received and verified, the session id present.
+    if (!m_transport->SessionID().has_value()) return;
+
+    HandshakeChannel channel{m_send, m_recv};
+    // Run actions as long as they make progress: a send always does, a
+    // receive only when its message has arrived. The answerer's version and
+    // verack therefore go out together, as Core's answerer sends them, and a
+    // receiver that reads them in the wrong order — back-first rather than
+    // front-first — reads the wrong message.
+    while (m_action < m_actions.size()) {
+        switch (m_actions[m_action]) {
+        case Action::SEND_VERSION:
+            m_handshake.SendVersion(channel);
+            ++m_action;
+            break;
+        case Action::RECEIVE_VERSION:
+            if (m_recv.empty()) return;
+            m_handshake.ReceiveVersion(channel);
+            ++m_action;
+            break;
+        case Action::SEND_VERACK:
+            m_handshake.SendVerack(channel);
+            ++m_action;
+            break;
+        case Action::RECEIVE_VERACK:
+            if (m_recv.empty()) return;
+            m_handshake.ReceiveVerack(channel);
+            ++m_action;
+            break;
+        }
+    }
+}
+
+void Connection::SendToSocket()
+{
+    for (;;) {
+        // Flush the transport's bytes to the socket first, so that the
+        // transport is empty and can take the next queued message.
+        const Transport::BytesToSend bytes = m_transport->GetBytesToSend(!m_send.empty());
+        if (!bytes.data.empty()) {
+            const ssize_t sent = ::send(m_fd, bytes.data.data(), bytes.data.size(), MSG_NOSIGNAL);
+            if (sent > 0) {
+                m_transport->MarkBytesSent(static_cast<size_t>(sent));
+                if (static_cast<size_t>(sent) == bytes.data.size()) continue; // Fully sent.
+                break; // Partial; the rest goes on the next Pump.
+            }
+            if (sent < 0 && errno == EINTR) continue;
+            if (sent < 0 && errno == EAGAIN) break; // Would block; the rest on the next Pump.
+            m_alive = false; // A real error; the connection is done.
+            break;
+        }
+        // The transport is empty: queue the next message, if there is one.
+        if (m_send.empty()) break;
+        if (!m_transport->SetMessageToSend(m_send.front())) break;
+        m_send.pop_front();
+        // Loop: flush the message just queued.
+    }
 }
 
 } // namespace flow::net
