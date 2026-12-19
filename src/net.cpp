@@ -9,6 +9,7 @@
 #include <random.h>
 
 #include <sys/socket.h>
+#include <netinet/tcp.h>
 #include <unistd.h>
 #include <fcntl.h>
 
@@ -528,7 +529,6 @@ void Connection::AdvanceHandshake()
         switch (m_actions[m_action]) {
         case Action::SEND_VERSION:
             m_handshake.SendVersion(channel);
-            ++m_action;
             break;
         case Action::RECEIVE_VERSION:
             if (m_recv.empty()) return;
@@ -572,6 +572,72 @@ void Connection::SendToSocket()
         m_send.pop_front();
         // Loop: flush the message just queued.
     }
+}
+
+namespace {
+
+/** Disable Nagle's algorithm on a connection socket: a peer handshake sends
+ *  small packets back to back, and waiting for the previous one to be
+ *  acknowledged would stall the exchange — the classic Nagle and delayed-ack
+ *  deadlock. */
+void SetTcpNoDelay(int socket) noexcept
+{
+    const int on = 1;
+    ::setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+}
+
+} // namespace
+
+Connection* ConnectionManager::OpenOutbound(const CService& peer)
+{
+    struct sockaddr address;
+    socklen_t length = sizeof(address);
+    if (!peer.GetSockAddr(&address, &length)) return nullptr;
+
+    const int socket = ::socket(address.sa_family, SOCK_STREAM, 0);
+    if (socket < 0) return nullptr;
+    SetTcpNoDelay(socket);
+    // A connect to a loopback peer completes at once; a remote one would hold
+    // the thread until the threads step makes connecting asynchronous.
+    if (::connect(socket, &address, length) != 0) {
+        ::close(socket);
+        return nullptr;
+    }
+
+    auto transport = std::make_unique<Transport>(m_magic, true);
+    auto connection = std::make_unique<Connection>(socket, std::move(transport),
+                                                   CAddress{peer, NODE_NONE}, true, m_our_version);
+    Connection* opened = connection.get();
+    m_connections.push_back(std::move(connection));
+    return opened;
+}
+
+size_t ConnectionManager::AcceptInbound(int listen_socket)
+{
+    size_t accepted = 0;
+    for (;;) {
+        struct sockaddr address;
+        socklen_t length = sizeof(address);
+        const int socket = ::accept(listen_socket, &address, &length);
+        if (socket < 0) break; // EAGAIN, or an error: nothing more is pending.
+        SetTcpNoDelay(socket);
+        CService peer;
+        peer.SetSockAddr(&address, length);
+        auto transport = std::make_unique<Transport>(m_magic, false);
+        m_connections.push_back(std::make_unique<Connection>(
+            socket, std::move(transport), CAddress{peer, NODE_NONE}, false, m_our_version));
+        ++accepted;
+    }
+    return accepted;
+}
+
+void ConnectionManager::Pump()
+{
+    for (auto& connection : m_connections) {
+        connection->Pump();
+    }
+    std::erase_if(m_connections,
+                  [](const std::unique_ptr<Connection>& connection) { return !connection->Alive(); });
 }
 
 } // namespace flow::net

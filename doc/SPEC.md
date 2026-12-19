@@ -1945,6 +1945,26 @@ the socket; the socket left blocking, so a Pump with nothing to read holds
 the thread; and the version sent again and again without the handshake
 advancing past it — were introduced one at a time, and each was caught.
 
+Implementation: the connection manager is `ConnectionManager` in
+`src/net.{h,cpp}`, after Bitcoin Core's `CConnman`, minus the threads, the
+address manager and the message processor: the caller drives `Pump`, and the
+connections the manager owns are the node's. `OpenOutbound` connects a socket
+to an address and owns the connection as a dialer; `AcceptInbound` takes the
+pending connections from a listening socket as an answerer; `Pump` pumps
+every connection — socket bytes through the transports and the version/verack
+handshakes forward — gathering the messages they received into the manager's
+queue, and dropping the connections whose sockets closed. The sockets are
+set `TCP_NODELAY`: a handshake sends small packets back to back, and Nagle's
+algorithm waiting for the previous acknowledgement would stall the exchange
+against the peer's delayed acknowledgement — a deadlock the loopback tests
+caught, and which a socketpair, having no Nagle, hid. The threads, the
+address-manager integration and the message processor follow in a later
+commit. 4 typical slips — the manager's pump not draining the connections'
+messages into its queue, the dead connections not dropped, the outbound
+socket left without `TCP_NODELAY` so the handshake stalls, and the dialer's
+transport built as a responder so neither side speaks first — were
+introduced one at a time, and each was caught.
+
 ## 6. Software components
 
 `flowcoind` (node), `flowcoin-cli`, `flowcoin-qt` (Qt 6 GUI), `flowcoin-wallet`,

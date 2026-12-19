@@ -14,6 +14,11 @@
 
 #include <sys/socket.h>
 
+#include <unistd.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -421,6 +426,78 @@ FLOW_TEST(net, connection_multiple_messages_arrive_in_order)
     FLOW_CHECK(pair.answerer->Received()[1].type == std::string{"tx"});
     const std::vector<uint8_t> expected{2, 3};
     FLOW_CHECK(pair.answerer->Received()[1].payload == expected);
+}
+
+/** A non-blocking listening socket on the loopback; the operating system
+ *  assigns the port. Fills in the address to connect to. */
+int MakeListenSocket(CService& listener)
+{
+    const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    struct sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ::bind(fd, reinterpret_cast<struct sockaddr*>(&address), sizeof(address));
+    ::listen(fd, 4);
+    socklen_t length = sizeof(address);
+    ::getsockname(fd, reinterpret_cast<struct sockaddr*>(&address), &length);
+    listener = CService{address.sin_addr, ntohs(address.sin_port)};
+    return fd;
+}
+
+FLOW_TEST(net, connection_manager_opens_accepts_and_pumps)
+{
+    CService listener;
+    const int listen_socket = MakeListenSocket(listener);
+
+    ConnectionManager dialer{TestMagic(), MakeVersion(PROTOCOL_VERSION, 1)};
+    ConnectionManager answerer{TestMagic(), MakeVersion(PROTOCOL_VERSION, 2)};
+
+    // The dialer opens outbound; the answerer takes the inbound connection.
+    FLOW_CHECK(dialer.OpenOutbound(listener) != nullptr);
+    FLOW_CHECK_EQUAL(answerer.AcceptInbound(listen_socket), size_t{1});
+    FLOW_CHECK_EQUAL(dialer.Size(), size_t{1});
+    FLOW_CHECK_EQUAL(answerer.Size(), size_t{1});
+
+    // Pump both until the version/verack handshakes are up.
+    for (int round = 0; round < 400 && !(dialer.At(0)->Connected() && answerer.At(0)->Connected()); ++round) {
+        dialer.Pump();
+        answerer.Pump();
+    }
+    FLOW_CHECK(dialer.At(0)->Connected());
+    FLOW_CHECK(answerer.At(0)->Connected());
+
+    // A message from the dialer reaches the answerer's queue through the
+    // manager's pump.
+    dialer.At(0)->Send(MakeMessage("inv", {7}));
+    for (int round = 0; round < 50 && answerer.Received().empty(); ++round) {
+        dialer.Pump();
+        answerer.Pump();
+    }
+    FLOW_CHECK_EQUAL(answerer.Received().size(), size_t{1});
+    FLOW_CHECK(answerer.Received()[0].type == std::string{"inv"});
+    const std::vector<uint8_t> expected{7};
+    FLOW_CHECK(answerer.Received()[0].payload == expected);
+
+    ::close(listen_socket);
+}
+
+FLOW_TEST(net, connection_manager_drops_dead_connections)
+{
+    CService listener;
+    const int listen_socket = MakeListenSocket(listener);
+
+    ConnectionManager dialer{TestMagic(), MakeVersion(PROTOCOL_VERSION, 1)};
+    FLOW_CHECK(dialer.OpenOutbound(listener) != nullptr);
+    {
+        ConnectionManager answerer{TestMagic(), MakeVersion(PROTOCOL_VERSION, 2)};
+        FLOW_CHECK_EQUAL(answerer.AcceptInbound(listen_socket), size_t{1});
+    }
+    // The answerer is gone and its socket closed; the dialer's connection sees
+    // the close and the manager drops it.
+    for (int round = 0; round < 10 && dialer.Size() > 0; ++round) dialer.Pump();
+    FLOW_CHECK_EQUAL(dialer.Size(), size_t{0});
+
+    ::close(listen_socket);
 }
 
 } // namespace

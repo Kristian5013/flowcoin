@@ -232,6 +232,19 @@ public:
      *  The handshake consumes the version and verack itself. */
     const std::deque<ParsedMessage>& Received() const { return m_recv; }
 
+    /** Take the messages received so far, leaving the queue empty — the
+     *  connection manager drains each connection's queue into its own. */
+    std::deque<ParsedMessage> TakeReceived()
+    {
+        std::deque<ParsedMessage> received;
+        received.swap(m_recv);
+        return received;
+    }
+
+    /** Whether the connection is still alive: false once the socket closed or
+     *  the transport failed, and the manager drops it. */
+    bool Alive() const noexcept { return m_alive; }
+
     /** The peer's address, and whether the version/verack handshake is up. */
     const CAddress& Peer() const { return m_peer; }
     bool Connected() const { return m_handshake.Connected(); }
@@ -281,6 +294,67 @@ private:
     std::deque<ParsedMessage> m_send;
     std::deque<ParsedMessage> m_recv;
     bool m_alive{true};
+};
+
+/**
+ * The connection manager: it owns the node's peer connections, opens the
+ * outbound ones to addresses, takes the inbound ones from a listening socket,
+ * and pumps them all. After Bitcoin Core's CConnman, minus the threads, the
+ * address manager and the message processor: the caller drives Pump, and the
+ * connections the manager owns are the node's. The messages the connections
+ * receive wait in the manager's queue, which TakeReceived hands to the caller;
+ * the caller sends its own through the connections.
+ */
+class ConnectionManager
+{
+public:
+    /** A manager over the given magic and the version message its connections
+     *  send. */
+    ConnectionManager(MessageStartChars magic, CVersion our_version)
+        : m_magic{magic}, m_our_version{std::move(our_version)} {}
+
+    /** Open an outbound connection to peer, as a dialer: the socket connects
+     *  and the connection sends its version first. Null when the socket could
+     *  not be made, the address has no socket form, or the connect failed. */
+    Connection* OpenOutbound(const CService& peer);
+
+    /** Accept the pending inbound connections from a listening socket, as an
+     *  answerer, and return how many were taken. The socket is the caller's;
+     *  it should be non-blocking, so accepting stops at the first empty one. */
+    size_t AcceptInbound(int listen_socket);
+
+    /** Pump every connection — socket bytes through the transports and the
+     *  handshake forward — gathering the messages they received into the
+     *  manager's queue, and dropping the connections whose sockets closed or
+     *  transports failed. */
+    void Pump();
+
+    /** The messages the connections received, in order, for the caller. */
+    const std::deque<ParsedMessage>& Received() const { return m_recv; }
+
+    /** Take the messages received so far, leaving the queue empty. */
+    std::deque<ParsedMessage> TakeReceived()
+    {
+        std::deque<ParsedMessage> received;
+        received.swap(m_recv);
+        return received;
+    }
+
+    /** How many connections the manager owns. */
+    size_t Size() const noexcept { return m_connections.size(); }
+
+    /** The connection at index, for the caller to send through and to check
+     *  its handshake; null when the index is out of range. */
+    Connection* At(size_t index) const
+    {
+        return index < m_connections.size() ? m_connections[index].get() : nullptr;
+    }
+
+private:
+    MessageStartChars m_magic;
+    CVersion m_our_version;
+    std::vector<std::unique_ptr<Connection>> m_connections;
+    std::deque<ParsedMessage> m_recv;
 };
 
 } // namespace flow::net
