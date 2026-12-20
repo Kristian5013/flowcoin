@@ -17,6 +17,7 @@ struct suite {
 static const struct suite suites[] = {
     {"bytes", test_bytes},
     {"cpu", test_cpu},
+    {"keccak", test_keccak},
 };
 
 // The suites run once per level: with the portable code alone, then with

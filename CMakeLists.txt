@@ -63,6 +63,7 @@ endif()
 # The core: everything that computes without reaching outside the process.
 set(core_sources
   cpu.c
+  keccak.c
 )
 
 # A header is found next to the file that includes it. Code in other

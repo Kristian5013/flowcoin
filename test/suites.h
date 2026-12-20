@@ -10,5 +10,6 @@
 
 void test_bytes(void);
 void test_cpu(void);
+void test_keccak(void);
 
 #endif

@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Kristian Pilatovich
+// Distributed under the MIT software license, see the accompanying
+// file LICENSE or https://opensource.org/license/mit.
+
+#ifndef TEST_BENCH_H
+#define TEST_BENCH_H
+
+#include <stddef.h>
+
+// Times `run` and prints a line with the time per item and, where bytes is
+// not zero, the throughput. One call of `run` processes `items` items,
+// `bytes` bytes in all. The time reported is the least of several
+// measurements, each of many calls.
+void bench(const char *name, void (*run)(void), size_t items, size_t bytes);
+
+// One function per benchmark file, listed in main.c.
+void bench_keccak(void);
+
+#endif
