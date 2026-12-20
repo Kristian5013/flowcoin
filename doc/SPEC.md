@@ -25,15 +25,18 @@ target and is not claimed until measured.
 
 ## 3. Security model
 
-Minimum bar (D11, open): NIST security category 1 for every primitive
-in the system — signatures, KEM, hashes, KDFs, and any truncation or
-address encoding. A component below category 1 invalidates the whole
-claim regardless of stronger components elsewhere.
+Minimum bar (D11, confirmed — literal Grover reading): every
+consensus-critical primitive must cost a quantum adversary at least
+2^128 operations, i.e. 2^256 classically. Every primitive in the
+system meets it: signatures and KEM at NIST category 5, SHAKE-256 /
+cSHAKE256 with 512-bit capacity (256-bit preimage, ~2^128 quantum).
+The one soft exponent is recorded in decisions.md D11: quantum
+collision search costs ~2^(n/3), not 2^(n/2).
 
 | Primitive | Parameter set | Category | Size |
 |---|---|---|---|
-| Signatures | SLH-DSA-SHAKE-128s | 1 | pk 32 B, sig 7 856 B |
-| Transport KEM | ML-KEM-768 | 3 | ek 1 184 B, ct 1 088 B |
+| Signatures | SLH-DSA-SHAKE-256s | 5 | pk 64 B, sig 29 792 B |
+| Transport KEM | ML-KEM-1024 | 5 | ek 1 568 B, ct 1 568 B |
 | Hash / XOF | SHAKE-256, cSHAKE256 | 1 (category floor, 512-bit capacity) | domain-separated |
 
 Signing is slow by design; verification must be fast enough for a
@@ -53,7 +56,7 @@ other implementations.
 | Outputs | script VM, P2PK base model | `[open]` opcode set |
 | Unit name, ports, DNS seeds, genesis time/bits | — | `[open]` |
 
-At 600 s, a 128s signature of 7 856 bytes caps a block at 17 084 inputs
+At 600 s, a 256s signature of 29 792 bytes caps a block at 4 505 inputs
 (signatures alone, zero overhead). Emission and other numbers above are
 Bitcoin-shaped starting points, revisable until genesis.
 
@@ -81,8 +84,8 @@ must all pass before a commit is considered done.
 
 ## 8. Open questions
 
-1. D11: NIST-category definition of 128-bit quantum security (default
-   yes) versus the literal Grover-halved definition.
+1. ~~D11~~ — resolved 2026-12-20: literal Grover-halved reading; see
+   decisions.md (D04, D05, D11 and the resolution notes).
 2. Script VM opcode set and sighash construction.
 3. Difficulty adjustment, fees, and mempool admission policy.
 4. Threading model for networking and validation.

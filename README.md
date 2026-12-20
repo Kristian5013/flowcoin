@@ -1,7 +1,7 @@
 # FlowCoin
 
 A post-quantum UTXO cryptocurrency. Transactions are signed with
-SLH-DSA-SHAKE-128s (FIPS 205); peer transport uses ML-KEM-768 (FIPS 203).
+SLH-DSA-SHAKE-256s (FIPS 205); peer transport uses ML-KEM-1024 (FIPS 203).
 Written in pure C23 from scratch, with zero external dependencies.
 FlowCoin does not copy Bitcoin Core's architecture or code.
 
