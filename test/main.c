@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Kristian Pilatovich
+// Distributed under the MIT software license, see the accompanying
+// file LICENSE or https://opensource.org/license/mit.
+
+#include "check.h"
+#include "cpu.h"
+#include "suites.h"
+
+#include <stdio.h>
+#include <string.h>
+
+struct suite {
+    const char *name;
+    void (*run)(void);
+};
+
+static const struct suite suites[] = {
+    {"bytes", test_bytes},
+    {"cpu", test_cpu},
+};
+
+// The suites run once per level: with the portable code alone, then with
+// each set of processor features that has code of its own.
+struct level {
+    const char *name;
+    unsigned features;
+};
+
+static const struct level levels[] = {
+    {"portable", 0},
+    {"avx2", CPU_AVX2},
+    {"avx512", CPU_AVX2 | CPU_AVX512},
+};
+
+// Runs every suite, or only those whose name contains the argument.
+int main(int argc, char **argv)
+{
+    const char *filter = argc > 1 ? argv[1] : "";
+    unsigned long suites_run = 0;
+
+    // The first query of a process is the one that detects the features,
+    // and no suite sees it, since a limit is set before each of them. So it
+    // is checked here: the next query and a limit that removes nothing both
+    // leave the same features.
+    const unsigned supported = cpu_features();
+    CHECK(cpu_features() == supported);
+    cpu_limit(~0u);
+    CHECK(cpu_features() == supported);
+
+    for (size_t l = 0; l < sizeof levels / sizeof levels[0]; l++) {
+        if ((levels[l].features & supported) != levels[l].features) {
+            printf("skip %s: not supported by this processor\n", levels[l].name);
+            continue;
+        }
+        for (size_t s = 0; s < sizeof suites / sizeof suites[0]; s++) {
+            if (strstr(suites[s].name, filter) == nullptr) {
+                continue;
+            }
+            const unsigned long failures = check_failures;
+            const unsigned long checks = check_count;
+
+            cpu_limit(levels[l].features);
+            suites[s].run();
+            suites_run++;
+            printf("%s %s [%s] %lu checks\n", check_failures == failures ? "ok  " : "FAIL",
+                   suites[s].name, levels[l].name, check_count - checks);
+        }
+    }
+
+    printf("%lu suites run, %lu checks, %lu failed\n", suites_run, check_count, check_failures);
+    return check_failures == 0 && suites_run != 0 ? 0 : 1;
+}

@@ -1,0 +1,91 @@
+cmake_minimum_required(VERSION 3.25)
+
+project(FlowCoin
+  VERSION 0.1.0
+  DESCRIPTION "Post-quantum cryptocurrency that pays for neural-network training"
+  HOMEPAGE_URL "https://flowcoin.org"
+  LANGUAGES C
+)
+
+option(FLOWCOIN_WERROR "Treat compiler warnings as errors" OFF)
+option(FLOWCOIN_GENERIC "Build only the code that every processor runs" OFF)
+
+# ISO C23, without the compiler's dialect.
+set(CMAKE_C_STANDARD 23)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+# Assertions guard invariants that must hold in production as well, so no
+# build type removes them.
+foreach(config RELEASE RELWITHDEBINFO MINSIZEREL)
+  string(REPLACE "-DNDEBUG" "" CMAKE_C_FLAGS_${config} "${CMAKE_C_FLAGS_${config}}")
+endforeach()
+string(REPLACE "-O3" "-O2" CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE}")
+
+add_compile_options(
+  -Wall
+  -Wextra
+  -Wpedantic
+  -Wcast-qual
+  -Wconversion
+  -Wdouble-promotion
+  -Wformat=2
+  -Wmissing-prototypes
+  -Wnull-dereference
+  -Wshadow
+  -Wstrict-prototypes
+  -Wundef
+  -Wvla
+)
+if(FLOWCOIN_WERROR)
+  add_compile_options(-Werror)
+endif()
+
+# A generic build leaves out the code written for one architecture. What
+# remains is what every other architecture runs, so this is how that code
+# is built and tested on a machine of an architecture that has its own.
+if(FLOWCOIN_GENERIC)
+  add_compile_definitions(CPU_GENERIC)
+endif()
+
+# The code lies flat in this directory, one file per subsystem. Sources are
+# listed one by one, so a file is never built by accident or left out
+# without notice.
+#
+# No file is compiled for an instruction set beyond the baseline of the
+# target. Code that needs more says so function by function, in the source,
+# and runs only after cpu_features() allows it.
+
+# The core: everything that computes without reaching outside the process.
+set(core_sources
+  cpu.c
+)
+
+# A header is found next to the file that includes it. Code in other
+# directories reaches the headers through -iquote, which serves
+# #include "..." only, so a header here never stands in for a system header
+# of the same name.
+set(core_headers "-iquote${PROJECT_SOURCE_DIR}")
+
+add_library(flowcoin_core STATIC ${core_sources})
+target_compile_options(flowcoin_core INTERFACE ${core_headers})
+
+# The core again, as a single translation unit. It may later be released in
+# that form, as SQLite is, which needs every name at file scope to be unique
+# across the core; building it this way keeps that true.
+set(onefile "")
+foreach(source IN LISTS core_sources)
+  string(APPEND onefile "#include \"${source}\"\n")
+endforeach()
+file(CONFIGURE OUTPUT core_onefile.c CONTENT "${onefile}" @ONLY)
+
+add_library(flowcoin_core_onefile STATIC ${CMAKE_CURRENT_BINARY_DIR}/core_onefile.c)
+target_compile_options(flowcoin_core_onefile PUBLIC ${core_headers})
+
+enable_testing()
+
+add_subdirectory(test)

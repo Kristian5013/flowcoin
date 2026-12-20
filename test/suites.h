@@ -1,0 +1,14 @@
+// Copyright (c) 2026 Kristian Pilatovich
+// Distributed under the MIT software license, see the accompanying
+// file LICENSE or https://opensource.org/license/mit.
+
+#ifndef TEST_SUITES_H
+#define TEST_SUITES_H
+
+// One function per test file. main.c lists them all, so a suite that is
+// not in that list does not run.
+
+void test_bytes(void);
+void test_cpu(void);
+
+#endif
