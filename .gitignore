@@ -1,7 +1,0 @@
-build/
-CMakeUserPresets.json
-compile_commands.json
-*.o
-*.a
-*.so
-.DS_Store
