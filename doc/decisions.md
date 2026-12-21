@@ -18,7 +18,8 @@ primitive is taken at category 5, the highest that the standards define,
 which is the strength of a key search on AES-256. What that costs in bytes
 and in time is known today; what a wrong estimate would cost is the ledger.
 
-Every primitive is a NIST standard, used as it is written.
+Every primitive is a NIST standard, used as it is written, but one: the
+cipher of the connections between peers, for the reason given there.
 
 ## Signatures: SLH-DSA-SHAKE-256s
 
@@ -56,6 +57,61 @@ digest of n bits. That is 2^85 for 256 bits and 2^171 for 512.
 
 SHAKE128, SHA3-256 and SHA3-512 are implemented because ML-KEM prescribes
 them, and are used nowhere else.
+
+## Connections between peers
+
+Everything that two peers send each other is encrypted, and a peer notices
+when a byte of it was changed on the way.
+
+- The peer that opens a connection generates an ML-KEM-1024 key pair for
+  it and sends the encapsulation key; the other answers with a ciphertext.
+  The pair serves one connection and is erased once the keys are derived,
+  so a peer holds nothing that opens a connection of the past.
+- The keys come from KMAC256 (SP 800-185), the keyed function that NIST
+  built on SHAKE256, used as the key derivation of SP 800-108. Its key is
+  the secret of the exchange, its label names this protocol and its
+  version, and its context is the name of the network and the two messages
+  of the exchange. Peers that did not see the same two messages, or that
+  belong to different networks, derive different keys, and the first
+  packet between them is refused.
+- Packets are sealed with ChaCha20-Poly1305 (RFC 8439). It is the one
+  primitive that NIST did not standardize. The cipher that it did,
+  AES-256-GCM, keeps its key from an observer of the timing only where the
+  processor has instructions for it: without them an implementation reads
+  tables at places that depend on the key, or is several times slower.
+  ChaCha20 is additions, rotations and exclusive-ors, which take the same
+  time on every processor. Its key is 256 bits, as that of AES-256, so a
+  quantum computer is left the same 2^128 steps.
+- The tag of a packet is 128 bits, and it is not a hash to be searched:
+  it is computed with a key that is used once. Whoever forges a packet
+  without breaking the cipher has to guess, a guess is right with a
+  probability of at most 2^-82, and the first packet that fails closes
+  the connection.
+- Every packet is sealed under a key of its own, computed from the key of
+  the packet before it by a function that cannot be run backwards: a
+  block of ChaCha20. A key is replaced as soon as its packet is sealed or
+  opened, so a peer whose memory is read gives away nothing that was sent
+  before. No key seals two packets, so no limit on what one key may
+  encrypt is ever approached.
+- A packet is 19 bytes longer than its contents. It starts with their
+  length in three bytes under a mask that comes with its key, and the tag
+  at its end covers them. Whatever follows the exchange therefore looks
+  like random bytes. The exchange does not: its first 1 568 bytes can be
+  told to be an encapsulation key. To hide that takes an encoding that no
+  standard defines, and is left to a later version of the exchange.
+- The exchange tells neither peer who the other is: a node of this
+  network has no name to prove. So a connection is read only by someone
+  who sits in its path while it is made and makes an exchange with each
+  end; a record of the traffic opens nothing. The two ends then hold
+  different session identifiers, 32 bytes that the key derivation gives
+  beside the keys. A peer that is known by a signature key proves itself
+  by signing its identifier, in the protocol that runs over the
+  connection.
+- No exchange on an elliptic curve runs beside ML-KEM. It would add
+  nothing against a quantum computer, and it would be one more primitive
+  to write and to trust. A connection carries transactions and blocks,
+  which every node comes to see: its encryption protects who sent what
+  and when, and no coin depends on it.
 
 ## Ledger
 
