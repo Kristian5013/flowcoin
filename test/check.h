@@ -57,6 +57,11 @@ struct stack_use check_stack(void (*run)(void *), void *argument);
 // row, from a multiple of 8 into them, anywhere on the stack.
 bool check_stack_holds(struct stack_use use, const uint8_t *bytes, size_t len);
 
+// Whether run(argument) ends in abort(), which is how a failed assertion
+// ends. The call is made in a process of its own, so nothing that it does
+// stays.
+bool check_aborts(void (*run)(void *), void *argument);
+
 // Whether the registers that cpu_wipe() clears hold zero, as far as they
 // can be read without being changed first: on x86-64 the vector and mask
 // registers. True where cpu_wipe() clears no register.

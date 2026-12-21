@@ -269,6 +269,38 @@ static void test_restart(void (*before)(struct keccak *), void (*init)(struct ke
     CHECK_BYTES(out, expected, sizeof out);
 }
 
+static void absorb_a_byte(void *sponge)
+{
+    keccak_absorb(sponge, pattern, 1);
+}
+
+static void squeeze_a_byte(void *sponge)
+{
+    uint8_t out[1];
+
+    keccak_squeeze(sponge, out, sizeof out);
+}
+
+// A sponge takes no input once output has been asked of it, and one that
+// no init function has started is not a sponge. Both are mistakes of the
+// caller, which an assertion stops.
+static void test_misuse(void (*init)(struct keccak *))
+{
+    struct keccak sponge;
+    struct keccak unstarted = {};
+    uint8_t out[1];
+
+    init(&sponge);
+    CHECK(!check_aborts(absorb_a_byte, &sponge));
+    CHECK(!check_aborts(squeeze_a_byte, &sponge));
+    keccak_squeeze(&sponge, out, sizeof out);
+    CHECK(check_aborts(absorb_a_byte, &sponge));
+    CHECK(!check_aborts(squeeze_a_byte, &sponge));
+
+    CHECK(check_aborts(absorb_a_byte, &unstarted));
+    CHECK(check_aborts(squeeze_a_byte, &unstarted));
+}
+
 typedef void batch_function(uint8_t *const out[], size_t out_len, const uint8_t *const in[],
                             size_t in_len, size_t count);
 
@@ -444,6 +476,8 @@ void test_keccak(void)
     test_incremental(shake256_init, shake256, 136);
     test_restart(shake256_init, shake128_init, shake128);
     test_restart(shake128_init, shake256_init, shake256);
+    test_misuse(shake128_init);
+    test_misuse(shake256_init);
     for (size_t b = 0; b < COUNT(batches); b++) {
         const unsigned long failures = check_failures;
 

@@ -2,8 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit.
 
-// For the threads of POSIX, which give a function a stack that can be read
-// afterwards.
+// For what POSIX adds to C: threads, which give a function a stack that can
+// be read afterwards, and processes, which a call that aborts ends one of.
 #define _POSIX_C_SOURCE 200809L
 
 #include "check.h"
@@ -11,9 +11,14 @@
 #include "cpu.h"
 
 #include <assert.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 unsigned long check_count;
 unsigned long check_failures;
@@ -160,6 +165,47 @@ bool check_stack_holds(struct stack_use use, const uint8_t *bytes, size_t len)
         }
     }
     return false;
+}
+
+enum {
+    // The status that the process of check_aborts() ends with if abort()
+    // was called in it.
+    ABORTED = 86,
+    // How long that process may run. An assertion stops a call at once, so
+    // a call that is still running after as many seconds is not one that
+    // aborts, and is ended: a mistake that puts an endless loop where the
+    // assertion was fails a check and does not hold up the tests.
+    ABORT_SECONDS = 10,
+};
+
+static void aborted(int)
+{
+    _exit(ABORTED);
+}
+
+bool check_aborts(void (*run)(void *), void *argument)
+{
+    int status = 0;
+    const pid_t child = fork();
+
+    assert(child >= 0);
+    if (child == 0) {
+        // abort() ends in the handler: were it left to end the process, the
+        // system would record a crash. And what a failed assertion prints
+        // would read as a failure of the tests, so it goes nowhere.
+        const int nowhere = open("/dev/null", O_WRONLY);
+
+        if (nowhere < 0 || dup2(nowhere, STDERR_FILENO) < 0 ||
+            signal(SIGABRT, aborted) == SIG_ERR) {
+            _exit(EXIT_FAILURE);
+        }
+        alarm(ABORT_SECONDS);
+        run(argument);
+        _exit(EXIT_SUCCESS);
+    }
+    const pid_t ended = waitpid(child, &status, 0);
+    assert(ended == child);
+    return WIFEXITED(status) && WEXITSTATUS(status) == ABORTED;
 }
 
 #if defined(CPU_X86_64)
