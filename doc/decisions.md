@@ -70,21 +70,27 @@ about a second and a link of 100 Mbit/s in about ten.
 
 Two kinds of work earn new coins.
 
-- A light proof of work on SHAKE256 orders the blocks.
-- The training of a neural network earns most of the coins. Participants
-  give the computation of their graphics cards, a block records which of
-  them contributed which updates in an epoch of the training, and a
+- A light proof of work on SHAKE256 orders the blocks. It earns a tenth
+  of the coins.
+- The training of a neural network earns nine tenths. Participants give
+  the computation of their graphics cards, a block records which of them
+  contributed which updates in an epoch of the training, and a
   contribution is paid once it has been verified.
 
 One graphics card cannot train a large model in a useful time; thousands
 of them can. Work that secures a ledger and leaves a trained model behind
 is worth more than work that leaves nothing.
 
-Two things are not decided yet. One is how the issuance is divided between
-the two kinds of work; the working figures are a tenth for proof of work
-and nine tenths for training. The other is who verifies a contribution to
-the training, and what keeps those who verify from agreeing with those who
-train.
+Training and inference run on FlowCoin's own kernel: code in this
+repository, as every primitive is, and not llama.cpp, vLLM or another
+engine. What the network computes is part of what the nodes agree on, and
+that is not left to a project that others maintain.
+
+Two things are not decided yet. One is who verifies a contribution to the
+training, and what keeps those who verify from agreeing with those who
+train. The other is what protects the order of the blocks when the proof
+of work earns a tenth of the coins: the reward of the miners is what an
+attacker has to outspend.
 
 ## Code
 
