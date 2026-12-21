@@ -3,7 +3,7 @@
 # file LICENSE or https://opensource.org/license/mit.
 
 """The mutants of what lies under every module, for mutate.py: the
-processor features and cpu_wipe() in cpu.c and cpu.h, and bytes.h."""
+processor features and the two wipes in cpu.c and cpu.h, and bytes.h."""
 
 import re
 
@@ -52,15 +52,19 @@ add("cpu detect: AVX-512 without AVX2", C.sub("features |= CPU_AVX512;", "featur
 add("cpu detect: AVX2 everywhere", C.sub(AVX2, "if (true) {"))
 add("cpu detect: AVX-512 wherever AVX2 is", C.sub(AVX512, "if (true) {"))
 
-# cpu_wipe(): each instruction taken out. The first line of a block of
-# assembly stays, for what else is on it.
+# The two wipes, which are one piece of assembly: each instruction taken
+# out. The first line of a block of assembly stays, for what else is on it,
+# and the line of the macro that holds the count of the loop is not one
+# string.
 WIPE = mutate.Region("cpu.c", "#if defined(CPU_X86_64)\n\n// The vector and mask registers.",
                      "#else")
 WIPE_STAGES = [mutate.RELEASE, mutate.NEHALEM, mutate.SKYLAKE_X]
-INSTRUCTION = r'^ *"([a-z0-9]+ [^"\\]*)(\\n\\t|\\n)?"\n'
+INSTRUCTION = r'^ *"([a-z0-9]+ [^"\\]*)(\\n\\t|\\n)?" *\\?\n'
 for n, match in enumerate(re.finditer(INSTRUCTION, WIPE.text, re.M)):
     add("cpu_wipe: %s  [removed]" % match.group(1), WIPE.regex(INSTRUCTION, n, lambda m: ""),
         WIPE_STAGES)
+add("cpu_wipe: movl $blocks, %ecx  [removed]", WIPE.drop('"movl $" #blocks ", %ecx\\n"'),
+    WIPE_STAGES)
 
 # And the ways in which it could clear something else.
 add("cpu_wipe_avx512: vzeroall -> vzeroupper",
@@ -74,9 +78,13 @@ add("cpu_wipe_vectors: avx taken for sse",
     WIPE.sub('} else if (__builtin_cpu_supports("avx")) {', "} else if (false) {"), WIPE_STAGES)
 add("cpu_wipe_sse: xmm0 left",
     WIPE.sub('"pxor %%xmm0, %%xmm0\\n\\t"', '"pxor %%xmm1, %%xmm1\\n\\t"'), WIPE_STAGES)
-for count in (1023, 1025, 512, 2048):
-    add("cpu_wipe: 64 bytes cleared %d times" % count,
-        WIPE.sub('"movl $1024, %ecx\\n"', '"movl $%d, %%ecx\\n"' % count), WIPE_STAGES)
+for function, blocks in (("cpu_wipe", 1024), ("cpu_wipe_shallow", 64)):
+    for count in (blocks - 1, blocks + 1, blocks // 2, blocks * 2):
+        add("%s: 64 bytes cleared %d times" % (function, count),
+            WIPE.sub("CPU_WIPE(%d);" % blocks, "CPU_WIPE(%d);" % count), WIPE_STAGES)
+add("cpu_wipe_shallow: as deep as cpu_wipe",
+    WIPE.sub("[[gnu::naked]] void cpu_wipe_shallow(void)\n{\n    CPU_WIPE(64);",
+             "[[gnu::naked]] void cpu_wipe_shallow(void)\n{\n    CPU_WIPE(1024);"), WIPE_STAGES)
 add("cpu_wipe: 56 bytes down for 64 cleared",
     WIPE.sub('"subq $64, %rsp\\n\\t"', '"subq $56, %rsp\\n\\t"'), WIPE_STAGES)
 add("cpu_wipe: 72 bytes down for 64 cleared",
@@ -90,25 +98,27 @@ add("cpu_wipe: the last store 8 bytes up",
 add("cpu_wipe: stores of 8 bytes",
     WIPE.all(lambda text: text.replace('"movups %xmm0, ', '"movlps %xmm0, ')), WIPE_STAGES)
 add("cpu_wipe: frame pointer not saved first",
-    WIPE.sub('    __asm__("pushq %rbp\\n\\t"\n', '    __asm__("subq $256, %rsp\\n\\t"\n'
-             '            "pushq %rbp\\n\\t"\n'), WIPE_STAGES)
+    WIPE.regex(r'    __asm__\("pushq %rbp\\n\\t" *\\\n', 0,
+               lambda m: '    __asm__("subq $256, %rsp\\n\\t" \\\n' + m.group(0)[4:].replace(
+                   "__asm__(", "        ", 1), 1), WIPE_STAGES)
 
-# The cpu_wipe() of a generic build.
-REST = mutate.Region("cpu.c", "[[gnu::noinline]] void cpu_wipe(void)", "\n}\n")
-add("generic cpu_wipe: clears nothing",
-    REST.sub("    memset_explicit(stack, 0, sizeof stack);\n", "    (void)stack;\n"),
-    [mutate.GENERIC])
-add("generic cpu_wipe: ones",
-    REST.sub("memset_explicit(stack, 0, sizeof stack);",
-             "memset_explicit(stack, 1, sizeof stack);"), [mutate.GENERIC])
-add("generic cpu_wipe: half as deep",
-    REST.sub("uint8_t stack[CPU_WIPE_STACK];", "uint8_t stack[CPU_WIPE_STACK / 2];"),
-    [mutate.GENERIC])
-add("generic cpu_wipe: twice as deep",
-    REST.sub("uint8_t stack[CPU_WIPE_STACK];", "uint8_t stack[CPU_WIPE_STACK * 2];"),
-    [mutate.GENERIC])
+# The wipes of a generic build.
+for function, depth in (("cpu_wipe", "CPU_WIPE_STACK"), ("cpu_wipe_shallow", "CPU_WIPE_SHALLOW")):
+    REST = mutate.Region("cpu.c", "[[gnu::noinline]] void %s(void)" % function, "\n}\n")
+    add("generic %s: clears nothing" % function,
+        REST.sub("    memset_explicit(stack, 0, sizeof stack);\n", "    (void)stack;\n"),
+        [mutate.GENERIC])
+    add("generic %s: ones" % function,
+        REST.sub("memset_explicit(stack, 0, sizeof stack);",
+                 "memset_explicit(stack, 1, sizeof stack);"), [mutate.GENERIC])
+    add("generic %s: half as deep" % function,
+        REST.sub("uint8_t stack[%s];" % depth, "uint8_t stack[%s / 2];" % depth),
+        [mutate.GENERIC])
+    add("generic %s: twice as deep" % function,
+        REST.sub("uint8_t stack[%s];" % depth, "uint8_t stack[%s * 2];" % depth),
+        [mutate.GENERIC])
 
-# cpu.h. The depth that cpu_wipe() clears is asserted where its loop is
+# cpu.h. The depth that a wipe clears is asserted where its loop is
 # written, so the compiler rejects another.
 ARCHITECTURE = "#if defined(__x86_64__) && !defined(CPU_GENERIC)"
 mutate.add("cpu.h: a generic build keeps the x86-64 code", "cpu.h",
@@ -116,10 +126,11 @@ mutate.add("cpu.h: a generic build keeps the x86-64 code", "cpu.h",
 mutate.add("cpu.h: x86-64 code never built", "cpu.h",
            H.sub(ARCHITECTURE, "#if defined(__x86_64__) && defined(CPU_GENERIC)"),
            [mutate.RELEASE], SUITES)
-for depth in (32768, 131072):
-    mutate.add("cpu.h: CPU_WIPE_STACK = %d" % depth, "cpu.h",
-               H.sub("CPU_WIPE_STACK = 65536", "CPU_WIPE_STACK = %d" % depth), [mutate.RELEASE],
-               SUITES)
+for name, value in (("CPU_WIPE_STACK", 65536), ("CPU_WIPE_SHALLOW", 4096)):
+    for depth in (value // 2, value * 2):
+        mutate.add("cpu.h: %s = %d" % (name, depth), "cpu.h",
+                   H.sub("%s = %d" % (name, value), "%s = %d" % (name, depth)),
+                   [mutate.RELEASE], SUITES)
 
 # bytes.h, mechanically.
 APART = "each byte is shifted to a place of its own, so either operation puts them together"

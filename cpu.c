@@ -148,11 +148,11 @@ static void cpu_wipe_vectors(void)
     }
 }
 
-// The loop below clears 64 bytes this many times.
-static_assert(CPU_WIPE_STACK == 64 * 1024);
-
+// The two functions below are one piece of assembly: the registers, then 64
+// bytes of the stack, `blocks` times over.
+//
 // In assembly, because only so is it certain what gets cleared and in which
-// order. The compiler puts nothing between the return address of this
+// order. The compiler puts nothing between the return address of such a
 // function and the stack that it clears, so that is all of the stack below
 // the call. And the registers come first: whatever interrupts the rest, a
 // signal for one, saves the registers on this very stack, below the part
@@ -169,45 +169,66 @@ static_assert(CPU_WIPE_STACK == 64 * 1024);
 // it takes no longer than one of 8 bytes. The stack pointer goes down
 // ahead of them, so what a signal saves in the meantime lies below the
 // bytes that are being cleared, and is cleared in its turn.
+#define CPU_WIPE(blocks)                                                                           \
+    __asm__("pushq %rbp\n\t"                                                                       \
+            ".cfi_def_cfa_offset 16\n\t"                                                           \
+            ".cfi_offset %rbp, -16\n\t"                                                            \
+            "movq %rsp, %rbp\n\t"                                                                  \
+            ".cfi_def_cfa_register %rbp\n\t"                                                       \
+            "call cpu_wipe_vectors\n\t"                                                            \
+            "xorl %eax, %eax\n\t"                                                                  \
+            "xorl %edx, %edx\n\t"                                                                  \
+            "xorl %esi, %esi\n\t"                                                                  \
+            "xorl %edi, %edi\n\t"                                                                  \
+            "xorl %r8d, %r8d\n\t"                                                                  \
+            "xorl %r9d, %r9d\n\t"                                                                  \
+            "xorl %r10d, %r10d\n\t"                                                                \
+            "xorl %r11d, %r11d\n\t"                                                                \
+            "movl $" #blocks ", %ecx\n"                                                            \
+            "1:\n\t"                                                                               \
+            "subq $64, %rsp\n\t"                                                                   \
+            "movups %xmm0, 48(%rsp)\n\t"                                                           \
+            "movups %xmm0, 32(%rsp)\n\t"                                                           \
+            "movups %xmm0, 16(%rsp)\n\t"                                                           \
+            "movups %xmm0, (%rsp)\n\t"                                                             \
+            "decl %ecx\n\t"                                                                        \
+            "jnz 1b\n\t"                                                                           \
+            "leave\n\t"                                                                            \
+            ".cfi_def_cfa %rsp, 8\n\t"                                                             \
+            "ret")
+
+static_assert(CPU_WIPE_STACK == 64 * 1024);
+
 [[gnu::naked]] void cpu_wipe(void)
 {
-    __asm__("pushq %rbp\n\t"
-            ".cfi_def_cfa_offset 16\n\t"
-            ".cfi_offset %rbp, -16\n\t"
-            "movq %rsp, %rbp\n\t"
-            ".cfi_def_cfa_register %rbp\n\t"
-            "call cpu_wipe_vectors\n\t"
-            "xorl %eax, %eax\n\t"
-            "xorl %edx, %edx\n\t"
-            "xorl %esi, %esi\n\t"
-            "xorl %edi, %edi\n\t"
-            "xorl %r8d, %r8d\n\t"
-            "xorl %r9d, %r9d\n\t"
-            "xorl %r10d, %r10d\n\t"
-            "xorl %r11d, %r11d\n\t"
-            "movl $1024, %ecx\n"
-            "1:\n\t"
-            "subq $64, %rsp\n\t"
-            "movups %xmm0, 48(%rsp)\n\t"
-            "movups %xmm0, 32(%rsp)\n\t"
-            "movups %xmm0, 16(%rsp)\n\t"
-            "movups %xmm0, (%rsp)\n\t"
-            "decl %ecx\n\t"
-            "jnz 1b\n\t"
-            "leave\n\t"
-            ".cfi_def_cfa %rsp, 8\n\t"
-            "ret");
+    CPU_WIPE(1024);
 }
+
+static_assert(CPU_WIPE_SHALLOW == 64 * 64);
+
+[[gnu::naked]] void cpu_wipe_shallow(void)
+{
+    CPU_WIPE(64);
+}
+
+#undef CPU_WIPE
 
 #else
 
 // The stack only, and of that not the few bytes that the compiler may
-// leave unused between the return address of this function and its array.
-// Its own frame is the stack that it clears, so it must not become part of
-// its caller.
+// leave unused between the return address of such a function and its
+// array. Its own frame is the stack that it clears, so it must not become
+// part of its caller.
 [[gnu::noinline]] void cpu_wipe(void)
 {
     uint8_t stack[CPU_WIPE_STACK];
+
+    memset_explicit(stack, 0, sizeof stack);
+}
+
+[[gnu::noinline]] void cpu_wipe_shallow(void)
+{
+    uint8_t stack[CPU_WIPE_SHALLOW];
 
     memset_explicit(stack, 0, sizeof stack);
 }

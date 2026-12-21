@@ -13,69 +13,80 @@ enum : uint8_t { STACK_MARK = 0xff };
 
 #if defined(CPU_X86_64)
 
-// Where the stack pointer was when stack_marked_and_wiped() called
-// cpu_wipe().
+// Where the stack pointer was when one of the two functions below called
+// the function that it tests.
 [[gnu::used]] static uintptr_t stack_pointer __asm__("test_cpu_stack_pointer");
 
-// The marks below are pushed 8 bytes at a time: over the two values that
-// the call and cpu_wipe() push first, over the bytes that cpu_wipe()
+// Calls `wipe` on a stack that holds marks twice as deep as `wipe` clears,
+// with marks in the frame pointer as well, which `wipe` saves above what
+// it clears. The call is made 1024 bytes further down the stack, deeper
+// than anything that check_stack() runs there afterwards, before it reads
+// the stack. In assembly, because only so is it known where the stack
+// pointer is when the call is made.
+//
+// The marks are pushed 8 bytes at a time, `pushes` times: over the two
+// values that the call and `wipe` push first, over the bytes that `wipe`
 // clears, and over as many below them.
+#define MARKED_AND_WIPED(pushes, wipe)                                                             \
+    __asm__("pushq %rbp\n\t"                                                                       \
+            "movq $-1, %rbp\n\t"                                                                   \
+            "subq $1024, %rsp\n\t"                                                                 \
+            "movl $" #pushes ", %ecx\n"                                                            \
+            "1:\n\t"                                                                               \
+            "pushq $-1\n\t"                                                                        \
+            "decl %ecx\n\t"                                                                        \
+            "jnz 1b\n\t"                                                                           \
+            "addq $8*" #pushes ", %rsp\n\t"                                                        \
+            "movq %rsp, test_cpu_stack_pointer(%rip)\n\t"                                          \
+            "call " #wipe "\n\t"                                                                   \
+            "addq $1024, %rsp\n\t"                                                                 \
+            "popq %rbp\n\t"                                                                        \
+            "ret")
+
 static_assert(16 + 2 * CPU_WIPE_STACK == 8 * 16386);
 
-// Calls cpu_wipe() on a stack that holds marks twice as deep as cpu_wipe()
-// clears, with marks in the frame pointer as well, which cpu_wipe() saves
-// above what it clears. The call is made 1024 bytes further down the
-// stack, deeper than anything that check_stack() runs there afterwards,
-// before it reads the stack. In assembly, because only so is it known
-// where the stack pointer is when the call is made.
 [[gnu::naked]] static void stack_marked_and_wiped(void *)
 {
-    __asm__("pushq %rbp\n\t"
-            "movq $-1, %rbp\n\t"
-            "subq $1024, %rsp\n\t"
-            "movl $16386, %ecx\n"
-            "1:\n\t"
-            "pushq $-1\n\t"
-            "decl %ecx\n\t"
-            "jnz 1b\n\t"
-            "addq $8*16386, %rsp\n\t"
-            "movq %rsp, test_cpu_stack_pointer(%rip)\n\t"
-            "call cpu_wipe\n\t"
-            "addq $1024, %rsp\n\t"
-            "popq %rbp\n\t"
-            "ret");
+    MARKED_AND_WIPED(16386, cpu_wipe);
 }
 
-// cpu_wipe() clears the stack below its caller as deep as it says: from
-// the frame pointer that it saves next to its return address, so that
-// nothing lies between, down to the last byte, and not one further.
-static void test_wipe_stack(void)
+static_assert(16 + 2 * CPU_WIPE_SHALLOW == 8 * 1026);
+
+[[gnu::naked]] static void stack_marked_and_wiped_shallow(void *)
 {
-    const struct stack_use use = check_stack(stack_marked_and_wiped, nullptr);
+    MARKED_AND_WIPED(1026, cpu_wipe_shallow);
+}
+
+// A wipe clears the stack below its caller as deep as it says, `wiped`
+// bytes: from the frame pointer that it saves next to its return address,
+// so that nothing lies between, down to the last byte, and not one further.
+static void test_wipe_stack(void (*marked_and_wiped)(void *), size_t wiped)
+{
+    const struct stack_use use = check_stack(marked_and_wiped, nullptr);
     // From the frame that check_stack() called from down to the lowest
     // mark, which has to be the lowest byte written.
-    const size_t depth = (size_t)(use.frame - stack_pointer) + 16 + 2 * CPU_WIPE_STACK;
+    const size_t depth = (size_t)(use.frame - stack_pointer) + 16 + 2 * wiped;
 
     CHECK(use.len == depth);
     if (use.len != depth) {
         return;
     }
     const uint8_t *kept = use.bytes;
-    const uint8_t *cleared = kept + CPU_WIPE_STACK;
-    const uint8_t *frame_pointer = cleared + CPU_WIPE_STACK;
+    const uint8_t *cleared = kept + wiped;
+    const uint8_t *frame_pointer = cleared + wiped;
 
-    CHECK(all_bytes(kept, CPU_WIPE_STACK, STACK_MARK));
-    CHECK(all_bytes(cleared, CPU_WIPE_STACK, 0));
+    CHECK(all_bytes(kept, wiped, STACK_MARK));
+    CHECK(all_bytes(cleared, wiped, 0));
     CHECK(all_bytes(frame_pointer, 8, STACK_MARK));
 }
 
 #else
 
-// As far above and below the stretch of stack that cpu_wipe() clears as
-// the frames of the functions around it may shift it.
+// As far above and below the stretch of stack that a wipe clears as the
+// frames of the functions around it may shift it.
 enum : size_t { STACK_SLACK = 256 };
 
-// Marks every byte of the stack that cpu_wipe() is to clear, and as many
+// Marks every byte of the stack that either wipe is to clear, and as many
 // below them.
 [[gnu::noinline]] static void stack_mark(void)
 {
@@ -86,21 +97,24 @@ enum : size_t { STACK_SLACK = 256 };
     }
 }
 
-static void mark_and_wipe(void *)
+static void mark_and_wipe(void *argument)
 {
+    void (*const *wipe)(void) = argument;
+
     // The first call of a function in a shared library is resolved where
     // it is made, on the stack below the caller, which would leave bytes
     // there that this test takes for cleared or kept ones.
-    cpu_wipe();
+    (*wipe)();
     stack_mark();
-    cpu_wipe();
+    (*wipe)();
 }
 
-// cpu_wipe() clears the stack below its caller as deep as it says, and no
-// deeper. Where the compiler places its frame is known only roughly.
-static void test_wipe_stack(void)
+// A wipe clears the stack below its caller as deep as it says, `wiped`
+// bytes, and no deeper. Where the compiler places its frame is known only
+// roughly.
+static void test_wipe_stack(void (*wipe)(void), size_t wiped)
 {
-    const struct stack_use use = check_stack(mark_and_wipe, nullptr);
+    const struct stack_use use = check_stack(mark_and_wipe, &wipe);
     const uint8_t *end = use.bytes + use.len;
 
     CHECK(use.len >= 2 * CPU_WIPE_STACK);
@@ -108,10 +122,10 @@ static void test_wipe_stack(void)
         return;
     }
     // Counted down from the frame that check_stack() called from: cleared
-    // bytes as deep as CPU_WIPE_STACK and marks from there to twice as
+    // bytes as deep as the wipe goes and marks from there to twice as
     // deep, less the slack at the top of either stretch.
-    CHECK(all_bytes(end - CPU_WIPE_STACK, CPU_WIPE_STACK - STACK_SLACK, 0));
-    CHECK(all_bytes(end - 2 * CPU_WIPE_STACK, CPU_WIPE_STACK - STACK_SLACK, STACK_MARK));
+    CHECK(all_bytes(end - wiped, wiped - STACK_SLACK, 0));
+    CHECK(all_bytes(end - 2 * wiped, wiped - STACK_SLACK, STACK_MARK));
 }
 
 #endif
@@ -284,7 +298,13 @@ enum { GENERAL_REGISTERS = 9 };
     __asm__(FILL_AND_STORE("call cpu_wipe\n\t"));
 }
 
-static void test_wipe_registers(void)
+[[gnu::naked]] static void registers_wiped_shallow(void)
+{
+    __asm__(FILL_AND_STORE("call cpu_wipe_shallow\n\t"));
+}
+
+// Both wipes clear the same registers.
+static void test_wipe_registers(void (*filled_and_wiped)(void))
 {
     // The checks see registers that are not clear.
     registers_filled();
@@ -294,7 +314,7 @@ static void test_wipe_registers(void)
         CHECK(general[i] == GENERAL_FILL);
     }
 
-    registers_wiped();
+    filled_and_wiped();
     const bool clear = check_registers();
     CHECK(clear);
     for (size_t i = 0; i < GENERAL_REGISTERS; i++) {
@@ -341,8 +361,13 @@ void test_cpu(void)
     cpu_limit(in_use);
     CHECK(cpu_features() == in_use);
 
-    test_wipe_stack();
 #if defined(CPU_X86_64)
-    test_wipe_registers();
+    test_wipe_stack(stack_marked_and_wiped, CPU_WIPE_STACK);
+    test_wipe_stack(stack_marked_and_wiped_shallow, CPU_WIPE_SHALLOW);
+    test_wipe_registers(registers_wiped);
+    test_wipe_registers(registers_wiped_shallow);
+#else
+    test_wipe_stack(cpu_wipe, CPU_WIPE_STACK);
+    test_wipe_stack(cpu_wipe_shallow, CPU_WIPE_SHALLOW);
 #endif
 }

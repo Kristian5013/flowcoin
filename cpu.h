@@ -34,8 +34,12 @@ unsigned cpu_features(void);
 // any time: every path computes the same results.
 void cpu_limit(unsigned features);
 
-// How many bytes of the stack cpu_wipe() clears.
-enum : size_t { CPU_WIPE_STACK = 65536 };
+// How many bytes of the stack cpu_wipe() clears, and how many
+// cpu_wipe_shallow() does.
+enum : size_t {
+    CPU_WIPE_STACK = 65536,
+    CPU_WIPE_SHALLOW = 4096,
+};
 
 // Clears what a computation on secrets leaves where the code that ran it
 // cannot reach: the stack that the functions it called worked on, and the
@@ -62,5 +66,16 @@ enum : size_t { CPU_WIPE_STACK = 65536 };
 // the vector code of Keccak alone takes half a megabyte of stack, and
 // most of that stays as it was. Such a build is for debugging.
 void cpu_wipe(void);
+
+// The same for work that is done often and on little stack, as the
+// encryption of a packet is: the registers, and CPU_WIPE_SHALLOW bytes of
+// the stack below the caller. A wipe takes the time of the bytes that it
+// clears, and this one clears a sixteenth of what the other does.
+//
+// CPU_WIPE_SHALLOW is more than ChaCha20-Poly1305 uses when it is compiled
+// with optimization, which the tests measure as well. AddressSanitizer
+// makes its frames several times as large, and what lies deeper stays:
+// that build, too, is for finding mistakes.
+void cpu_wipe_shallow(void);
 
 #endif
