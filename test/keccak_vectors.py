@@ -166,7 +166,10 @@ def main():
         lengths = [0, 1, rate - 1, rate, rate + 1, 2 * rate, 3 * rate + 5]
         for message_len in lengths:
             out_len = DIGEST_LEN.get(name, 32)
-            print(f'    {{{message_len}, "{function(pattern(message_len), out_len).hex()}"}},')
+            text = function(pattern(message_len), out_len).hex()
+            start = f"    {{{message_len}, "
+            lines = [f'"{text[i:i + 80]}"' for i in range(0, len(text), 80)]
+            print(start + ("\n" + " " * len(start)).join(lines) + "},")
         print("};")
         print()
     print("// The examples NIST publishes with FIPS 202: the byte a3, 200 times.")
