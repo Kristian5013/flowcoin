@@ -9,6 +9,8 @@
 // not in that list does not run.
 
 void test_bytes(void);
+void test_chachapoly(void);
+void test_chachapoly_parts(void);
 void test_cpu(void);
 void test_keccak(void);
 void test_mlkem(void);

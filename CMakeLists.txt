@@ -62,6 +62,7 @@ endif()
 
 # The core: everything that computes without reaching outside the process.
 set(core_sources
+  chachapoly.c
   cpu.c
   keccak.c
   mlkem.c

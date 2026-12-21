@@ -5,6 +5,8 @@ set(test_sources
   main.c
   check.c
   bytes_tests.c
+  chachapoly_tests.c
+  chachapoly_parts_tests.c
   cpu_tests.c
   keccak_tests.c
   mlkem_tests.c
@@ -27,17 +29,19 @@ add_executable(test_flowcoin_onefile ${test_sources})
 target_link_libraries(test_flowcoin_onefile PRIVATE flowcoin_core_onefile Threads::Threads)
 add_test(NAME flowcoin_onefile COMMAND test_flowcoin_onefile)
 
-# Whether ML-KEM keeps its secrets out of jumps and addresses is a question
-# for Valgrind, where it is installed with its header. Code that is built
-# with the sanitizers does not run under it.
+# Whether the code keeps its secrets out of jumps and addresses is a
+# question for Valgrind, where it is installed with its header. Code that
+# is built with the sanitizers does not run under it.
 include(CheckIncludeFile)
 find_program(VALGRIND valgrind)
 check_include_file(valgrind/memcheck.h HAVE_VALGRIND_MEMCHECK)
 if(VALGRIND AND HAVE_VALGRIND_MEMCHECK AND NOT CMAKE_C_FLAGS MATCHES "-fsanitize")
-  add_executable(mlkem_secrets mlkem_secrets.c)
-  target_link_libraries(mlkem_secrets PRIVATE flowcoin_core)
-  add_test(NAME mlkem_secrets
-    COMMAND ${VALGRIND} --quiet --error-exitcode=1 $<TARGET_FILE:mlkem_secrets>)
+  foreach(module chachapoly mlkem)
+    add_executable(${module}_secrets ${module}_secrets.c)
+    target_link_libraries(${module}_secrets PRIVATE flowcoin_core)
+    add_test(NAME ${module}_secrets
+      COMMAND ${VALGRIND} --quiet --error-exitcode=1 $<TARGET_FILE:${module}_secrets>)
+  endforeach()
 endif()
 
 # A second opinion on random inputs, where OpenSSL is installed with both
@@ -51,6 +55,7 @@ endif()
 
 add_executable(bench_flowcoin
   bench.c
+  chachapoly_bench.c
   keccak_bench.c
   mlkem_bench.c
   slhdsa_bench.c

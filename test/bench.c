@@ -74,6 +74,7 @@ int main(int argc, char **argv)
         void (*run)(void);
     } benchmarks[] = {
         {"keccak", bench_keccak},
+        {"chachapoly", bench_chachapoly},
         {"mlkem", bench_mlkem},
         {"slhdsa", bench_slhdsa},
     };

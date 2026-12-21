@@ -20,7 +20,7 @@ build, and on processors that Intel SDE emulates.
 Usage: mutate.py MODULE [--sde SDE64] [--work DIRECTORY] [--jobs N]
                  [--list] [--all] [PART...]
 
-  MODULE  keccak, cpu, slhdsa or mlkem
+  MODULE  keccak, cpu, slhdsa, mlkem or chachapoly
   --sde   the sde64 program of Intel SDE; without it the stages on emulated
           processors are left out, and the mutants that only they catch pass
   --work  where the mutants are built (default: build/mutants/MODULE)

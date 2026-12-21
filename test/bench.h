@@ -14,6 +14,7 @@
 void bench(const char *name, void (*run)(void), size_t items, size_t bytes);
 
 // One function per benchmark file, listed in bench.c.
+void bench_chachapoly(void);
 void bench_keccak(void);
 void bench_mlkem(void);
 void bench_slhdsa(void);

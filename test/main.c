@@ -18,6 +18,8 @@ static const struct suite suites[] = {
     {"bytes", test_bytes},
     {"cpu", test_cpu},
     {"keccak", test_keccak},
+    {"chachapoly", test_chachapoly},
+    {"chachapoly_parts", test_chachapoly_parts},
     {"mlkem", test_mlkem},
     {"mlkem_parts", test_mlkem_parts},
     {"slhdsa", test_slhdsa},
