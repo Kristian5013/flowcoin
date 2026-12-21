@@ -110,8 +110,10 @@ class Mutant:
         self.stages = stages
         self.suites = suites
         self.equivalent = equivalent
-        # The line that a mechanical mutant changes.
+        # The line that a mechanical mutant changes, and the head of the
+        # function that the line is in.
         self.line = None
+        self.head = None
 
 
 def base(*parts):
@@ -259,10 +261,26 @@ def mechanical(path, stages, suites, names, equivalent):
     the line that is changed, what is done to it as the name of the mutant
     says it in brackets, and why that makes no difference. Where a line
     has several such mutants, `what` ends with the number of one as it
-    follows the brackets, or the reason is for them all."""
+    follows the brackets, or the reason is for them all. Where the file
+    has the line in several functions, a fourth member names the one that
+    is meant, by a piece of its head."""
     text = source(path)
     mask = code_mask(text)
     first = len(mutants)
+
+    # For each line, the head of the function that it is in: the last line
+    # at the margin before the brace that opens the body. For a line that
+    # is in no function, the last line at the margin.
+    heads = []
+    margin = body = None
+    for line in text.splitlines():
+        if line == "{":
+            body = margin
+        elif line == "}":
+            body = None
+        elif body is None and (line[:1].isalpha() or line.startswith(("[[", "#define"))):
+            margin = line
+        heads.append(margin if body is None else body)
 
     def is_code(start, end):
         return all(mask[start:end])
@@ -274,6 +292,7 @@ def mechanical(path, stages, suites, names, equivalent):
         add("%d: %s  [%s]" % (number, line[:58], what), path, splice(start, end, new), stages,
             suites)
         mutants[-1].line = line
+        mutants[-1].head = heads[number - 1]
 
     # Numbers, one more and one less.
     for match in re.finditer(r"(?<![\w.])(0x[0-9a-fA-F]+|\d+)(u?)(?![\w.])", text):
@@ -307,7 +326,8 @@ def mechanical(path, stages, suites, names, equivalent):
         if is_code(match.start(), match.end()):
             put(match.start(), "! removed", match.start(), match.end(), "")
 
-    # Conditions forced.
+    # Conditions forced. The loop that a macro is wrapped in, with its
+    # `while (0)`, is forced as it is.
     for match in re.finditer(r"\b(if|while) \(", text):
         if not is_code(match.start(), match.end()):
             continue
@@ -315,6 +335,8 @@ def mechanical(path, stages, suites, names, equivalent):
         while depth:
             depth += {"(": 1, ")": -1}.get(text[end], 0)
             end += 1
+        if text[match.end(): end - 1] == "0":
+            continue
         for value in ["false"] if match.group(1) == "while" else ["true", "false"]:
             put(match.start(), "%s (%s)" % (match.group(1), value), match.end(), end - 1, value)
 
@@ -353,6 +375,7 @@ def mechanical(path, stages, suites, names, equivalent):
                 add("%d: %s  [removed]" % (i + 1, stripped[:58]), path,
                     splice(offsets[i], offsets[j + 1], ""), stages, suites)
                 mutants[-1].line = stripped
+                mutants[-1].head = heads[i]
                 for k in range(i, j + 1):
                     depth += code_of(lines[k]).count("{") - code_of(lines[k]).count("}")
                 i = j + 1
@@ -361,10 +384,11 @@ def mechanical(path, stages, suites, names, equivalent):
         i += 1
 
     # The reasons, each for the mutants that it was written for.
-    for line, what, reason in equivalent:
+    for line, what, reason, *within in equivalent:
         change, _, number = what.partition(" #")
         found = [mutant for mutant in mutants[first:]
-                 if line in mutant.line and mutant.name.endswith("[%s]" % change)]
+                 if line in mutant.line and mutant.name.endswith("[%s]" % change)
+                 and all(piece in (mutant.head or "") for piece in within)]
         if number:
             met = {}
             numbered = []
