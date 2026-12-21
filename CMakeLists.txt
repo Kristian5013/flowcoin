@@ -64,6 +64,7 @@ endif()
 set(core_sources
   cpu.c
   keccak.c
+  mlkem.c
   slhdsa.c
 )
 

@@ -7,6 +7,8 @@ set(test_sources
   bytes_tests.c
   cpu_tests.c
   keccak_tests.c
+  mlkem_tests.c
+  mlkem_parts_tests.c
   slhdsa_tests.c
   slhdsa_parts_tests.c
 )
@@ -25,9 +27,23 @@ add_executable(test_flowcoin_onefile ${test_sources})
 target_link_libraries(test_flowcoin_onefile PRIVATE flowcoin_core_onefile Threads::Threads)
 add_test(NAME flowcoin_onefile COMMAND test_flowcoin_onefile)
 
+# Whether ML-KEM keeps its secrets out of jumps and addresses is a question
+# for Valgrind, where it is installed with its header. Code that is built
+# with the sanitizers does not run under it.
+include(CheckIncludeFile)
+find_program(VALGRIND valgrind)
+check_include_file(valgrind/memcheck.h HAVE_VALGRIND_MEMCHECK)
+if(VALGRIND AND HAVE_VALGRIND_MEMCHECK AND NOT CMAKE_C_FLAGS MATCHES "-fsanitize")
+  add_executable(mlkem_secrets mlkem_secrets.c)
+  target_link_libraries(mlkem_secrets PRIVATE flowcoin_core)
+  add_test(NAME mlkem_secrets
+    COMMAND ${VALGRIND} --quiet --error-exitcode=1 $<TARGET_FILE:mlkem_secrets>)
+endif()
+
 add_executable(bench_flowcoin
   bench.c
   keccak_bench.c
+  mlkem_bench.c
   slhdsa_bench.c
 )
 target_link_libraries(bench_flowcoin PRIVATE flowcoin_core)
