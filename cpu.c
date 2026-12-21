@@ -148,8 +148,8 @@ static void cpu_wipe_vectors(void)
     }
 }
 
-// The loop below pushes this many zeros of 8 bytes.
-static_assert(CPU_WIPE_STACK == 8 * 8192);
+// The loop below clears 64 bytes this many times.
+static_assert(CPU_WIPE_STACK == 64 * 1024);
 
 // In assembly, because only so is it certain what gets cleared and in which
 // order. The compiler puts nothing between the return address of this
@@ -161,8 +161,14 @@ static_assert(CPU_WIPE_STACK == 8 * 8192);
 // The frame pointer is saved for the sake of the unwind information, which
 // names it while the stack pointer moves. Then the vector registers; the
 // general registers that a function need not preserve, but for the counter
-// of the loop; and the stack, zero after zero from the top down, so that a
-// stack too small for this ends at its guard page and not beyond it.
+// of the loop; and the stack, from the top down, so that a stack too small
+// for this ends at its guard page and not beyond it.
+//
+// The zeros for the stack come from a vector register, which is clear by
+// then, 16 bytes at a time: every processor has a store of that size, and
+// it takes no longer than one of 8 bytes. The stack pointer goes down
+// ahead of them, so what a signal saves in the meantime lies below the
+// bytes that are being cleared, and is cleared in its turn.
 [[gnu::naked]] void cpu_wipe(void)
 {
     __asm__("pushq %rbp\n\t"
@@ -179,9 +185,13 @@ static_assert(CPU_WIPE_STACK == 8 * 8192);
             "xorl %r9d, %r9d\n\t"
             "xorl %r10d, %r10d\n\t"
             "xorl %r11d, %r11d\n\t"
-            "movl $8192, %ecx\n"
+            "movl $1024, %ecx\n"
             "1:\n\t"
-            "pushq $0\n\t"
+            "subq $64, %rsp\n\t"
+            "movups %xmm0, 48(%rsp)\n\t"
+            "movups %xmm0, 32(%rsp)\n\t"
+            "movups %xmm0, 16(%rsp)\n\t"
+            "movups %xmm0, (%rsp)\n\t"
             "decl %ecx\n\t"
             "jnz 1b\n\t"
             "leave\n\t"
