@@ -40,6 +40,15 @@ if(VALGRIND AND HAVE_VALGRIND_MEMCHECK AND NOT CMAKE_C_FLAGS MATCHES "-fsanitize
     COMMAND ${VALGRIND} --quiet --error-exitcode=1 $<TARGET_FILE:mlkem_secrets>)
 endif()
 
+# A second opinion on random inputs, where OpenSSL is installed with both
+# algorithms, which it has from version 3.5 on.
+find_package(OpenSSL 3.5 QUIET)
+if(OpenSSL_FOUND)
+  add_executable(differ differ.c)
+  target_link_libraries(differ PRIVATE flowcoin_core OpenSSL::Crypto)
+  add_test(NAME differ COMMAND differ)
+endif()
+
 add_executable(bench_flowcoin
   bench.c
   keccak_bench.c
