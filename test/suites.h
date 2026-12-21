@@ -17,5 +17,7 @@ void test_mlkem(void);
 void test_mlkem_parts(void);
 void test_slhdsa(void);
 void test_slhdsa_parts(void);
+void test_transport(void);
+void test_transport_parts(void);
 
 #endif

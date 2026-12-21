@@ -13,6 +13,8 @@ set(test_sources
   mlkem_parts_tests.c
   slhdsa_tests.c
   slhdsa_parts_tests.c
+  transport_tests.c
+  transport_parts_tests.c
 )
 
 # The tests look at what a function leaves on its stack by running it on a
@@ -36,7 +38,7 @@ include(CheckIncludeFile)
 find_program(VALGRIND valgrind)
 check_include_file(valgrind/memcheck.h HAVE_VALGRIND_MEMCHECK)
 if(VALGRIND AND HAVE_VALGRIND_MEMCHECK AND NOT CMAKE_C_FLAGS MATCHES "-fsanitize")
-  foreach(module chachapoly mlkem)
+  foreach(module chachapoly mlkem transport)
     add_executable(${module}_secrets ${module}_secrets.c)
     target_link_libraries(${module}_secrets PRIVATE flowcoin_core)
     add_test(NAME ${module}_secrets
@@ -59,5 +61,6 @@ add_executable(bench_flowcoin
   keccak_bench.c
   mlkem_bench.c
   slhdsa_bench.c
+  transport_bench.c
 )
 target_link_libraries(bench_flowcoin PRIVATE flowcoin_core)

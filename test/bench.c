@@ -77,6 +77,7 @@ int main(int argc, char **argv)
         {"chachapoly", bench_chachapoly},
         {"mlkem", bench_mlkem},
         {"slhdsa", bench_slhdsa},
+        {"transport", bench_transport},
     };
     static const struct {
         const char *name;

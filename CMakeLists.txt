@@ -67,6 +67,7 @@ set(core_sources
   keccak.c
   mlkem.c
   slhdsa.c
+  transport.c
 )
 
 # A header is found next to the file that includes it. Code in other

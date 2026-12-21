@@ -24,6 +24,8 @@ static const struct suite suites[] = {
     {"mlkem_parts", test_mlkem_parts},
     {"slhdsa", test_slhdsa},
     {"slhdsa_parts", test_slhdsa_parts},
+    {"transport", test_transport},
+    {"transport_parts", test_transport_parts},
 };
 
 // The suites run once per level: with the portable code alone, then with
