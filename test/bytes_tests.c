@@ -29,6 +29,7 @@ void test_bytes(void)
     uint8_t expected[BUFFER_LEN];
 
     CHECK(load64_le(bytes) == 0xefcdab8967452301);
+    CHECK(load32_le(bytes) == 0x67452301);
 
     // At every alignment, with the bytes on either side left alone.
     for (size_t offset = 0; offset < 8; offset++) {
@@ -40,6 +41,11 @@ void test_bytes(void)
         expect_store(buffer, expected, offset, bytes, 8);
         store64_be(buffer + offset, 0x0123456789abcdef);
         CHECK_BYTES(buffer, expected, sizeof buffer);
+
+        expect_store(buffer, expected, offset, bytes, 4);
+        store32_le(buffer + offset, 0x67452301);
+        CHECK_BYTES(buffer, expected, sizeof buffer);
+        CHECK(load32_le(buffer + offset) == 0x67452301);
 
         expect_store(buffer, expected, offset, bytes, 4);
         store32_be(buffer + offset, 0x01234567);
