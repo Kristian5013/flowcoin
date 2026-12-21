@@ -11,6 +11,8 @@ set(test_sources
   keccak_tests.c
   mlkem_tests.c
   mlkem_parts_tests.c
+  nvfp4_tests.c
+  nvfp4_parts_tests.c
   slhdsa_tests.c
   slhdsa_parts_tests.c
   transport_tests.c
@@ -60,6 +62,7 @@ add_executable(bench_flowcoin
   chachapoly_bench.c
   keccak_bench.c
   mlkem_bench.c
+  nvfp4_bench.c
   slhdsa_bench.c
   transport_bench.c
 )

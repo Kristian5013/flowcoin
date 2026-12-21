@@ -51,7 +51,9 @@ void bench(const char *name, void (*run)(void), size_t items, size_t bytes)
 
     const double per_call = best / (double)calls;
     const double per_item = per_call / (double)items;
-    if (per_item < 1e-5) {
+    if (per_item < 1e-9) {
+        printf("  %-34s %10.2f ps", name, per_item * 1e12);
+    } else if (per_item < 1e-5) {
         printf("  %-34s %10.1f ns", name, per_item * 1e9);
     } else if (per_item < 1e-2) {
         printf("  %-34s %10.2f us", name, per_item * 1e6);
@@ -76,6 +78,7 @@ int main(int argc, char **argv)
         {"keccak", bench_keccak},
         {"chachapoly", bench_chachapoly},
         {"mlkem", bench_mlkem},
+        {"nvfp4", bench_nvfp4},
         {"slhdsa", bench_slhdsa},
         {"transport", bench_transport},
     };

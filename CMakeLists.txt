@@ -66,6 +66,7 @@ set(core_sources
   cpu.c
   keccak.c
   mlkem.c
+  nvfp4.c
   slhdsa.c
   transport.c
 )

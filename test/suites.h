@@ -15,6 +15,8 @@ void test_cpu(void);
 void test_keccak(void);
 void test_mlkem(void);
 void test_mlkem_parts(void);
+void test_nvfp4(void);
+void test_nvfp4_parts(void);
 void test_slhdsa(void);
 void test_slhdsa_parts(void);
 void test_transport(void);
