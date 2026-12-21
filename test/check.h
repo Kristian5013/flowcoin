@@ -34,4 +34,32 @@ size_t unhex(uint8_t *out, size_t capacity, const char *hex);
 // the same pattern.
 void fill_pattern(uint8_t *out, size_t len);
 
+// Whether each of len bytes has the given value.
+bool all_bytes(const uint8_t *bytes, size_t len, uint8_t value);
+
+// What a call left on the stack: the bytes from the lowest one it wrote to
+// up to the frame it was made from, in the order of memory, so the last of
+// them lies right below that frame. `frame` is the address that this frame
+// had on the stack, by which a call that noted an address of its own finds
+// in `bytes` what it left there.
+struct stack_use {
+    const uint8_t *bytes;
+    size_t len;
+    uintptr_t frame;
+};
+
+// Calls run(argument) on a stack of its own and returns what the call left
+// there, read before anything else ran on that stack. The result is valid
+// until the next call.
+struct stack_use check_stack(void (*run)(void *), void *argument);
+
+// Whether a call left any of the given bytes on the stack: 8 of them in a
+// row, from a multiple of 8 into them, anywhere on the stack.
+bool check_stack_holds(struct stack_use use, const uint8_t *bytes, size_t len);
+
+// Whether the registers that cpu_wipe() clears hold zero, as far as they
+// can be read without being changed first: on x86-64 the vector and mask
+// registers. True where cpu_wipe() clears no register.
+bool check_registers(void);
+
 #endif

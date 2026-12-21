@@ -2,9 +2,16 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit.
 
+// For the threads of POSIX, which give a function a stack that can be read
+// afterwards.
+#define _POSIX_C_SOURCE 200809L
+
 #include "check.h"
 
+#include "cpu.h"
+
 #include <assert.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -66,4 +73,216 @@ void fill_pattern(uint8_t *out, size_t len)
     for (size_t i = 0; i < len; i++) {
         out[i] = (uint8_t)(167 * i + 13);
     }
+}
+
+bool all_bytes(const uint8_t *bytes, size_t len, uint8_t value)
+{
+    for (size_t i = 0; i < len; i++) {
+        if (bytes[i] != value) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The stack that check_stack() runs a function on. Before a run every byte
+// of it holds STACK_FILL, so the bytes that still do afterwards are those
+// the run did not reach. It has room for an unoptimized build, in which the
+// vector code of Keccak alone takes half a megabyte.
+enum : size_t { STACK_BYTES = (size_t)1 << 21 };
+enum : uint8_t { STACK_FILL = 0xa5 };
+
+alignas(4096) static uint8_t stack_memory[STACK_BYTES];
+static uint8_t stack_copy[STACK_BYTES];
+
+struct stack_call {
+    void (*run)(void *);
+    void *argument;
+    // The frame that `run` is called from.
+    const uint8_t *frame;
+};
+
+// AddressSanitizer would not let the frames that are in use be read, nor
+// would it let a memcpy do so, which is what a plain loop becomes.
+[[gnu::noinline, gnu::no_sanitize("address")]] static void stack_copy_all(void)
+{
+    const volatile uint8_t *from = stack_memory;
+
+    for (size_t i = 0; i < STACK_BYTES; i++) {
+        stack_copy[i] = from[i];
+    }
+}
+
+static void *stack_start(void *start)
+{
+    struct stack_call *call = start;
+
+    // Not the address of a variable: AddressSanitizer keeps the variables
+    // of a function away from its stack.
+    call->frame = __builtin_frame_address(0);
+    call->run(call->argument);
+    // Before the thread ends, since ending it takes stack as well.
+    stack_copy_all();
+    return nullptr;
+}
+
+struct stack_use check_stack(void (*run)(void *), void *argument)
+{
+    struct stack_call call = {run, argument, nullptr};
+    pthread_attr_t attributes;
+    pthread_t thread;
+    size_t lowest = 0;
+
+    memset(stack_memory, STACK_FILL, sizeof stack_memory);
+    int failed = pthread_attr_init(&attributes);
+    failed |= pthread_attr_setstack(&attributes, stack_memory, sizeof stack_memory);
+    failed |= pthread_create(&thread, &attributes, stack_start, &call);
+    assert(failed == 0);
+    failed = pthread_join(thread, nullptr);
+    failed |= pthread_attr_destroy(&attributes);
+    assert(failed == 0);
+
+    while (stack_copy[lowest] == STACK_FILL) {
+        lowest++;
+    }
+    const size_t frame = (size_t)(call.frame - stack_memory);
+    assert(lowest <= frame && frame < STACK_BYTES);
+    return (struct stack_use){stack_copy + lowest, frame - lowest, (uintptr_t)call.frame};
+}
+
+bool check_stack_holds(struct stack_use use, const uint8_t *bytes, size_t len)
+{
+    for (size_t i = 0; i + 8 <= use.len; i++) {
+        for (size_t piece = 0; piece + 8 <= len; piece += 8) {
+            if (memcmp(use.bytes + i, bytes + piece, 8) == 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+#if defined(CPU_X86_64)
+
+// Each of these stores the registers before it does anything else, and is
+// compiled without the checks of AddressSanitizer, whose code at the start
+// of a function could use them. They store to memory that is not on the
+// stack, which is left as it is for check_stack() as far as can be.
+static uint8_t registers[32 * 64 + 8 * 8];
+
+[[gnu::noinline, gnu::no_sanitize("address"), gnu::target("avx512f,avx512bw")]]
+static bool registers_avx512(void)
+{
+    __asm__ volatile("vmovdqu64 %%zmm0, 0(%0)\n\t"
+                     "vmovdqu64 %%zmm1, 64(%0)\n\t"
+                     "vmovdqu64 %%zmm2, 128(%0)\n\t"
+                     "vmovdqu64 %%zmm3, 192(%0)\n\t"
+                     "vmovdqu64 %%zmm4, 256(%0)\n\t"
+                     "vmovdqu64 %%zmm5, 320(%0)\n\t"
+                     "vmovdqu64 %%zmm6, 384(%0)\n\t"
+                     "vmovdqu64 %%zmm7, 448(%0)\n\t"
+                     "vmovdqu64 %%zmm8, 512(%0)\n\t"
+                     "vmovdqu64 %%zmm9, 576(%0)\n\t"
+                     "vmovdqu64 %%zmm10, 640(%0)\n\t"
+                     "vmovdqu64 %%zmm11, 704(%0)\n\t"
+                     "vmovdqu64 %%zmm12, 768(%0)\n\t"
+                     "vmovdqu64 %%zmm13, 832(%0)\n\t"
+                     "vmovdqu64 %%zmm14, 896(%0)\n\t"
+                     "vmovdqu64 %%zmm15, 960(%0)\n\t"
+                     "vmovdqu64 %%zmm16, 1024(%0)\n\t"
+                     "vmovdqu64 %%zmm17, 1088(%0)\n\t"
+                     "vmovdqu64 %%zmm18, 1152(%0)\n\t"
+                     "vmovdqu64 %%zmm19, 1216(%0)\n\t"
+                     "vmovdqu64 %%zmm20, 1280(%0)\n\t"
+                     "vmovdqu64 %%zmm21, 1344(%0)\n\t"
+                     "vmovdqu64 %%zmm22, 1408(%0)\n\t"
+                     "vmovdqu64 %%zmm23, 1472(%0)\n\t"
+                     "vmovdqu64 %%zmm24, 1536(%0)\n\t"
+                     "vmovdqu64 %%zmm25, 1600(%0)\n\t"
+                     "vmovdqu64 %%zmm26, 1664(%0)\n\t"
+                     "vmovdqu64 %%zmm27, 1728(%0)\n\t"
+                     "vmovdqu64 %%zmm28, 1792(%0)\n\t"
+                     "vmovdqu64 %%zmm29, 1856(%0)\n\t"
+                     "vmovdqu64 %%zmm30, 1920(%0)\n\t"
+                     "vmovdqu64 %%zmm31, 1984(%0)\n\t"
+                     "kmovq %%k0, 2048(%0)\n\t"
+                     "kmovq %%k1, 2056(%0)\n\t"
+                     "kmovq %%k2, 2064(%0)\n\t"
+                     "kmovq %%k3, 2072(%0)\n\t"
+                     "kmovq %%k4, 2080(%0)\n\t"
+                     "kmovq %%k5, 2088(%0)\n\t"
+                     "kmovq %%k6, 2096(%0)\n\t"
+                     "kmovq %%k7, 2104(%0)"
+                     :
+                     : "r"(registers)
+                     : "memory");
+    return all_bytes(registers, 32 * 64 + 8 * 8, 0);
+}
+
+[[gnu::noinline, gnu::no_sanitize("address"), gnu::target("avx")]]
+static bool registers_avx(void)
+{
+    __asm__ volatile("vmovdqu %%ymm0, 0(%0)\n\t"
+                     "vmovdqu %%ymm1, 32(%0)\n\t"
+                     "vmovdqu %%ymm2, 64(%0)\n\t"
+                     "vmovdqu %%ymm3, 96(%0)\n\t"
+                     "vmovdqu %%ymm4, 128(%0)\n\t"
+                     "vmovdqu %%ymm5, 160(%0)\n\t"
+                     "vmovdqu %%ymm6, 192(%0)\n\t"
+                     "vmovdqu %%ymm7, 224(%0)\n\t"
+                     "vmovdqu %%ymm8, 256(%0)\n\t"
+                     "vmovdqu %%ymm9, 288(%0)\n\t"
+                     "vmovdqu %%ymm10, 320(%0)\n\t"
+                     "vmovdqu %%ymm11, 352(%0)\n\t"
+                     "vmovdqu %%ymm12, 384(%0)\n\t"
+                     "vmovdqu %%ymm13, 416(%0)\n\t"
+                     "vmovdqu %%ymm14, 448(%0)\n\t"
+                     "vmovdqu %%ymm15, 480(%0)"
+                     :
+                     : "r"(registers)
+                     : "memory");
+    return all_bytes(registers, 16 * 32, 0);
+}
+
+[[gnu::noinline, gnu::no_sanitize("address")]] static bool registers_sse(void)
+{
+    __asm__ volatile("movdqu %%xmm0, 0(%0)\n\t"
+                     "movdqu %%xmm1, 16(%0)\n\t"
+                     "movdqu %%xmm2, 32(%0)\n\t"
+                     "movdqu %%xmm3, 48(%0)\n\t"
+                     "movdqu %%xmm4, 64(%0)\n\t"
+                     "movdqu %%xmm5, 80(%0)\n\t"
+                     "movdqu %%xmm6, 96(%0)\n\t"
+                     "movdqu %%xmm7, 112(%0)\n\t"
+                     "movdqu %%xmm8, 128(%0)\n\t"
+                     "movdqu %%xmm9, 144(%0)\n\t"
+                     "movdqu %%xmm10, 160(%0)\n\t"
+                     "movdqu %%xmm11, 176(%0)\n\t"
+                     "movdqu %%xmm12, 192(%0)\n\t"
+                     "movdqu %%xmm13, 208(%0)\n\t"
+                     "movdqu %%xmm14, 224(%0)\n\t"
+                     "movdqu %%xmm15, 240(%0)"
+                     :
+                     : "r"(registers)
+                     : "memory");
+    return all_bytes(registers, 16 * 16, 0);
+}
+
+#endif
+
+bool check_registers(void)
+{
+#if defined(CPU_X86_64)
+    // The branches use no vector register, so they come before the stores
+    // without changing what is stored.
+    if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw")) {
+        return registers_avx512();
+    }
+    if (__builtin_cpu_supports("avx")) {
+        return registers_avx();
+    }
+    return registers_sse();
+#else
+    return true;
+#endif
 }

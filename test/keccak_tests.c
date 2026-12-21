@@ -31,12 +31,7 @@ static uint8_t pattern[PATTERN_LEN];
 
 static bool unwritten(const uint8_t *bytes, size_t len)
 {
-    for (size_t i = 0; i < len; i++) {
-        if (bytes[i] != UNWRITTEN) {
-            return false;
-        }
-    }
-    return true;
+    return all_bytes(bytes, len, UNWRITTEN);
 }
 
 typedef void hash_function(uint8_t *out, size_t out_len, const uint8_t *in, size_t in_len);

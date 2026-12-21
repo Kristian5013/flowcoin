@@ -5,6 +5,8 @@
 #ifndef CPU_H
 #define CPU_H
 
+#include <stddef.h>
+
 // The architecture this build has optimized code for, if any. A build with
 // CPU_GENERIC defined has none: it holds only the portable code, as a
 // build for any other architecture does.
@@ -31,5 +33,34 @@ unsigned cpu_features(void);
 // supported; zero selects the portable code everywhere. Safe to call at
 // any time: every path computes the same results.
 void cpu_limit(unsigned features);
+
+// How many bytes of the stack cpu_wipe() clears.
+enum : size_t { CPU_WIPE_STACK = 65536 };
+
+// Clears what a computation on secrets leaves where the code that ran it
+// cannot reach: the stack that the functions it called worked on, and the
+// registers.
+//
+// The stack is cleared from the frame of the caller downwards,
+// CPU_WIPE_STACK bytes deep, which the stack has to have room for. So a
+// function calls this last, when the functions that did the work have
+// returned, and it has not let the compiler make them part of itself: the
+// variables of a function that was inlined into the caller lie in the
+// frame of the caller and stay.
+//
+// Of the registers, those are cleared that compiled code moves data
+// through and need not restore before it returns. On x86-64 these are the
+// vector registers in their full width, the mask registers and nine of
+// the general registers.
+//
+// On another architecture, and in a generic build, the registers are left
+// as they are, and so may be a few bytes at the top of that stack: this
+// needs code written for the architecture.
+//
+// CPU_WIPE_STACK is more than the code of this library uses when it is
+// compiled with optimization; the tests measure that. Compiled without,
+// the vector code of Keccak alone takes half a megabyte of stack, and
+// most of that stays as it was. Such a build is for debugging.
+void cpu_wipe(void);
 
 #endif

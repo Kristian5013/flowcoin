@@ -92,9 +92,10 @@ train.
   nothing between the source and the machine that the source does not
   spell out: no hidden call, allocation or initialization. Consensus code
   and constant-time cryptography both have to be read that closely. What
-  goes beyond the standard, vector instructions and their detection, is
-  confined to code that is compiled for one architecture and has a
-  portable equivalent.
+  goes beyond the standard is confined to code that is compiled for one
+  architecture: vector instructions and their detection, which have a
+  portable equivalent, and the clearing of registers, which C has no
+  words for.
 - The code lies flat in the repository root, one file per subsystem with
   its header, as in SQLite, zlib and OpenSSH. A subsystem is read from top
   to bottom in one place. Tests, known answers and benchmarks are in
@@ -104,6 +105,12 @@ train.
   share one description of the algorithm, the fastest that the processor
   supports is chosen when the program runs, and all of them return the
   same bytes.
+- Code that works with a secret takes the same steps and reads the same
+  memory whatever the secret is. Before it returns to its caller it clears
+  the registers and the stack it worked on, in one call that is written
+  in assembly. Clearing variables one by one would miss the copies that a
+  compiler keeps in registers and on the stack, which have no name in the
+  source.
 - A name starts with its module or its algorithm: `keccak_absorb`,
   `shake256`, `cpu_features`. There is no project prefix.
 - Assertions stay in release builds. An invariant that guards money is
