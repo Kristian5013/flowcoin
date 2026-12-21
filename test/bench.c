@@ -6,6 +6,7 @@
 #include "cpu.h"
 
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 
 static double seconds(void)
@@ -32,14 +33,14 @@ static double time_calls(void (*run)(void), unsigned long calls)
 
 void bench(const char *name, void (*run)(void), size_t items, size_t bytes)
 {
-    // Enough calls for a measurement to last about 50 ms.
+    // Enough calls for a measurement to last 50 ms, or one call where a
+    // call takes longer.
     unsigned long calls = 1;
-    while (time_calls(run, calls) < 0.005) {
-        calls *= 2;
-    }
-    calls *= 10;
-
     double best = time_calls(run, calls);
+    while (best < 0.05) {
+        calls *= 2;
+        best = time_calls(run, calls);
+    }
     for (int repeat = 0; repeat < 6; repeat++) {
         const double elapsed = time_calls(run, calls);
 
@@ -49,17 +50,32 @@ void bench(const char *name, void (*run)(void), size_t items, size_t bytes)
     }
 
     const double per_call = best / (double)calls;
-    printf("  %-34s %10.1f ns", name, per_call / (double)items * 1e9);
+    const double per_item = per_call / (double)items;
+    if (per_item < 1e-5) {
+        printf("  %-34s %10.1f ns", name, per_item * 1e9);
+    } else if (per_item < 1e-2) {
+        printf("  %-34s %10.2f us", name, per_item * 1e6);
+    } else {
+        printf("  %-34s %10.2f ms", name, per_item * 1e3);
+    }
     if (bytes != 0) {
         printf(" %9.1f MB/s", (double)bytes / per_call * 1e-6);
     }
     printf("\n");
 }
 
-// Benchmarks run once per level, like the tests. Pin the process to one
-// core for steady numbers, for example with taskset.
-int main(void)
+// Runs every benchmark, or only those whose name contains the argument,
+// once per level, like the tests. Pin the process to one core for steady
+// numbers, for example with taskset.
+int main(int argc, char **argv)
 {
+    static const struct {
+        const char *name;
+        void (*run)(void);
+    } benchmarks[] = {
+        {"keccak", bench_keccak},
+        {"slhdsa", bench_slhdsa},
+    };
     static const struct {
         const char *name;
         unsigned features;
@@ -68,6 +84,7 @@ int main(void)
         {"avx2", CPU_AVX2},
         {"avx512", CPU_AVX2 | CPU_AVX512},
     };
+    const char *filter = argc > 1 ? argv[1] : "";
 
     cpu_limit(~0u);
     const unsigned supported = cpu_features();
@@ -78,7 +95,11 @@ int main(void)
         }
         cpu_limit(levels[l].features);
         printf("%s\n", levels[l].name);
-        bench_keccak();
+        for (size_t b = 0; b < sizeof benchmarks / sizeof benchmarks[0]; b++) {
+            if (strstr(benchmarks[b].name, filter) != nullptr) {
+                benchmarks[b].run();
+            }
+        }
     }
     return 0;
 }

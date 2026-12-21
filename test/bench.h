@@ -10,10 +10,11 @@
 // Times `run` and prints a line with the time per item and, where bytes is
 // not zero, the throughput. One call of `run` processes `items` items,
 // `bytes` bytes in all. The time reported is the least of several
-// measurements, each of many calls.
+// measurements, each of as many calls as take 50 ms.
 void bench(const char *name, void (*run)(void), size_t items, size_t bytes);
 
-// One function per benchmark file, listed in main.c.
+// One function per benchmark file, listed in bench.c.
 void bench_keccak(void);
+void bench_slhdsa(void);
 
 #endif

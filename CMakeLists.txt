@@ -64,6 +64,7 @@ endif()
 set(core_sources
   cpu.c
   keccak.c
+  slhdsa.c
 )
 
 # A header is found next to the file that includes it. Code in other

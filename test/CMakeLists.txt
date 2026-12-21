@@ -7,6 +7,8 @@ set(test_sources
   bytes_tests.c
   cpu_tests.c
   keccak_tests.c
+  slhdsa_tests.c
+  slhdsa_parts_tests.c
 )
 
 # The tests look at what a function leaves on its stack by running it on a
@@ -26,5 +28,6 @@ add_test(NAME flowcoin_onefile COMMAND test_flowcoin_onefile)
 add_executable(bench_flowcoin
   bench.c
   keccak_bench.c
+  slhdsa_bench.c
 )
 target_link_libraries(bench_flowcoin PRIVATE flowcoin_core)

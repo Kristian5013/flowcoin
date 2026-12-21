@@ -11,5 +11,7 @@
 void test_bytes(void);
 void test_cpu(void);
 void test_keccak(void);
+void test_slhdsa(void);
+void test_slhdsa_parts(void);
 
 #endif

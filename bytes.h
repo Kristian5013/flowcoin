@@ -31,4 +31,18 @@ static inline void store64_le(uint8_t bytes[static 8], uint64_t value)
     bytes[7] = (uint8_t)(value >> 56);
 }
 
+static inline void store32_be(uint8_t bytes[static 4], uint32_t value)
+{
+    bytes[0] = (uint8_t)(value >> 24);
+    bytes[1] = (uint8_t)(value >> 16);
+    bytes[2] = (uint8_t)(value >> 8);
+    bytes[3] = (uint8_t)value;
+}
+
+static inline void store64_be(uint8_t bytes[static 8], uint64_t value)
+{
+    store32_be(bytes, (uint32_t)(value >> 32));
+    store32_be(bytes + 4, (uint32_t)value);
+}
+
 #endif
