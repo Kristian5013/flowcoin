@@ -32,10 +32,12 @@ enum : uint8_t {
 };
 
 // The domain separation bits of each family, least significant first,
-// with the first bit of the padding after them (FIPS 202, section 6).
+// with the first bit of the padding after them (FIPS 202, section 6, and
+// for cSHAKE SP 800-185, section 3.3).
 enum : uint8_t {
     SHAKE_SUFFIX = 0x1f,
     SHA3_SUFFIX = 0x06,
+    CSHAKE_SUFFIX = 0x04,
 };
 
 // What iota adds to the first lane in each round (FIPS 202, section 3.2.5).
@@ -1020,6 +1022,85 @@ void keccak_squeeze(struct keccak *sponge, uint8_t *out, size_t len)
         offset += available;
     }
     sponge->offset = (uint8_t)offset;
+}
+
+// KMAC256 is cSHAKE256 under the name "KMAC", and cSHAKE256 is the sponge
+// of SHAKE256 with other domain separation bits and a first block that
+// holds the name and the customization string (SP 800-185, sections 3.3
+// and 4.3). Lengths go into the sponge through the encodings below.
+
+// left_encode and right_encode (SP 800-185, section 2.3.1): a number in
+// the fewest bytes that hold it, the most significant first, with the
+// count of those bytes before them, or after them if `count_last`. Returns
+// how many bytes were written.
+static size_t keccak_encode(uint8_t out[static 9], uint64_t value, bool count_last)
+{
+    size_t count = 1;
+
+    while (count < 8 && value >> (8 * count) != 0) {
+        count++;
+    }
+    for (size_t i = 0; i < count; i++) {
+        out[(count_last ? 0 : 1) + i] = (uint8_t)(value >> (8 * (count - 1 - i)));
+    }
+    out[count_last ? count : 0] = (uint8_t)count;
+    return count + 1;
+}
+
+// Absorbs encode_string (section 2.3.2): the length of a string in bits,
+// then the string.
+static void keccak_absorb_string(struct keccak *sponge, const uint8_t *string, size_t len)
+{
+    uint8_t encoded[9];
+
+    assert((uint64_t)len <= UINT64_MAX / 8);
+    keccak_absorb(sponge, encoded, keccak_encode(encoded, (uint64_t)len * 8, false));
+    keccak_absorb(sponge, string, len);
+}
+
+// bytepad (section 2.3.3) puts the length of a block before a string and
+// zeros after it, up to the end of a block.
+static void keccak_bytepad_begin(struct keccak *sponge)
+{
+    uint8_t encoded[9];
+
+    keccak_absorb(sponge, encoded, keccak_encode(encoded, sponge->rate, false));
+}
+
+static void keccak_bytepad_end(struct keccak *sponge)
+{
+    static const uint8_t zeros[SHAKE256_RATE] = {0};
+
+    if (sponge->offset != 0) {
+        keccak_absorb(sponge, zeros, (size_t)sponge->rate - sponge->offset);
+    }
+}
+
+void kmac256_init(struct keccak *sponge, const uint8_t *key, size_t key_len,
+                  const uint8_t *custom, size_t custom_len)
+{
+    static const uint8_t name[4] = {'K', 'M', 'A', 'C'};
+
+    *sponge = (struct keccak){.rate = SHAKE256_RATE, .suffix = CSHAKE_SUFFIX};
+    keccak_bytepad_begin(sponge);
+    keccak_absorb_string(sponge, name, sizeof name);
+    keccak_absorb_string(sponge, custom, custom_len);
+    keccak_bytepad_end(sponge);
+    // The key is a block of its own, or several, before the message.
+    keccak_bytepad_begin(sponge);
+    keccak_absorb_string(sponge, key, key_len);
+    keccak_bytepad_end(sponge);
+}
+
+void kmac256_finish(struct keccak *sponge, uint8_t *out, size_t out_len)
+{
+    uint8_t encoded[9];
+
+    // The message ends with right_encode of the length of the output in
+    // bits.
+    assert((uint64_t)out_len <= UINT64_MAX / 8);
+    keccak_absorb(sponge, encoded, keccak_encode(encoded, (uint64_t)out_len * 8, true));
+    keccak_squeeze(sponge, out, out_len);
 }
 
 static void keccak_hash(uint8_t *out, size_t out_len, const uint8_t *in, size_t in_len,

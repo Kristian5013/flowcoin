@@ -3,7 +3,8 @@
 // file LICENSE or https://opensource.org/license/mit.
 
 // Known answers for keccak_tests.c, written by keccak_vectors.py from Python's
-// hashlib and a transcription of FIPS 202. Do not edit; run the script again.
+// hashlib, the samples of NIST for KMAC256 and transcriptions of FIPS 202 and
+// SP 800-185. Do not edit; run the script again.
 
 #ifndef TEST_KECCAK_VECTORS_H
 #define TEST_KECCAK_VECTORS_H
@@ -145,5 +146,86 @@ static const char sha3_256_sweep[] =
 static const char sha3_512_sweep[] =
     "20b85d88620520a5ea8c56fba34ddc5f97b14c22192a8710e782c22c2634bddf1daba6084ca1d004"
     "cd624489ed3713d45c848ca2f2177f3053571ffd0257cdfc";
+
+// The samples of KMAC256 that NIST publishes with SP 800-185, in hex.
+struct kmac256_vector {
+    const char *key;
+    const char *message;
+    const char *custom;
+    const char *output;
+};
+
+static const struct kmac256_vector kmac256_vectors[] = {
+    {"404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+     "00010203",
+     "4d7920546167676564204170706c69636174696f6e",
+     "20c570c31346f703c9ac36c61c03cb64c3970d0cfc787e9b79599d273a68d2f7f69d4cc3de9d104a"
+     "351689f27cf6f5951f0103f33f4f24871024d9c27773a8dd"},
+    {"404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+     "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324252627"
+     "28292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f"
+     "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f7071727374757677"
+     "78797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
+     "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7",
+     "",
+     "75358cf39e41494e949707927cee0af20a3ff553904c86b08f21cc414bcfd691589d27cf5e15369c"
+     "bbff8b9a4c2eb17800855d0235ff635da82533ec6b759b69"},
+    {"404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+     "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324252627"
+     "28292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f"
+     "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f7071727374757677"
+     "78797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
+     "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7",
+     "4d7920546167676564204170706c69636174696f6e",
+     "b58618f71f92e1d56c1b8c55ddd7cd188b97b4ca4d99831eb2699a837da2e4d970fbacfde50033ae"
+     "a585f1a2708510c32d07880801bd182898fe476876fc8965"},
+};
+
+// The sweep of KMAC256: SHAKE256 with 64 bytes of output over the outputs of
+// KMAC256_SWEEP cases. Case n has a key of 7n % 141 bytes, a customization
+// string of 11n % 136, a message of 13n % 280 and an output of 17n % 300: the
+// first bytes of the pattern, and its bytes from KMAC256_CUSTOM_AT and from
+// KMAC256_MESSAGE_AT on.
+enum : size_t {
+    KMAC256_SWEEP = 600,
+    KMAC256_CUSTOM_AT = 300,
+    KMAC256_MESSAGE_AT = 600,
+};
+
+static const char kmac256_sweep[] =
+    "cdaf864ac70a913dfe7bd84be8d1de0e5c957dc4c0f66e4ffd85b7ca40bdabc65735242cbb15499f"
+    "bc63ec8cc51f99f457ac6f959bddd00016ff1d02a9056747";
+
+// KMAC256 with a length on either side of 2^16 bits. The key, the customization
+// string and the message are the first bytes of the pattern, and `digest` is
+// SHAKE256 with 64 bytes of output of the output.
+struct kmac256_long {
+    size_t key_len;
+    size_t custom_len;
+    size_t message_len;
+    size_t out_len;
+    const char *digest;
+};
+
+static const struct kmac256_long kmac256_long[] = {
+    {8191, 0, 3, 64,
+     "61899214497e75ea0dda470de7c8cbd2c73ff9be3e231fe6e235dc6808b8b2cb9a501c52fd0f26e1"
+     "f14c35f3d112e99998caee88c5061b8049386351fe0ba4ee"},
+    {8192, 0, 3, 64,
+     "65ccd3bac59fb3970040a8fa0d74b52c9be32e69a995196a71bc7dd4df4823b2d452d5c4bb46cb6e"
+     "49f0b19d9050482d5d93bb30a8414c560471f041b2d67604"},
+    {32, 8191, 3, 64,
+     "2c55320552ca0ae1d78f1c1d9f4bc747d2171a40be0ddbcdb15d904d191104da33616868079bff5c"
+     "795f97e84c2a45152ddbf3c77efa42a327991b47b90b39ec"},
+    {32, 8192, 3, 64,
+     "961119ae522499e1c76e9b0073b4981ab72f32796e257577cdec0231c3cf5a602dd3e602f2e138c4"
+     "b9ba2587ff720a6fcee85b5d59cc9c3f0948ce6c31b6e085"},
+    {32, 20, 3, 8191,
+     "d59c036c7c15f5133bd60b4b0437f8f13ee5f388bfef926808733cf0c3a0a1565a95f1bbf9ff0dad"
+     "ea3528332dc3c85cc7fc5ac1d93bf2b2de8db0abaf37c197"},
+    {32, 20, 3, 8192,
+     "2f9fd3d551ca871bd4b0a1965919535cb80804044f471971756a8ac8ca9b7b30749c99297eda8eec"
+     "90d9c278f80c95021d07f30e2689b6999fcca0edef135d25"},
+};
 
 #endif

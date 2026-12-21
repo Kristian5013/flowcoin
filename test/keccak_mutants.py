@@ -1372,3 +1372,130 @@ for n, function in enumerate(("keccak_absorb", "keccak_squeeze")):
 SQUEEZING = "    assert(!sponge->squeezing);\n"
 add("keccak_absorb: squeezing not asserted", KC, K.sub(SQUEEZING, ""))
 add("keccak_absorb: squeezing asserted", KC, K.sub(SQUEEZING, "    assert(sponge->squeezing);\n"))
+
+# KMAC256: the encodings of lengths, the blocks before the message and the
+# length after it.
+
+UNREACHABLE = ("a number of 2^56 or more is the length in bits of 2^53 bytes, which no test can "
+               "bring, and this is what guards the shift of such a number")
+ENCODE = Region(KC, "static size_t keccak_encode(", "\n}\n")
+MORE = "while (count < 8 && value >> (8 * count) != 0) {"
+add("encode: one byte for any number", KC, ENCODE.sub(MORE, "while (false) {"))
+add("encode: two bytes at least", KC, ENCODE.sub("size_t count = 1;", "size_t count = 2;"))
+add("encode: a byte more than holds the number", KC,
+    ENCODE.sub(MORE, "while (count < 8 && value >> (8 * count - 8) != 0) {"))
+add("encode: a byte less from 2^15 on", KC,
+    ENCODE.sub(MORE, "while (count < 8 && value >> (8 * count + 1) != 0) {"))
+add("encode: at most seven bytes", KC, ENCODE.sub(MORE, MORE.replace("count < 8", "count < 7")),
+    UNREACHABLE)
+add("encode: no limit to the bytes", KC, ENCODE.sub(MORE, MORE.replace("count < 8 && ", "")),
+    UNREACHABLE)
+add("encode: the least significant byte first", KC,
+    ENCODE.sub("(uint8_t)(value >> (8 * (count - 1 - i)));", "(uint8_t)(value >> (8 * i));"))
+add("encode: the bytes one place down", KC,
+    ENCODE.sub("(uint8_t)(value >> (8 * (count - 1 - i)));",
+               "(uint8_t)(value >> (8 * (count - i)));"))
+add("encode: the count on the other side of the bytes", KC,
+    ENCODE.sub("out[(count_last ? 0 : 1) + i]", "out[(count_last ? 1 : 0) + i]"))
+add("encode: the count always first", KC,
+    ENCODE.sub("out[count_last ? count : 0] = (uint8_t)count;", "out[0] = (uint8_t)count;"))
+add("encode: the count always last", KC,
+    ENCODE.sub("out[count_last ? count : 0] = (uint8_t)count;", "out[count] = (uint8_t)count;"))
+add("encode: the count one more", KC,
+    ENCODE.sub("out[count_last ? count : 0] = (uint8_t)count;",
+               "out[count_last ? count : 0] = (uint8_t)(count + 1);"))
+add("encode: the count not written", KC,
+    ENCODE.drop("out[count_last ? count : 0] = (uint8_t)count;"))
+add("encode: the count not in the length", KC,
+    ENCODE.sub("return count + 1;", "return count;"))
+add("encode: a byte more in the length", KC, ENCODE.sub("return count + 1;", "return count + 2;"))
+
+STRING = Region(KC, "static void keccak_absorb_string(", "\n}\n")
+LENGTH = "keccak_absorb(sponge, encoded, keccak_encode(encoded, (uint64_t)len * 8, false));"
+add("string: its length in bytes", KC, STRING.sub(LENGTH, LENGTH.replace("len * 8", "len")))
+add("string: its length after its bytes of length", KC,
+    STRING.sub(LENGTH, LENGTH.replace("false", "true")))
+add("string: no length", KC, STRING.drop(LENGTH))
+add("string: no string", KC, STRING.drop("keccak_absorb(sponge, string, len);"))
+add("string: the string before its length", KC,
+    STRING.all(exchanged(LENGTH, "keccak_absorb(sponge, string, len);")))
+add("string: a byte less of it", KC,
+    STRING.sub("keccak_absorb(sponge, string, len);",
+               "keccak_absorb(sponge, string, len - (len != 0));"))
+add("string: its length not asserted", KC,
+    STRING.drop("assert((uint64_t)len <= UINT64_MAX / 8);"),
+    "a string of 2^61 bytes, whose length in bits has no 64 of them, cannot be had in a test")
+
+PAD = Region(KC, "static void keccak_bytepad_begin(", "void kmac256_init(")
+WIDTH = "keccak_absorb(sponge, encoded, keccak_encode(encoded, sponge->rate, false));"
+add("bytepad: the length of a block in bits", KC,
+    PAD.sub(WIDTH, WIDTH.replace("sponge->rate", "sponge->rate * 8")))
+add("bytepad: the length of a block of SHAKE128", KC,
+    PAD.sub(WIDTH, WIDTH.replace("sponge->rate", "SHAKE128_RATE")))
+add("bytepad: the length of a block after its count", KC,
+    PAD.sub(WIDTH, WIDTH.replace("false", "true")))
+add("bytepad: no length of a block", KC, PAD.drop(WIDTH))
+FILL = "if (sponge->offset != 0) {"
+ZEROS = "keccak_absorb(sponge, zeros, (size_t)sponge->rate - sponge->offset);"
+add("bytepad: a block of zeros after a full one", KC, PAD.sub(FILL, "if (true) {"))
+add("bytepad: no zeros", KC, PAD.sub(FILL, "if (false) {"))
+add("bytepad: zeros after a full block only", KC, PAD.sub(FILL, "if (sponge->offset == 0) {"))
+add("bytepad: a zero short", KC,
+    PAD.sub(ZEROS, ZEROS.replace("sponge->offset);", "sponge->offset - 1);")))
+add("bytepad: one zero", KC, PAD.sub(ZEROS, "keccak_absorb(sponge, zeros, 1);"))
+add("bytepad: zeros that are not", KC,
+    PAD.sub("static const uint8_t zeros[SHAKE256_RATE] = {0};",
+            "static const uint8_t zeros[SHAKE256_RATE] = {[SHAKE256_RATE - 1] = 1};"),
+    "the block that the zeros fill has at least the two bytes of its length and the two of an "
+    "empty string before them, so the last of 136 zeros is never among those taken")
+
+INIT = Region(KC, "void kmac256_init(", "\n}\n")
+START = "*sponge = (struct keccak){.rate = SHAKE256_RATE, .suffix = CSHAKE_SUFFIX};"
+NAME = "keccak_absorb_string(sponge, name, sizeof name);"
+CUSTOM = "keccak_absorb_string(sponge, custom, custom_len);"
+KEY = "keccak_absorb_string(sponge, key, key_len);"
+add("kmac: the bits of SHAKE at the end", KC,
+    INIT.sub(START, START.replace("CSHAKE_SUFFIX", "SHAKE_SUFFIX")))
+add("kmac: the bits of SHA-3 at the end", KC,
+    INIT.sub(START, START.replace("CSHAKE_SUFFIX", "SHA3_SUFFIX")))
+add("kmac: the blocks of SHAKE128", KC,
+    INIT.sub(START, START.replace("SHAKE256_RATE", "SHAKE128_RATE")))
+add("kmac: another name", KC, INIT.sub("{'K', 'M', 'A', 'C'}", "{'K', 'M', 'A', 'K'}"))
+add("kmac: a name of three letters", KC, INIT.sub(NAME, NAME.replace("sizeof name", "3")))
+add("kmac: no name", KC, INIT.sub(NAME, NAME.replace("sizeof name", "0")))
+add("kmac: the name left out", KC, INIT.drop(NAME))
+add("kmac: the customization string left out", KC, INIT.drop(CUSTOM))
+add("kmac: an empty customization string", KC,
+    INIT.sub(CUSTOM, CUSTOM.replace("custom_len", "0")))
+add("kmac: the customization string before the name", KC, INIT.all(exchanged(NAME, CUSTOM)))
+add("kmac: the key for the customization string", KC,
+    INIT.all(replaced((CUSTOM, "@"), (KEY, CUSTOM), ("@", KEY))))
+add("kmac: the key left out", KC, INIT.drop(KEY))
+add("kmac: an empty key", KC, INIT.sub(KEY, KEY.replace("key_len", "0")))
+add("kmac: the first block not begun", KC, INIT.drop("keccak_bytepad_begin(sponge);", 0, 2))
+add("kmac: the block of the key not begun", KC, INIT.drop("keccak_bytepad_begin(sponge);", 1, 2))
+add("kmac: the first block not filled", KC, INIT.drop("keccak_bytepad_end(sponge);", 0, 2))
+add("kmac: the block of the key not filled", KC, INIT.drop("keccak_bytepad_end(sponge);", 1, 2))
+add("kmac: the sponge not started", KC, INIT.drop(START))
+
+FINISH = Region(KC, "void kmac256_finish(", "\n}\n")
+ENDING = "keccak_absorb(sponge, encoded, keccak_encode(encoded, (uint64_t)out_len * 8, true));"
+add("kmac finish: the length before its count", KC,
+    FINISH.sub(ENDING, ENDING.replace("true", "false")))
+add("kmac finish: the length in bytes", KC,
+    FINISH.sub(ENDING, ENDING.replace("out_len * 8", "out_len")))
+add("kmac finish: any length, as an output without end has", KC,
+    FINISH.sub(ENDING, ENDING.replace("(uint64_t)out_len * 8", "0")))
+add("kmac finish: no length", KC, FINISH.drop(ENDING))
+add("kmac finish: a byte less of output", KC,
+    FINISH.sub("keccak_squeeze(sponge, out, out_len);",
+               "keccak_squeeze(sponge, out, out_len - (out_len != 0));"))
+add("kmac finish: no output", KC, FINISH.drop("keccak_squeeze(sponge, out, out_len);"))
+add("kmac finish: the length not asserted", KC,
+    FINISH.drop("assert((uint64_t)out_len <= UINT64_MAX / 8);"),
+    "an output of 2^61 bytes, whose length in bits has no 64 of them, cannot be had in a test")
+
+add("cSHAKE: the bits 00 and the padding one place up", KC,
+    K.sub("CSHAKE_SUFFIX = 0x04,", "CSHAKE_SUFFIX = 0x08,"))
+add("cSHAKE: the padding without the bits", KC,
+    K.sub("CSHAKE_SUFFIX = 0x04,", "CSHAKE_SUFFIX = 0x01,"))

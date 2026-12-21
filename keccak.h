@@ -11,7 +11,9 @@
 // Keccak as standardized in FIPS 202: the Keccak-f[1600] permutation, the
 // sponge built on it, and the four functions FlowCoin uses. SHAKE256 is
 // the hash of the chain and of SLH-DSA; SHAKE128, SHA3-256 and SHA3-512
-// are here because ML-KEM prescribes them.
+// are here because ML-KEM prescribes them. With them is KMAC256 of
+// SP 800-185, the keyed function that the keys of a connection are derived
+// with.
 //
 // Every function runs the fastest code the processor features in use allow
 // (see cpu.h) and returns the same bytes whichever code that is.
@@ -49,6 +51,21 @@ void keccak_absorb(struct keccak *sponge, const uint8_t *data, size_t len);
 // Squeezes the next len bytes of output. The first call ends the input;
 // the bytes produced do not depend on how they are split between calls.
 void keccak_squeeze(struct keccak *sponge, uint8_t *out, size_t len);
+
+// KMAC256 (SP 800-185, section 4): a hash under a key. kmac256_init starts
+// a sponge with the key and with a customization string, which names what
+// the output is for. The message is then absorbed by keccak_absorb, and
+// kmac256_finish ends it and writes the output. The length of the output
+// is part of what is hashed: another length gives other bytes from the
+// first on, and after kmac256_finish nothing more is absorbed or squeezed.
+//
+// With a secret for the key, a context for the message and a label for the
+// customization string, this is how SP 800-108 derives keys (section 4.4).
+//
+// key and custom may be null if their lengths are zero.
+void kmac256_init(struct keccak *sponge, const uint8_t *key, size_t key_len,
+                  const uint8_t *custom, size_t custom_len);
+void kmac256_finish(struct keccak *sponge, uint8_t *out, size_t out_len);
 
 // The whole function in one call, which is faster than the same work done
 // through a sponge. in may be null if in_len is zero. The input is read in

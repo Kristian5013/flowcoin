@@ -11,6 +11,10 @@ a transcription of FIPS 202 that derives the rotation offsets and round
 constants from their definitions instead of tabulating them. The
 transcription is itself checked against hashlib before it is used.
 
+hashlib has no KMAC256. Its answers are from a transcription of SP 800-185
+over the sponge of the first transcription, which is checked against the
+samples that NIST publishes for the function.
+
 Usage: keccak_vectors.py > keccak_vectors.h
 """
 
@@ -90,9 +94,100 @@ def sponge(rate, suffix, message, out_len):
     return out[:out_len]
 
 
+def left_encode(x):
+    """SP 800-185, section 2.3.1."""
+    n = max(1, (x.bit_length() + 7) // 8)
+    return bytes([n]) + x.to_bytes(n, "big")
+
+
+def right_encode(x):
+    """SP 800-185, section 2.3.1."""
+    n = max(1, (x.bit_length() + 7) // 8)
+    return x.to_bytes(n, "big") + bytes([n])
+
+
+def encode_string(s):
+    """SP 800-185, section 2.3.2."""
+    return left_encode(8 * len(s)) + s
+
+
+def bytepad(x, w):
+    """SP 800-185, section 2.3.3."""
+    z = left_encode(w) + x
+    return z + bytes(-len(z) % w)
+
+
+def cshake256(x, out_len, n, s):
+    """SP 800-185, section 3.3, where N and S are not both empty."""
+    assert n or s
+    return sponge(136, 0x04, bytepad(encode_string(n) + encode_string(s), 136) + x, out_len)
+
+
+def kmac256(k, x, out_len, s):
+    """SP 800-185, section 4.3.1."""
+    new_x = bytepad(encode_string(k), 136) + x + right_encode(8 * out_len)
+    return cshake256(new_x, out_len, b"KMAC", s)
+
+
+# The samples of KMAC256 that NIST publishes with SP 800-185 (samples 4, 5
+# and 6 of KMAC_samples.pdf): the key, the message, the customization string
+# and the output.
+NIST_KMAC_KEY = bytes(range(0x40, 0x60))
+NIST_KMAC256 = [
+    (NIST_KMAC_KEY, bytes(range(4)), b"My Tagged Application",
+     "20c570c31346f703c9ac36c61c03cb64c3970d0cfc787e9b79599d273a68d2f7"
+     "f69d4cc3de9d104a351689f27cf6f5951f0103f33f4f24871024d9c27773a8dd"),
+    (NIST_KMAC_KEY, bytes(range(200)), b"",
+     "75358cf39e41494e949707927cee0af20a3ff553904c86b08f21cc414bcfd691"
+     "589d27cf5e15369cbbff8b9a4c2eb17800855d0235ff635da82533ec6b759b69"),
+    (NIST_KMAC_KEY, bytes(range(200)), b"My Tagged Application",
+     "b58618f71f92e1d56c1b8c55ddd7cd188b97b4ca4d99831eb2699a837da2e4d9"
+     "70fbacfde50033aea585f1a2708510c32d07880801bd182898fe476876fc8965"),
+]
+
+# How many cases the sweep of KMAC256 has, and where in the pattern the
+# customization string and the message of a case begin. The key is the
+# first bytes of the pattern.
+KMAC_SWEEP = 600
+KMAC_CUSTOM_AT = 300
+KMAC_MESSAGE_AT = 600
+
+# Cases with a length on either side of 2^16 bits, where its encoding grows
+# by a byte: the lengths of the key, the customization string, the message
+# and the output. All three inputs are the first bytes of the pattern.
+KMAC_LONG = [
+    (8191, 0, 3, 64),
+    (8192, 0, 3, 64),
+    (32, 8191, 3, 64),
+    (32, 8192, 3, 64),
+    (32, 20, 3, 8191),
+    (32, 20, 3, 8192),
+]
+
+
 def pattern(length):
     """The message every test hashes a prefix of."""
     return bytes((167 * i + 13) & 0xff for i in range(length))
+
+
+def kmac_sweep_lengths(n):
+    """The lengths of the key, the customization string, the message and the
+    output in case n of the sweep. Each goes through its range at a pace of
+    its own: a key and a string up to where they fill their block and
+    beyond, a message and an output up to past two blocks."""
+    return 7 * n % 141, 11 * n % 136, 13 * n % 280, 17 * n % 300
+
+
+def kmac_sweep():
+    """One digest over the outputs of every case of the sweep."""
+    source = pattern(KMAC_MESSAGE_AT + 280)
+    outputs = hashlib.shake_256()
+    for n in range(KMAC_SWEEP):
+        key_len, custom_len, message_len, out_len = kmac_sweep_lengths(n)
+        outputs.update(kmac256(source[:key_len],
+                               source[KMAC_MESSAGE_AT:KMAC_MESSAGE_AT + message_len], out_len,
+                               source[KMAC_CUSTOM_AT:KMAC_CUSTOM_AT + custom_len]))
+    return outputs.digest(64)
 
 
 FUNCTIONS = {
@@ -132,18 +227,31 @@ def c_string(name, data):
     return f"static const char {name}[] =\n    {body};\n"
 
 
+def c_fields(fields):
+    """The initializer of a structure whose members are strings of hex
+    digits."""
+    def literals(text):
+        lines = [text[i:i + 80] for i in range(0, len(text), 80)] or [""]
+        return "\n     ".join(f'"{line}"' for line in lines)
+
+    return "    {" + ",\n     ".join(literals(field) for field in fields) + "},"
+
+
 def main():
     for rate, suffix, reference in ((136, 0x1f, hashlib.shake_256), (168, 0x1f, hashlib.shake_128)):
         for length in (0, 1, rate - 1, rate, rate + 1, 500):
             expected = reference(pattern(length)).digest(400)
             assert sponge(rate, suffix, pattern(length), 400) == expected
+    for key, message, custom, output in NIST_KMAC256:
+        assert kmac256(key, message, len(output) // 2, custom).hex() == output
 
     print("// Copyright (c) 2026 Kristian Pilatovich")
     print("// Distributed under the MIT software license, see the accompanying")
     print("// file LICENSE or https://opensource.org/license/mit.")
     print()
     print("// Known answers for keccak_tests.c, written by keccak_vectors.py from Python's")
-    print("// hashlib and a transcription of FIPS 202. Do not edit; run the script again.")
+    print("// hashlib, the samples of NIST for KMAC256 and transcriptions of FIPS 202 and")
+    print("// SP 800-185. Do not edit; run the script again.")
     print()
     print("#ifndef TEST_KECCAK_VECTORS_H")
     print("#define TEST_KECCAK_VECTORS_H")
@@ -181,6 +289,51 @@ def main():
     print("// length n is n % (2 * rate + 5) bytes long.")
     for name in FUNCTIONS:
         print(c_string(f"{name}_sweep", sweep(name)))
+    print("// The samples of KMAC256 that NIST publishes with SP 800-185, in hex.")
+    print("struct kmac256_vector {")
+    print("    const char *key;")
+    print("    const char *message;")
+    print("    const char *custom;")
+    print("    const char *output;")
+    print("};")
+    print()
+    print("static const struct kmac256_vector kmac256_vectors[] = {")
+    for key, message, custom, output in NIST_KMAC256:
+        print(c_fields([key.hex(), message.hex(), custom.hex(), output]))
+    print("};")
+    print()
+    print("// The sweep of KMAC256: SHAKE256 with 64 bytes of output over the outputs of")
+    print("// KMAC256_SWEEP cases. Case n has a key of 7n % 141 bytes, a customization")
+    print("// string of 11n % 136, a message of 13n % 280 and an output of 17n % 300: the")
+    print("// first bytes of the pattern, and its bytes from KMAC256_CUSTOM_AT and from")
+    print("// KMAC256_MESSAGE_AT on.")
+    print("enum : size_t {")
+    print(f"    KMAC256_SWEEP = {KMAC_SWEEP},")
+    print(f"    KMAC256_CUSTOM_AT = {KMAC_CUSTOM_AT},")
+    print(f"    KMAC256_MESSAGE_AT = {KMAC_MESSAGE_AT},")
+    print("};")
+    print()
+    print(c_string("kmac256_sweep", kmac_sweep()))
+    print("// KMAC256 with a length on either side of 2^16 bits. The key, the customization")
+    print("// string and the message are the first bytes of the pattern, and `digest` is")
+    print("// SHAKE256 with 64 bytes of output of the output.")
+    print("struct kmac256_long {")
+    print("    size_t key_len;")
+    print("    size_t custom_len;")
+    print("    size_t message_len;")
+    print("    size_t out_len;")
+    print("    const char *digest;")
+    print("};")
+    print()
+    print("static const struct kmac256_long kmac256_long[] = {")
+    source = pattern(8192)
+    for key_len, custom_len, message_len, out_len in KMAC_LONG:
+        output = kmac256(source[:key_len], source[:message_len], out_len, source[:custom_len])
+        lengths = f"{key_len}, {custom_len}, {message_len}, {out_len}"
+        print(c_fields([hashlib.shake_256(output).hexdigest(64)]).replace("{", "{" + lengths +
+                                                                           ",\n     "))
+    print("};")
+    print()
     print("#endif")
 
 
