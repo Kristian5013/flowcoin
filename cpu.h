@@ -18,7 +18,7 @@
 // path has a portable equivalent that returns the same results, so the
 // features in use change speed and nothing else.
 enum cpu_feature : unsigned {
-    // x86-64: AVX2 together with BMI1 and BMI2.
+    // x86-64: AVX2 together with BMI1, BMI2 and POPCNT.
     CPU_AVX2 = 1u << 0,
     // x86-64: AVX-512 F, VL, BW and DQ, on a processor that has all of
     // CPU_AVX2 as well.
