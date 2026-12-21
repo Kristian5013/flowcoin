@@ -137,16 +137,71 @@ One graphics card cannot train a large model in a useful time; thousands
 of them can. Work that secures a ledger and leaves a trained model behind
 is worth more than work that leaves nothing.
 
+The model has no fixed size. It starts small and grows with the training
+that went into it: the number of its parameters follows the number of
+training tokens that the blocks record as verified, so a model is never
+larger than the work behind it. It grows in small steps, a layer or 64 of
+width at a time, and the weights that a step adds are zero: the model
+computes after a step what it computed before it, and the training goes
+on from there.
+
+Not decided yet:
+
+- Who verifies a contribution to the training, and what keeps those who
+  verify from agreeing with those who train.
+- What protects the order of the blocks when the proof of work earns a
+  tenth of the coins: the reward of the miners is what an attacker has to
+  outspend.
+- How many tokens stand for a parameter, which sizes the model passes
+  through, and where its growth ends.
+- What the model is trained on.
+
+## Training and inference
+
 Training and inference run on FlowCoin's own kernel: code in this
 repository, as every primitive is, and not llama.cpp, vLLM or another
 engine. What the network computes is part of what the nodes agree on, and
 that is not left to a project that others maintain.
 
-Two things are not decided yet. One is who verifies a contribution to the
-training, and what keeps those who verify from agreeing with those who
-train. The other is what protects the order of the blocks when the proof
-of work earns a tenth of the coins: the reward of the miners is what an
-attacker has to outspend.
+Every machine computes the same bytes. A contribution to the training is
+checked by computing it again, and the nodes agree on a model only if each
+of them arrives at the same one. A result that differed in its last bit
+from one graphics card to the next would divide them. So every operation
+of the kernel has one result, defined to the bit, and whatever runs it
+returns that result.
+
+- The weights, and what they are multiplied with, are numbers in NVFP4:
+  elements of four bits in blocks of sixteen, each block with a scale of
+  one byte. It is the format that the tensor cores of the RTX 50 graphics
+  cards multiply, and at four and a half bits for a weight it is what
+  lets the memory of such a card hold a large model.
+- A product of matrices is a sum of integers. Every NVFP4 value is an
+  integer times a power of two, so the products of values add up exactly.
+  Nothing is rounded until a sum is complete, there is no order of
+  additions in which two machines could differ, and a card may add in
+  whatever order is fastest for it. A sum of floats offers none of this:
+  its result depends on the order, and on whether a multiplication is
+  fused with the addition that follows it, which no standard for graphics
+  cards settles.
+- A tensor core returns the exact sum of the 64 products of one
+  instruction only while the scales of their four blocks lie close
+  together. Beyond that it cuts the sum off in a way that is documented
+  nowhere and was found by measurement. So a matrix keeps the scales of
+  every four blocks within one exponent of each other, and the
+  instruction is never asked for a sum that it would not return exactly.
+- Whatever else the kernel computes is defined in the same way: in
+  integers, or in the operations on floats that every card rounds
+  correctly, which are addition, subtraction and multiplication, taken in
+  one fixed order. Division, square roots and exponentials are rounded
+  differently from card to card and are not left to them.
+- The code for the processor is the definition. It is portable C that
+  computes in integers, and what a graphics card computes is right if it
+  is what that code computes.
+- No vendor is assumed. The cards of the RTX 50 series are driven through
+  NVIDIA's driver, by code in its assembly language that is kept in this
+  repository, since their tensor cores are reached in no other way. Every
+  other card is driven through Vulkan, which the drivers of all vendors
+  implement.
 
 ## Code
 
