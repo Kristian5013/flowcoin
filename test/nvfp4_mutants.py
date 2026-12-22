@@ -2,8 +2,13 @@
 # Distributed under the MIT software license, see the accompanying
 # file LICENSE or https://opensource.org/license/mit.
 
-"""The mutants of nvfp4 for mutate.py: nvfp4.c, changed mechanically, and
-the numbers of the format in nvfp4.h."""
+"""The mutants of nvfp4 for mutate.py: the code of nvfp4.c for the
+processor, changed mechanically, and the numbers of the format in nvfp4.h.
+The code for a graphics card has its own in nvfp4_card_mutants.py.
+
+None of these is caught on a card, so the tests may as well leave the cards
+alone, which FLOWCOIN_CARDS=0 in the environment tells them to: a run then
+takes a fraction of the time."""
 
 import mutate
 
@@ -377,7 +382,8 @@ for line, change in (
         ("__m256i codes[2] = {zero, zero};", "2 -> 3")):
     EQUIVALENT.append((line, change, "a larger array"))
 
-mutate.mechanical("nvfp4.c", STAGES, SUITES, NAMES, EQUIVALENT)
+mutate.mechanical("nvfp4.c", STAGES, SUITES, NAMES, EQUIVALENT,
+                  end="// The product on a card.")
 
 # The numbers of the format.
 HEADER = mutate.Region("nvfp4.h")

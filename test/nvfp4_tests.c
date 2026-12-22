@@ -12,6 +12,8 @@
 #include "suites.h"
 
 #include <assert.h>
+#include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -965,6 +967,686 @@ static void test_stack(void)
 
 #endif
 
+// On a card.
+
+enum : size_t {
+    // The most vectors that the two matrices of a product have where their
+    // numbers are tried one after another: more than the tiles of two
+    // blocks on either side.
+    CARD_ROWS_A = 129,
+    CARD_ROWS_B = 81,
+    // The longest of their vectors where there are that many: the floats
+    // of such a matrix are drawn from five bytes each.
+    CARD_LENGTH = 832,
+    // The tiles of the product that has a tile for each place in one, and
+    // the most sums of a product on a card, which are its sums.
+    CARD_TILES_A = 32,
+    CARD_TILES_B = 16,
+    CARD_SUMS = 32 * CARD_TILES_A * 16 * CARD_TILES_B,
+};
+
+static_assert(5 * CARD_ROWS_A * CARD_LENGTH <= STREAM_MAX);
+static_assert(CARD_ROWS_A * CARD_ROWS_B <= CARD_SUMS);
+
+static struct slot third;
+// What the processor computes, and what a card does: its results lie
+// between numbers that hold UNWRITTEN in every byte, as many before them
+// as GUARD says and at least as many after them.
+static int64_t wide_sums[CARD_SUMS];
+static float wide_product[CARD_SUMS];
+static int64_t card_sums[GUARD + CARD_SUMS + GUARD];
+static float card_floats[GUARD + CARD_SUMS + GUARD];
+
+// Whether the bytes around `len` bytes that begin `before` bytes into an
+// array of `all` bytes are as they were.
+static bool around_holds(const void *array, size_t before, size_t len, size_t all)
+{
+    const uint8_t *const bytes = array;
+
+    return all_bytes(bytes, before, UNWRITTEN) &&
+           all_bytes(bytes + before + len, all - before - len, UNWRITTEN);
+}
+
+// The two products of two matrices on a card, set against those of the
+// processor. A matrix is put on the card and fetched back as it was. The
+// card writes its results into the middle of a piece of memory, and
+// nothing beside them.
+static void card_multiply_checked(struct card *card, const struct nvfp4 *a,
+                                  const struct nvfp4 *b)
+{
+    const size_t count = a->rows * b->rows;
+    const size_t sums_bytes = (GUARD + count + GUARD) * sizeof(int64_t);
+    const size_t floats_bytes = (GUARD + count + GUARD) * sizeof(float);
+    struct nvfp4_card on_a = {.rows = SIZE_MAX, .length = SIZE_MAX, .exponent = INT_MAX};
+    struct nvfp4_card on_b = on_a;
+    struct card_memory out = {0};
+
+    assert(count <= CARD_SUMS);
+    nvfp4_sums(wide_sums, a, b);
+    nvfp4_product(wide_product, a, b);
+    if (!card_allocate(card, &on_a.memory, nvfp4_card_bytes(a->rows, a->length)) ||
+        !card_allocate(card, &on_b.memory, nvfp4_card_bytes(b->rows, b->length)) ||
+        !card_allocate(card, &out, sums_bytes)) {
+        CHECK(false);
+        return;
+    }
+    CHECK(nvfp4_card_put(card, &on_a, a));
+    CHECK(nvfp4_card_put(card, &on_b, b));
+    CHECK(on_a.rows == a->rows && on_a.length == a->length && on_a.exponent == a->exponent);
+    CHECK(on_b.rows == b->rows && on_b.length == b->length && on_b.exponent == b->exponent);
+
+    struct nvfp4 *const back = shape(&third, a->rows, a->length);
+
+    back->exponent = INT_MAX;
+    CHECK(nvfp4_card_get(card, back, &on_a));
+    CHECK(guards_hold(&third) && back->exponent == a->exponent);
+    CHECK(memcmp(third.elements, a->elements, nvfp4_elements_bytes(a->rows, a->length)) == 0);
+    CHECK(memcmp(third.scales, a->scales, nvfp4_scales_bytes(a->rows, a->length)) == 0);
+
+    memset(card_sums, UNWRITTEN, sums_bytes);
+    CHECK(card_write(card, out, card_sums, sums_bytes));
+    CHECK(nvfp4_card_sums(card, card_part(out, GUARD * sizeof(int64_t), count * sizeof(int64_t)),
+                          &on_a, &on_b));
+    CHECK(card_read(card, card_sums, out, sums_bytes));
+    CHECK(around_holds(card_sums, GUARD * sizeof(int64_t), count * sizeof(int64_t), sums_bytes));
+    CHECK(memcmp(card_sums + GUARD, wide_sums, count * sizeof(int64_t)) == 0);
+
+    memset(card_floats, UNWRITTEN, floats_bytes);
+    CHECK(card_write(card, out, card_floats, floats_bytes));
+    CHECK(nvfp4_card_product(card, card_part(out, GUARD * sizeof(float), count * sizeof(float)),
+                             &on_a, &on_b));
+    CHECK(card_read(card, card_floats, out, floats_bytes));
+    CHECK(around_holds(card_floats, GUARD * sizeof(float), count * sizeof(float),
+                       floats_bytes));
+    CHECK(memcmp(card_floats + GUARD, wide_product, count * sizeof(float)) == 0);
+
+    card_free(card, out);
+    card_free(card, on_b.memory);
+    card_free(card, on_a.memory);
+    CHECK(card->failure == 0);
+}
+
+// The products of the model, whose digests are compared with what the card
+// itself returned.
+static void test_card_products(struct card *card)
+{
+    for (size_t c = 0; c < COUNT(nvfp4_multiplied); c++) {
+        const struct nvfp4_multiplied *const multiplied = &nvfp4_multiplied[c];
+        const struct nvfp4_matrix *const left = &nvfp4_matrices[multiplied->a];
+        const struct nvfp4_matrix *const right = &nvfp4_matrices[multiplied->b];
+        const struct nvfp4 *const a =
+            draw_matrix(&first, left->number, left->rows, left->length);
+        const struct nvfp4 *const b =
+            draw_matrix(&second, right->number, right->rows, right->length);
+        const size_t count = a->rows * b->rows;
+
+        card_multiply_checked(card, a, b);
+        check_sums_digest(card_sums + GUARD, count, multiplied->sums);
+        check_floats_digest(card_floats + GUARD, count, multiplied->product);
+    }
+}
+
+// The largest sums, which are also the longest that a card adds as floats,
+// and the sums of nothing.
+static void test_card_largest(struct card *card)
+{
+    for (size_t c = 0; c < COUNT(nvfp4_largest); c++) {
+        const struct nvfp4_largest *const largest = &nvfp4_largest[c];
+        const struct nvfp4 *const a = largest_matrix(&first, largest->a_rows, largest->length,
+                                                     largest->a_code, largest->a_scales);
+        const struct nvfp4 *const b = largest_matrix(&second, largest->b_rows, largest->length,
+                                                     largest->b_code, largest->b_scales);
+        bool same = true;
+
+        card_multiply_checked(card, a, b);
+        for (size_t i = 0; i < a->rows * b->rows; i++) {
+            same &= card_sums[GUARD + i] == largest->sum &&
+                    bits_of(card_floats[GUARD + i]) == largest->product;
+        }
+        CHECK(same);
+    }
+}
+
+// A vector whose sum with another like it leaves the floats of a card: a
+// group under the largest scale, and one under a small scale.
+static void set_wide(struct slot *slot, size_t row)
+{
+    static const uint8_t scales[] = {0x7e, 0x7e, 0x7e, 0x7e, 0x09, 0x09, 0x09, 0x09};
+    const size_t length = slot->matrix.length;
+
+    assert(length == NVFP4_BLOCK * sizeof scales);
+    memset(slot->elements + nvfp4_elements_bytes(row, length), 0x77, length / 2);
+    memcpy(slot->scales + nvfp4_scales_bytes(row, length), scales, sizeof scales);
+}
+
+// One sum in a warp that is not exact as a float, and zeros beside it. The
+// product has a tile for each place of that sum in a tile, so each thread
+// of a warp is once the only one whose sums need the integers, with each
+// of its sixteen pairs.
+static void test_card_single(struct card *card)
+{
+    enum : size_t { A_ROWS = 32 * CARD_TILES_A, B_ROWS = 16 * CARD_TILES_B, LENGTH = 128 };
+    // 64 products of 12 * 14 with itself, 28 places up, and 64 of 12 * 9
+    // with itself.
+    const int64_t wide = INT64_C(484884628595712);
+    struct nvfp4 *const a = shape(&first, A_ROWS, LENGTH);
+    struct nvfp4 *const b = shape(&second, B_ROWS, LENGTH);
+    bool same = true;
+
+    static_assert(64 * (12 * 14 * 12 * 14) * (INT64_C(1) << 28) + 64 * (12 * 9 * 12 * 9) ==
+                  INT64_C(484884628595712));
+    memset(first.elements, 0, nvfp4_elements_bytes(A_ROWS, LENGTH));
+    memset(first.scales, 0, nvfp4_scales_bytes(A_ROWS, LENGTH));
+    memset(second.elements, 0, nvfp4_elements_bytes(B_ROWS, LENGTH));
+    memset(second.scales, 0, nvfp4_scales_bytes(B_ROWS, LENGTH));
+    for (size_t tile = 0; tile < CARD_TILES_A; tile++) {
+        set_wide(&first, 32 * tile + tile);
+    }
+    for (size_t tile = 0; tile < CARD_TILES_B; tile++) {
+        set_wide(&second, 16 * tile + tile);
+    }
+    card_multiply_checked(card, a, b);
+    for (size_t row = 0; row < A_ROWS; row++) {
+        for (size_t column = 0; column < B_ROWS; column++) {
+            const bool both = row % 32 == row / 32 && column % 16 == column / 16;
+
+            same &= card_sums[GUARD + row * B_ROWS + column] == (both ? wide : 0);
+        }
+    }
+    CHECK(same);
+}
+
+// Makes `code` the first element of a block of a vector, under a scale.
+// The other elements of the block stay as they are: zeros here.
+static void set_first(struct slot *slot, size_t row, size_t block, uint8_t code, uint8_t scale)
+{
+    const size_t length = slot->matrix.length;
+
+    slot->elements[nvfp4_elements_bytes(row, length) + block * (NVFP4_BLOCK / 2)] = code;
+    slot->scales[nvfp4_scales_bytes(row, length) + block] = scale;
+}
+
+// The vector of the 32 and the vector of the sixteen of a warp whose sum
+// is pair `pair` of a thread. A thread has the two words `quarter` of the
+// vectors `vector` of each eight, and sixteen pairs: by the half of the 32,
+// by the half of the sixteen, and by the four results of an instruction.
+static size_t pair_row(size_t vector, size_t pair)
+{
+    return vector + 16 * (pair / 8) + 8 * (pair % 4 / 2);
+}
+
+static size_t pair_column(size_t quarter, size_t pair)
+{
+    return 2 * quarter + 8 * (pair / 4 % 2) + pair % 2;
+}
+
+// What happens to a pair of a thread in test_card_pairs.
+enum : size_t {
+    // It gets a sum below the last place of its float, and is the only
+    // pair of its warp whose sum is not exact.
+    PAIR_ALONE,
+    // The same, to that pair of every thread of the warp at a time.
+    PAIR_EVERY,
+    // The same after a sum of one last place, added or taken away, by
+    // which its float is the only one of the warp that is not as the
+    // others are.
+    PAIR_ABOVE,
+    PAIR_BELOW,
+    // It gets a sum of one last place, and the three other pairs of its
+    // instruction in its thread get the small one.
+    PAIR_BESIDE,
+    PAIR_KINDS,
+};
+
+// The sixteen pairs of a thread are told apart, and so are the threads of
+// a warp. After the first group every pair of a product holds the same
+// float. Then a pair gets a sum below the last place of that float, which
+// sends its warp to the integers. A program that took the float or the
+// result of another pair for this pair's would send the warp as well on
+// nearly any numbers, and return the same sums. On these it would not:
+//
+// - The pair is alone. Its sum rounded down is the float as it was, and
+//   so is the sum of any other pair rounded up.
+// - Every thread of the warp has that pair at a time: a comparison that
+//   is turned around finds no thread whose sum is exact.
+// - The float of the pair is one last place below every other, or above.
+//   With another float in place of its own in one of its two sums, the
+//   two come out the same.
+// - The pair gets one last place, which its float takes, and the three
+//   other pairs of its instruction get the small sum. With the result of
+//   that pair in place of their own, their sums are exact.
+static void test_card_pairs(struct card *card)
+{
+    enum : size_t {
+        TILES = 8,
+        A_ROWS = 32 * TILES,
+        B_ROWS = 16 * TILES,
+        LENGTH = 3 * NVFP4_GROUP,
+        PAIRS = 16,
+        CASES = PAIR_KINDS * PAIRS,
+    };
+    // Elements: a half, four, and six twice in a byte. Scales: two of
+    // mantissa 8 whose product is thirteen places up.
+    enum : uint8_t { HALF = 1, FOUR = 6, MINUS = 8, SIXES = 0x77, ROW = 0x40, COLUMN = 0x38 };
+    // The sum of the first group: 64 products of 12 * 14 with itself, 28
+    // places up. Its float has 2^25 for its last place, which is a product
+    // of 8 * 8 with itself, and the sum that does not fit is one of 1 * 8
+    // with itself.
+    const int64_t whole = INT64_C(441) << 40;
+    const int64_t place = INT64_C(1) << 25;
+    const int64_t small = INT64_C(1) << 19;
+    // What the pair comes to, and how many sums of its warp are not the
+    // whole and how many are the whole and the small sum.
+    const int64_t pair_sums[PAIR_KINDS] = {
+        [PAIR_ALONE] = whole + small,          [PAIR_EVERY] = whole + small,
+        [PAIR_ABOVE] = whole + place + small,  [PAIR_BELOW] = whole - place + small,
+        [PAIR_BESIDE] = whole + place,
+    };
+    static const size_t changed[PAIR_KINDS] = {
+        [PAIR_ALONE] = 1, [PAIR_EVERY] = 32, [PAIR_ABOVE] = 1, [PAIR_BELOW] = 1, [PAIR_BESIDE] = 4,
+    };
+    static const size_t smalls[PAIR_KINDS] = {
+        [PAIR_ALONE] = 1, [PAIR_EVERY] = 32, [PAIR_ABOVE] = 0, [PAIR_BELOW] = 0, [PAIR_BESIDE] = 3,
+    };
+
+    static_assert(64 * (12 * 14 * 12 * 14) * (INT64_C(1) << 28) == INT64_C(441) << 40);
+    static_assert((INT64_C(441) << 40) >> 48 == 1 && 48 - 23 == 25);
+    static_assert(((8 * 8) * (8 * 8)) << 13 == 1 << 25 && ((1 * 8) * (1 * 8)) << 13 == 1 << 19);
+    static_assert(CASES % TILES == 0);
+
+    // A product has a case in each tile of the first matrix, with another
+    // tile of the second from product to product, so that every warp of a
+    // block comes to them. The small sum comes with the second group, and
+    // where a last place comes before it, with the third.
+    for (size_t done = 0; done < CASES; done += TILES) {
+        struct nvfp4 *const a = shape(&first, A_ROWS, LENGTH);
+        struct nvfp4 *const b = shape(&second, B_ROWS, LENGTH);
+        bool same = true;
+
+        memset(first.elements, 0, nvfp4_elements_bytes(A_ROWS, LENGTH));
+        memset(first.scales, 0, nvfp4_scales_bytes(A_ROWS, LENGTH));
+        memset(second.elements, 0, nvfp4_elements_bytes(B_ROWS, LENGTH));
+        memset(second.scales, 0, nvfp4_scales_bytes(B_ROWS, LENGTH));
+        for (size_t row = 0; row < A_ROWS; row++) {
+            memset(first.elements + nvfp4_elements_bytes(row, LENGTH), SIXES, NVFP4_GROUP / 2);
+            memset(first.scales + nvfp4_scales_bytes(row, LENGTH), NVFP4_SCALE_MAX, 4);
+        }
+        for (size_t row = 0; row < B_ROWS; row++) {
+            memset(second.elements + nvfp4_elements_bytes(row, LENGTH), SIXES, NVFP4_GROUP / 2);
+            memset(second.scales + nvfp4_scales_bytes(row, LENGTH), NVFP4_SCALE_MAX, 4);
+        }
+        for (size_t tile = 0; tile < TILES; tile++) {
+            const size_t kind = (done + tile) / PAIRS;
+            const size_t pair = (done + tile) % PAIRS;
+            const size_t rows = 32 * tile;
+            const size_t columns = 16 * ((tile + done / TILES) % TILES);
+            const size_t vector = (done + tile) % 8;
+            const size_t quarter = (done + tile) / 8 % 4;
+            const size_t row = rows + pair_row(vector, pair);
+            const size_t column = columns + pair_column(quarter, pair);
+
+            switch (kind) {
+            case PAIR_ALONE:
+                set_first(&first, row, 4, HALF, ROW);
+                set_first(&second, column, 4, HALF, COLUMN);
+                break;
+            case PAIR_EVERY:
+                for (size_t thread = 0; thread < 32; thread++) {
+                    set_first(&first, rows + pair_row(thread / 4, pair), 4, HALF, ROW);
+                    set_first(&second, columns + pair_column(thread % 4, pair), 4, HALF, COLUMN);
+                }
+                break;
+            case PAIR_ABOVE:
+            case PAIR_BELOW:
+                set_first(&first, row, 4, FOUR, ROW);
+                set_first(&second, column, 4, kind == PAIR_BELOW ? FOUR | MINUS : FOUR, COLUMN);
+                set_first(&first, row, 8, HALF, ROW);
+                set_first(&second, column, 8, HALF, COLUMN);
+                break;
+            default: {
+                // Three blocks: the small sum of both vectors of the
+                // eight with the other of the two, that of the other of
+                // the eight with this one of the two, and the last place.
+                const size_t other_row = rows + pair_row(vector, pair ^ 2);
+                const size_t other_column = columns + pair_column(quarter, pair ^ 1);
+
+                set_first(&first, row, 4, HALF, ROW);
+                set_first(&first, other_row, 4, HALF, ROW);
+                set_first(&second, other_column, 4, HALF, COLUMN);
+                set_first(&first, other_row, 5, HALF, ROW);
+                set_first(&second, column, 5, HALF, COLUMN);
+                set_first(&first, row, 6, FOUR, ROW);
+                set_first(&second, column, 6, FOUR, COLUMN);
+                break;
+            }
+            }
+        }
+        card_multiply_checked(card, a, b);
+
+        // The cases are what they were meant to be.
+        for (size_t tile = 0; tile < TILES; tile++) {
+            const size_t kind = (done + tile) / PAIRS;
+            const size_t pair = (done + tile) % PAIRS;
+            const size_t rows = 32 * tile;
+            const size_t columns = 16 * ((tile + done / TILES) % TILES);
+            const int64_t *const sums_of = wide_sums + rows * B_ROWS + columns;
+            size_t not_whole = 0;
+            size_t with_small = 0;
+
+            for (size_t row = 0; row < 32; row++) {
+                for (size_t column = 0; column < 16; column++) {
+                    not_whole += sums_of[row * B_ROWS + column] != whole;
+                    with_small += sums_of[row * B_ROWS + column] == whole + small;
+                }
+            }
+            same &= not_whole == changed[kind] && with_small == smalls[kind];
+            same &= sums_of[pair_row((done + tile) % 8, pair) * B_ROWS +
+                            pair_column((done + tile) / 8 % 4, pair)] == pair_sums[kind];
+        }
+        CHECK(same);
+    }
+}
+
+// Numbers of vectors around those that a warp and a block take of either
+// matrix, with vectors of a few lengths. Each pair of numbers comes with
+// two kinds of matrices: drawn ones, whose scales are of every size, so
+// that their sums leave the floats of the card again and again, and
+// floats of nearly one size, whose sums stay there.
+static void test_card_shapes(struct card *card)
+{
+    static const size_t a_rows[] = {1, 31, 32, 33, 63, 64, 65, 97, CARD_ROWS_A};
+    static const size_t b_rows[] = {1, 15, 16, 17, 31, 32, 33, 49, CARD_ROWS_B};
+    static const size_t lengths[] = {64, 128, 448, CARD_LENGTH};
+
+    static_assert(2 * COUNT(a_rows) * COUNT(b_rows) <= 256);
+    for (size_t i = 0; i < COUNT(a_rows); i++) {
+        for (size_t j = 0; j < COUNT(b_rows); j++) {
+            const size_t length = lengths[(i + j) % COUNT(lengths)];
+            const uint8_t number = (uint8_t)(2 * (i * COUNT(b_rows) + j));
+
+            card_multiply_checked(card, draw_matrix(&first, number, a_rows[i], length),
+                                  draw_matrix(&second, number + 1, b_rows[j], length));
+
+            draw_floats(floats, a_rows[i] * length, number, 120, 3, 8);
+            const struct nvfp4 *const a = quantize_checked(&first, a_rows[i], length, floats);
+
+            draw_floats(floats, b_rows[j] * length, number + 1, 120, 3, 8);
+            card_multiply_checked(card, a, quantize_checked(&second, b_rows[j], length, floats));
+        }
+    }
+}
+
+// The exponents of the two matrices at their limits, between which every
+// product is a float.
+static void test_card_exponents(struct card *card)
+{
+    static const int exponents[][2] = {{NVFP4_EXPONENT_MIN, NVFP4_EXPONENT_MIN},
+                                       {NVFP4_EXPONENT_MAX, NVFP4_EXPONENT_MAX},
+                                       {NVFP4_EXPONENT_MIN, NVFP4_EXPONENT_MAX}};
+    struct nvfp4 *const a = draw_matrix(&first, 21, 5, 192);
+    struct nvfp4 *const b = draw_matrix(&second, 22, 3, 192);
+
+    for (size_t c = 0; c < COUNT(exponents); c++) {
+        a->exponent = exponents[c][0];
+        b->exponent = exponents[c][1];
+        card_multiply_checked(card, a, b);
+    }
+}
+
+// A product without vectors writes nothing, and one of vectors without
+// elements writes zeros, as on the processor.
+static void test_card_empty(struct card *card)
+{
+    struct nvfp4 *const a = draw_matrix(&first, 16, 2, 64);
+    struct nvfp4 *const b = draw_matrix(&second, 17, 3, 64);
+
+    b->rows = 0;
+    card_multiply_checked(card, a, b);
+    b->rows = 3;
+    a->rows = 0;
+    card_multiply_checked(card, a, b);
+    a->rows = 2;
+    a->length = 0;
+    b->length = 0;
+    card_multiply_checked(card, a, b);
+    for (size_t i = 0; i < 6; i++) {
+        CHECK(card_sums[GUARD + i] == 0 && bits_of(card_floats[GUARD + i]) == 0);
+    }
+}
+
+// The calls on a card that are refused, and those that a card which has
+// failed is to answer with false. Neither reaches the driver, so they are
+// made with a card that is none, and on a machine without one.
+struct on_card {
+    struct card card;
+    struct nvfp4 matrix;
+    struct nvfp4_card a;
+    struct nvfp4_card b;
+    struct card_memory out;
+};
+
+static void run_card_put(void *argument)
+{
+    struct on_card *const on = argument;
+
+    if (nvfp4_card_put(&on->card, &on->a, &on->matrix)) {
+        abort();
+    }
+}
+
+static void run_card_get(void *argument)
+{
+    struct on_card *const on = argument;
+
+    if (nvfp4_card_get(&on->card, &on->matrix, &on->a)) {
+        abort();
+    }
+}
+
+static void run_card_sums(void *argument)
+{
+    struct on_card *const on = argument;
+
+    if (nvfp4_card_sums(&on->card, on->out, &on->a, &on->b)) {
+        abort();
+    }
+}
+
+static void run_card_product(void *argument)
+{
+    struct on_card *const on = argument;
+
+    if (nvfp4_card_product(&on->card, on->out, &on->a, &on->b)) {
+        abort();
+    }
+}
+
+static void test_card_refused(void)
+{
+    enum : size_t { A_ROWS = 33, B_ROWS = 5, LENGTH = 128, SUMS = A_ROWS * B_ROWS };
+    const struct nvfp4 *const matrix = draw_matrix(&first, 23, A_ROWS, LENGTH);
+    struct on_card on = {
+        .card = {.failure = 1},
+        .matrix = *matrix,
+        .a = {{4096, nvfp4_card_bytes(A_ROWS, LENGTH)}, A_ROWS, LENGTH, 0},
+        .b = {{1 << 20, nvfp4_card_bytes(B_ROWS, LENGTH)}, B_ROWS, LENGTH, 0},
+        .out = {1 << 21, SUMS * sizeof(int64_t)},
+    };
+
+    // A card takes 64 vectors of the 33, and of each the bytes of a vector.
+    static_assert(NVFP4_CARD_VECTORS == 32);
+    CHECK(nvfp4_card_bytes(A_ROWS, LENGTH) == 64 * (LENGTH / 2 + LENGTH / NVFP4_BLOCK));
+    CHECK(nvfp4_card_bytes(32, LENGTH) == 32 * (LENGTH / 2 + LENGTH / NVFP4_BLOCK));
+    CHECK(nvfp4_card_bytes(1, LENGTH) == 32 * (LENGTH / 2 + LENGTH / NVFP4_BLOCK));
+    CHECK(nvfp4_card_bytes(0, LENGTH) == 0 && nvfp4_card_bytes(7, 0) == 0);
+
+    // A matrix for memory that is a byte too small for it, and one that is
+    // not valid. A card that has failed takes none, and the place of the
+    // matrix on the card stays as it was: not a matrix without vectors
+    // either, or one of vectors without elements, for which nothing would
+    // be written to the card.
+    CHECK(!check_aborts(run_card_put, &on));
+    on.a.memory.bytes--;
+    CHECK(check_aborts(run_card_put, &on));
+    on.a.memory.bytes++;
+    first.scales[5] = NVFP4_SCALE_MAX + 1;
+    CHECK(check_aborts(run_card_put, &on));
+    first.scales[5] = 0;
+    on.a.rows = on.a.length = 7;
+    on.a.exponent = 9;
+    CHECK(!nvfp4_card_put(&on.card, &on.a, &on.matrix));
+    on.matrix.rows = 0;
+    CHECK(!nvfp4_card_put(&on.card, &on.a, &on.matrix));
+    on.matrix.rows = A_ROWS;
+    on.matrix.length = 0;
+    CHECK(!nvfp4_card_put(&on.card, &on.a, &on.matrix));
+    on.matrix.length = LENGTH;
+    CHECK(on.a.rows == 7 && on.a.length == 7 && on.a.exponent == 9);
+    on.a.rows = A_ROWS;
+    on.a.length = LENGTH;
+
+    // A matrix of other sizes than the one on the card. Nothing comes from
+    // a card that has failed, and no matrix without records either.
+    struct nvfp4 *const back = shape(&third, A_ROWS, LENGTH);
+
+    back->exponent = 11;
+    on.matrix = *back;
+    CHECK(!check_aborts(run_card_get, &on));
+    on.matrix.rows = A_ROWS - 1;
+    CHECK(check_aborts(run_card_get, &on));
+    on.matrix.rows = A_ROWS;
+    on.matrix.length = LENGTH - NVFP4_GROUP;
+    CHECK(check_aborts(run_card_get, &on));
+    on.matrix.length = LENGTH;
+    CHECK(!nvfp4_card_get(&on.card, &on.matrix, &on.a));
+    on.matrix.rows = on.a.rows = 0;
+    CHECK(!nvfp4_card_get(&on.card, &on.matrix, &on.a));
+    on.matrix.rows = on.a.rows = A_ROWS;
+    on.matrix.length = on.a.length = 0;
+    CHECK(!nvfp4_card_get(&on.card, &on.matrix, &on.a));
+    on.matrix.length = on.a.length = LENGTH;
+    CHECK(on.matrix.exponent == 11);
+    CHECK(all_bytes(third.elements, sizeof third.elements, UNWRITTEN) &&
+          all_bytes(third.scales, sizeof third.scales, UNWRITTEN));
+
+    // Vectors of two lengths; a matrix in memory that is a byte too small
+    // for it; memory that is too small for the sums by a byte, and memory
+    // at an address that numbers of their size do not lie at.
+    CHECK(!check_aborts(run_card_sums, &on));
+    on.b.length = LENGTH - NVFP4_GROUP;
+    CHECK(check_aborts(run_card_sums, &on));
+    CHECK(check_aborts(run_card_product, &on));
+    on.b.length = LENGTH;
+    on.a.memory.bytes--;
+    CHECK(check_aborts(run_card_sums, &on));
+    CHECK(check_aborts(run_card_product, &on));
+    on.a.memory.bytes++;
+    on.b.memory.bytes--;
+    CHECK(check_aborts(run_card_sums, &on));
+    CHECK(check_aborts(run_card_product, &on));
+    on.b.memory.bytes++;
+    on.out.bytes = SUMS * sizeof(int64_t) - 1;
+    CHECK(check_aborts(run_card_sums, &on));
+    on.out.bytes = SUMS * sizeof(float);
+    CHECK(check_aborts(run_card_sums, &on));
+    CHECK(!check_aborts(run_card_product, &on));
+    on.out.bytes--;
+    CHECK(check_aborts(run_card_product, &on));
+    on.out.bytes = SUMS * sizeof(int64_t);
+    on.out.address += 4;
+    CHECK(check_aborts(run_card_sums, &on));
+    CHECK(!check_aborts(run_card_product, &on));
+    on.out.address -= 2;
+    CHECK(check_aborts(run_card_product, &on));
+    on.out.address -= 2;
+
+    // No sums: they need no memory.
+    on.out = (struct card_memory){1 << 21, 0};
+    on.a.rows = 0;
+    CHECK(!check_aborts(run_card_sums, &on));
+    CHECK(!check_aborts(run_card_product, &on));
+    on.a.rows = A_ROWS;
+    on.b.rows = 0;
+    CHECK(!check_aborts(run_card_sums, &on));
+    CHECK(!check_aborts(run_card_product, &on));
+
+    // More tiles than a card runs blocks for: 46340 blocks either way are
+    // fewer than CARD_BLOCKS, and so are 46341 by 46340.
+    static_assert(CARD_BLOCKS == 2147483647);
+    on.out = (struct card_memory){1 << 21, SIZE_MAX / 2};
+    on.a.memory.bytes = on.b.memory.bytes = SIZE_MAX / 2;
+    on.a.rows = 46341 * 64;
+    on.b.rows = 46340 * 32;
+    CHECK(!check_aborts(run_card_sums, &on));
+    on.a.rows = 46340 * 64;
+    on.b.rows = 46341 * 32;
+    CHECK(!check_aborts(run_card_product, &on));
+    on.a.rows = 46341 * 64;
+    CHECK(check_aborts(run_card_sums, &on));
+    CHECK(check_aborts(run_card_product, &on));
+    on.a.rows = 46341 * 64 - 63;
+    CHECK(check_aborts(run_card_sums, &on));
+    on.a.rows = 46340 * 64 + 1;
+    on.b.rows = 46340 * 32 + 1;
+    CHECK(check_aborts(run_card_product, &on));
+}
+
+#if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__)
+
+// The stack that the functions for a card take themselves, which nvfp4.h
+// puts below 32 KiB. A card that has failed shows it: they do their own
+// work up to the first call of the card, which does nothing then, and no
+// driver takes part of the stack that is measured.
+static void test_card_stack(void)
+{
+    enum : size_t { A_ROWS = 65, B_ROWS = 33, LENGTH = 1088, MOST = 32 * 1024 };
+    struct on_card on = {
+        .card = {.failure = 1},
+        .matrix = *draw_matrix(&first, 24, A_ROWS, LENGTH),
+        .a = {{4096, nvfp4_card_bytes(A_ROWS, LENGTH)}, A_ROWS, LENGTH, 0},
+        .b = {{1 << 20, nvfp4_card_bytes(B_ROWS, LENGTH)}, B_ROWS, LENGTH, 0},
+        .out = {1 << 22, A_ROWS * B_ROWS * sizeof(int64_t)},
+    };
+
+    CHECK(check_stack(run_card_put, &on).len < MOST);
+    CHECK(check_stack(run_card_get, &on).len < MOST);
+    CHECK(check_stack(run_card_sums, &on).len < MOST);
+    CHECK(check_stack(run_card_product, &on).len < MOST);
+}
+
+#endif
+
+static void test_cards(void)
+{
+    const size_t count = check_cards();
+
+    test_card_refused();
+#if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__)
+    test_card_stack();
+#endif
+    if (count == 0) {
+        printf("skip nvfp4 on a card: there is none to test with\n");
+    }
+    for (size_t index = 0; index < count; index++) {
+        struct card card;
+
+        // Whether a card is to open is for the tests of the cards to say.
+        if (!card_open(&card, index)) {
+            printf("skip nvfp4 on card %zu: its driver does not give it out\n", index);
+            continue;
+        }
+        test_card_products(&card);
+        test_card_largest(&card);
+        test_card_single(&card);
+        test_card_pairs(&card);
+        test_card_shapes(&card);
+        test_card_exponents(&card);
+        test_card_empty(&card);
+        CHECK(card.failure == 0);
+        card_close(&card);
+    }
+}
+
 void test_nvfp4(void)
 {
     test_made();
@@ -981,4 +1663,5 @@ void test_nvfp4(void)
 #if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__)
     test_stack();
 #endif
+    test_cards();
 }

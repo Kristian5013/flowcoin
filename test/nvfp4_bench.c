@@ -5,7 +5,9 @@
 #include "bench.h"
 #include "nvfp4.h"
 
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 enum : size_t {
     // The vectors of a layer and their length, as a model of some size has
@@ -120,4 +122,123 @@ void bench_nvfp4(void)
     bench("nvfp4_valid, 64 of 4096", run_valid, BATCH * LENGTH, 0);
     bench("nvfp4_values, 64 of 4096", run_values, BATCH * LENGTH,
           BATCH * LENGTH * sizeof(float));
+}
+
+// On a card.
+
+enum : size_t {
+    // The vectors of the largest matrix on a card: the layer, eight times.
+    WIDE = 8 * LAYER,
+};
+
+struct wide {
+    struct nvfp4 matrix;
+    uint8_t elements[WIDE * LENGTH / 2];
+    uint8_t scales[WIDE * LENGTH / NVFP4_BLOCK];
+};
+
+static struct wide wide_left;
+static struct wide wide_right;
+static struct card *card;
+static struct nvfp4_card on_left;
+static struct nvfp4_card on_right;
+static struct card_memory results;
+
+// The layer eight times over, with its vectors in their order or from the
+// last to the first.
+static struct nvfp4 *widened(struct wide *wide, bool reversed)
+{
+    const size_t elements = LENGTH / 2;
+    const size_t scales = LENGTH / NVFP4_BLOCK;
+
+    wide->matrix = (struct nvfp4){
+        .elements = wide->elements,
+        .scales = wide->scales,
+        .rows = WIDE,
+        .length = LENGTH,
+        .exponent = layer.matrix.exponent,
+    };
+    for (size_t row = 0; row < WIDE; row++) {
+        const size_t from = reversed ? LAYER - 1 - row % LAYER : row % LAYER;
+
+        memcpy(wide->elements + row * elements, layer.elements + from * elements, elements);
+        memcpy(wide->scales + row * scales, layer.scales + from * scales, scales);
+    }
+    return &wide->matrix;
+}
+
+// Puts the two matrices of the next products on the card.
+static bool placed(const struct nvfp4 *a, const struct nvfp4 *b)
+{
+    card_free(card, on_left.memory);
+    card_free(card, on_right.memory);
+    left = a;
+    right = b;
+    return card_allocate(card, &on_left.memory, nvfp4_card_bytes(a->rows, a->length)) &&
+           card_allocate(card, &on_right.memory, nvfp4_card_bytes(b->rows, b->length)) &&
+           nvfp4_card_put(card, &on_left, a) && nvfp4_card_put(card, &on_right, b);
+}
+
+// A product is timed from its start until the card has it.
+static void run_card_sums(void)
+{
+    if (!nvfp4_card_sums(card, results, &on_left, &on_right) || !card_wait(card)) {
+        abort();
+    }
+}
+
+static void run_card_product(void)
+{
+    if (!nvfp4_card_product(card, results, &on_left, &on_right) || !card_wait(card)) {
+        abort();
+    }
+}
+
+static void run_card_put(void)
+{
+    if (!nvfp4_card_put(card, &on_left, left)) {
+        abort();
+    }
+}
+
+static void run_card_get(void)
+{
+    if (!nvfp4_card_get(card, &layer.matrix, &on_left)) {
+        abort();
+    }
+}
+
+void bench_nvfp4_card(struct card *with)
+{
+    const size_t layer_bytes = nvfp4_elements_bytes(LAYER, LENGTH) +
+                               nvfp4_scales_bytes(LAYER, LENGTH);
+
+    card = with;
+    on_left = on_right = (struct nvfp4_card){0};
+    fill_floats();
+    quantized(&layer, LAYER, LENGTH);
+    if (!card_allocate(card, &results, WIDE * WIDE * sizeof(int64_t)) ||
+        !placed(widened(&wide_left, false), widened(&wide_right, true))) {
+        printf("  skip: the card has no memory for these products\n");
+    } else {
+        bench("nvfp4_card_sums, 8192 x 8192 of 4096", run_card_sums, WIDE * WIDE * LENGTH, 0);
+        bench("nvfp4_card_product, 8192 x 8192 of 4096", run_card_product,
+              WIDE * WIDE * LENGTH, 0);
+
+        // A layer with a batch, and the short vectors: products that leave
+        // most of a card idle. Their time is that of a call of the card and
+        // of one warp, which goes through its groups one by one.
+        if (placed(&layer.matrix, quantized(&batch, BATCH, LENGTH))) {
+            bench("nvfp4_card_sums, 1024 x 64 of 4096", run_card_sums, LAYER * BATCH * LENGTH, 0);
+            // By the element, and by the byte of the matrix.
+            bench("nvfp4_card_put, 1024 of 4096", run_card_put, LAYER * LENGTH, layer_bytes);
+            bench("nvfp4_card_get, 1024 of 4096", run_card_get, LAYER * LENGTH, layer_bytes);
+        }
+        if (placed(quantized(&batch, HEADS, SHORT), quantized(&layer, HEADS, SHORT))) {
+            bench("nvfp4_card_sums, 256 x 256 of 64", run_card_sums, HEADS * HEADS * SHORT, 0);
+        }
+    }
+    card_free(card, on_left.memory);
+    card_free(card, on_right.memory);
+    card_free(card, results);
 }

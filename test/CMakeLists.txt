@@ -60,10 +60,13 @@ if(OpenSSL_FOUND)
 endif()
 
 # What becomes of the cards of a process whose program reads where a card
-# has no memory. Every such fault goes into the log of the system, so no
-# test asks: the program is built, and run by hand.
-add_executable(card_faults card_faults.c)
-target_link_libraries(card_faults PRIVATE flowcoin_core)
+# has no memory, and whether a product on a card reads only its matrices.
+# Every such fault goes into the log of the system, so no test asks: the
+# programs are built, and run by hand.
+foreach(module card nvfp4)
+  add_executable(${module}_faults ${module}_faults.c)
+  target_link_libraries(${module}_faults PRIVATE flowcoin_core)
+endforeach()
 
 add_executable(bench_flowcoin
   bench.c

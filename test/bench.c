@@ -51,14 +51,16 @@ void bench(const char *name, void (*run)(void), size_t items, size_t bytes)
 
     const double per_call = best / (double)calls;
     const double per_item = per_call / (double)items;
-    if (per_item < 1e-9) {
-        printf("  %-34s %10.2f ps", name, per_item * 1e12);
+    if (per_item < 1e-12) {
+        printf("  %-40s %10.2f fs", name, per_item * 1e15);
+    } else if (per_item < 1e-9) {
+        printf("  %-40s %10.2f ps", name, per_item * 1e12);
     } else if (per_item < 1e-5) {
-        printf("  %-34s %10.1f ns", name, per_item * 1e9);
+        printf("  %-40s %10.1f ns", name, per_item * 1e9);
     } else if (per_item < 1e-2) {
-        printf("  %-34s %10.2f us", name, per_item * 1e6);
+        printf("  %-40s %10.2f us", name, per_item * 1e6);
     } else {
-        printf("  %-34s %10.2f ms", name, per_item * 1e3);
+        printf("  %-40s %10.2f ms", name, per_item * 1e3);
     }
     if (bytes != 0) {
         printf(" %9.1f MB/s", (double)bytes / per_call * 1e-6);
@@ -67,8 +69,9 @@ void bench(const char *name, void (*run)(void), size_t items, size_t bytes)
 }
 
 // Runs every benchmark, or only those whose name contains the argument,
-// once per level, like the tests. Pin the process to one core for steady
-// numbers, for example with taskset.
+// once per level, like the tests, and then those of every graphics card,
+// which the level makes no difference to. Pin the process to one core for
+// steady numbers, for example with taskset.
 int main(int argc, char **argv)
 {
     static const struct {
@@ -84,6 +87,12 @@ int main(int argc, char **argv)
     };
     static const struct {
         const char *name;
+        void (*run)(struct card *);
+    } on_cards[] = {
+        {"nvfp4", bench_nvfp4_card},
+    };
+    static const struct {
+        const char *name;
         unsigned features;
     } levels[] = {
         {"portable", 0},
@@ -91,6 +100,7 @@ int main(int argc, char **argv)
         {"avx512", CPU_AVX2 | CPU_AVX512},
     };
     const char *filter = argc > 1 ? argv[1] : "";
+    bool cards = false;
 
     cpu_limit(~0u);
     const unsigned supported = cpu_features();
@@ -106,6 +116,27 @@ int main(int argc, char **argv)
                 benchmarks[b].run();
             }
         }
+    }
+
+    // The cards are not looked for where nothing is asked of them: the
+    // first look starts the driver, which takes a while.
+    cpu_limit(~0u);
+    for (size_t b = 0; b < sizeof on_cards / sizeof on_cards[0]; b++) {
+        cards |= strstr(on_cards[b].name, filter) != nullptr;
+    }
+    for (size_t index = 0; cards && index < card_count(); index++) {
+        struct card card;
+
+        if (!card_open(&card, index)) {
+            continue;
+        }
+        printf("card %zu, %s\n", index, card.name);
+        for (size_t b = 0; b < sizeof on_cards / sizeof on_cards[0]; b++) {
+            if (strstr(on_cards[b].name, filter) != nullptr) {
+                on_cards[b].run(&card);
+            }
+        }
+        card_close(&card);
     }
     return 0;
 }

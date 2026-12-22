@@ -5,6 +5,8 @@
 #ifndef TEST_BENCH_H
 #define TEST_BENCH_H
 
+#include "card.h"
+
 #include <stddef.h>
 
 // Times `run` and prints a line with the time per item and, where bytes is
@@ -20,5 +22,9 @@ void bench_mlkem(void);
 void bench_nvfp4(void);
 void bench_slhdsa(void);
 void bench_transport(void);
+
+// And one for what a file measures on a graphics card, which is open and
+// stays so.
+void bench_nvfp4_card(struct card *card);
 
 #endif

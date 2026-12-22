@@ -7,7 +7,9 @@
 // the choice itself is looked at. And the parts that are written twice,
 // for every processor and for AVX2, are set against each other directly,
 // with every number of groups and of vectors that the code for AVX2 takes
-// a way of its own for.
+// a way of its own for. The bytes that a matrix has in the memory of a
+// card are no one's but the module's, and are looked at here as well, and
+// so is the integer that a thread of a card takes a float for.
 //
 // So this file is nvfp4.c with tests after it. The functions that nvfp4.c
 // offers are renamed here, to leave the names to the core that the other
@@ -18,6 +20,10 @@
 #define nvfp4_sums nvfp4_parts_sums
 #define nvfp4_product nvfp4_parts_product
 #define nvfp4_float nvfp4_parts_float
+#define nvfp4_card_put nvfp4_parts_card_put
+#define nvfp4_card_get nvfp4_parts_card_get
+#define nvfp4_card_sums nvfp4_parts_card_sums
+#define nvfp4_card_product nvfp4_parts_card_product
 
 #include "nvfp4.c"
 
@@ -241,6 +247,174 @@ static void test_tiles(void)
 
 #endif
 
+// A matrix on a card.
+
+enum : size_t {
+    // A matrix whose last vectors do not fill their records, and which has
+    // more records than pass through the stack at a time: its last ones
+    // are put together where full ones were before.
+    CARD_ROWS = 70,
+    CARD_LENGTH = 448,
+    CARD_GROUPS = CARD_LENGTH / NVFP4_GROUP,
+    CARD_SETS = 3,
+    CARD_BYTES = CARD_SETS * CARD_GROUPS * 1152,
+    CARD_GUARD = 64,
+};
+
+enum : uint8_t { CARD_UNWRITTEN = 0x5c };
+
+static_assert(CARD_SETS * CARD_GROUPS > NVFP4_CARD_RECORDS &&
+              CARD_SETS * CARD_GROUPS % NVFP4_CARD_RECORDS < CARD_GROUPS);
+
+// The bytes of a matrix on a card are its records, laid out here by their
+// description alone: a record for each group of each 32 vectors, the
+// groups of the same vectors after each other; in it 32 bytes of elements
+// for each vector, their eight words in the order of a record, and then
+// four scales for each; zeros where the matrix has no vector. Nothing is
+// written behind the last record.
+static void test_card_records(struct card *card)
+{
+    static const uint8_t elements_seed[] = "nvfp4_parts elements on a card";
+    static const uint8_t scales_seed[] = "nvfp4_parts scales on a card";
+    static const size_t order[] = {0, 4, 1, 5, 2, 6, 3, 7};
+    static uint8_t elements[CARD_ROWS * CARD_LENGTH / 2];
+    static uint8_t scales[CARD_ROWS * CARD_LENGTH / NVFP4_BLOCK];
+    static uint8_t expected[CARD_BYTES + CARD_GUARD];
+    static uint8_t actual[CARD_BYTES + CARD_GUARD];
+    const struct nvfp4 matrix = {elements, scales, CARD_ROWS, CARD_LENGTH, 7};
+    struct nvfp4_card on = {0};
+
+    shake256(elements, sizeof elements, elements_seed, sizeof elements_seed);
+    shake256(scales, sizeof scales, scales_seed, sizeof scales_seed);
+    for (size_t i = 0; i < sizeof scales; i++) {
+        // Scales of two exponents next to each other.
+        scales[i] = 0x40 | (scales[i] & 15);
+    }
+    CHECK(nvfp4_parts_valid(&matrix));
+    CHECK(nvfp4_card_bytes(CARD_ROWS, CARD_LENGTH) == CARD_BYTES);
+
+    memset(expected, 0, CARD_BYTES);
+    memset(expected + CARD_BYTES, CARD_UNWRITTEN, CARD_GUARD);
+    for (size_t row = 0; row < CARD_ROWS; row++) {
+        for (size_t group = 0; group < CARD_GROUPS; group++) {
+            uint8_t *const record = expected + (row / 32 * CARD_GROUPS + group) * 1152;
+            const uint8_t *const words = elements + row * (CARD_LENGTH / 2) + 32 * group;
+
+            for (size_t place = 0; place < 8; place++) {
+                memcpy(record + 32 * (row % 32) + 4 * place, words + 4 * order[place], 4);
+            }
+            memcpy(record + 1024 + 4 * (row % 32),
+                   scales + row * (CARD_LENGTH / NVFP4_BLOCK) + 4 * group, 4);
+        }
+    }
+
+    memset(actual, CARD_UNWRITTEN, sizeof actual);
+    if (!card_allocate(card, &on.memory, sizeof actual)) {
+        CHECK(false);
+        return;
+    }
+    CHECK(card_write(card, on.memory, actual, sizeof actual));
+    CHECK(nvfp4_parts_card_put(card, &on, &matrix));
+    CHECK(card_read(card, actual, on.memory, sizeof actual));
+    CHECK(memcmp(actual, expected, sizeof actual) == 0);
+    card_free(card, on.memory);
+    CHECK(card->failure == 0);
+}
+
+// The integer of a float, as the program of the products takes it, in a
+// program of its own: thread t reads float t and writes its integer.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Woverlength-strings"
+
+static const char integers_program[] =
+    ".version 8.8\n"
+    ".target sm_120a\n"
+    ".address_size 64\n"
+    ".visible .entry integers(.param .u64 p_floats, .param .u64 p_integers)\n"
+    "{\n"
+    NVFP4_CARD_REGISTERS
+    "mov.u32 %t32, %tid.x;\n"
+    "cvt.u64.u32 %t64, %t32;\n"
+    "ld.param.u64 %at_a, [p_floats];\n"
+    "shl.b64 %u64, %t64, 2;\n"
+    "add.u64 %at_a, %at_a, %u64;\n"
+    "ld.global.f32 %low, [%at_a];\n"
+    NVFP4_CARD_INTEGER("%low")
+    "ld.param.u64 %out, [p_integers];\n"
+    "shl.b64 %u64, %t64, 3;\n"
+    "add.u64 %out, %out, %u64;\n"
+    "st.global.s64 [%out], %v;\n"
+    "ret;\n"
+    "}\n";
+
+#pragma GCC diagnostic pop
+
+// The floats that a thread may hold are the whole numbers of units of
+// 2^-20 below 2^42. Of each power of two among them, in either sign: the
+// power itself, the largest float below the next that is such a number,
+// and one drawn between the two. And the two zeros: the instruction of the
+// tensor cores returned no negative one on the cards that were measured,
+// and no program is to depend on it.
+static void test_card_integers(struct card *card)
+{
+    enum : size_t { POWERS = 62, FLOATS = 2 + 6 * POWERS };
+    static const uint8_t seed[] = "nvfp4_parts integers on a card";
+    uint8_t drawn[3 * POWERS];
+    uint32_t floats[FLOATS] = {0, UINT32_C(1) << 31};
+    int64_t expected[FLOATS] = {0, 0};
+    int64_t integers[FLOATS];
+    struct card_memory from = {0};
+    struct card_memory to = {0};
+    size_t count = 2;
+
+    static_assert((size_t)FLOATS <= CARD_THREADS);
+    shake256(drawn, sizeof drawn, seed, sizeof seed);
+    for (size_t power = 0; power < POWERS; power++) {
+        // The float is mantissa * 2^(power - 43) units, so the mantissas
+        // of the lowest powers end in zeros.
+        const uint32_t step = power < 23 ? UINT32_C(1) << (23 - power) : 1;
+        const uint32_t between = (uint32_t)drawn[3 * power] << 16 |
+                                 (uint32_t)drawn[3 * power + 1] << 8 | drawn[3 * power + 2];
+        const uint32_t mantissas[3] = {
+            UINT32_C(1) << 23,
+            (UINT32_C(1) << 24) - step,
+            (UINT32_C(1) << 23 | between) / step * step,
+        };
+
+        for (size_t i = 0; i < 3; i++) {
+            const uint32_t field = (uint32_t)(power + 107);
+            const int64_t magnitude = power < 23 ? mantissas[i] >> (23 - power)
+                                                 : (int64_t)mantissas[i] << (power - 23);
+
+            floats[count] = field << 23 | (mantissas[i] & 0x7fffff);
+            expected[count++] = magnitude;
+            floats[count] = UINT32_C(1) << 31 | field << 23 | (mantissas[i] & 0x7fffff);
+            expected[count++] = -magnitude;
+        }
+    }
+    assert(count == FLOATS);
+    // The smallest of them is one unit, and the largest is 2^62 less 2^38.
+    CHECK(floats[2] == 0x35800000 && expected[2] == 1);
+    CHECK(floats[FLOATS - 4] == 0x547fffff &&
+          expected[FLOATS - 4] == (INT64_C(1) << 62) - (INT64_C(1) << 38));
+
+    memset(integers, CARD_UNWRITTEN, sizeof integers);
+    if (!card_allocate(card, &from, sizeof floats) ||
+        !card_allocate(card, &to, sizeof integers)) {
+        CHECK(false);
+        return;
+    }
+    CHECK(card_write(card, from, floats, sizeof floats));
+    CHECK(card_write(card, to, integers, sizeof integers));
+    CHECK(card_run(card, integers_program, "integers", 1, FLOATS,
+                   (uint64_t[]){from.address, to.address}, 2));
+    CHECK(card_read(card, integers, to, sizeof integers));
+    CHECK(memcmp(integers, expected, sizeof integers) == 0);
+    card_free(card, to);
+    card_free(card, from);
+    CHECK(card->failure == 0);
+}
+
 void test_nvfp4_parts(void)
 {
     // The code written for the processor is the code that runs on it.
@@ -262,4 +436,17 @@ void test_nvfp4_parts(void)
 #else
     CHECK(nvfp4_select() == &nvfp4_portable);
 #endif
+    // Whether a card that is to be there opens is for the tests of the
+    // cards to say.
+    const size_t cards = check_cards();
+
+    for (size_t index = 0; index < cards; index++) {
+        struct card card;
+
+        if (card_open(&card, index)) {
+            test_card_records(&card);
+            test_card_integers(&card);
+            card_close(&card);
+        }
+    }
 }
