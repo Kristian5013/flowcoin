@@ -62,6 +62,14 @@ bool check_stack_holds(struct stack_use use, const uint8_t *bytes, size_t len);
 // stays.
 bool check_aborts(void (*run)(void *), void *argument);
 
+// The number of graphics cards that the tests work with, which are the
+// first so many of card.h. It is the number that the machine has, unless
+// FLOWCOIN_CARDS in the environment gives one. That says how many the
+// tests are to find: with none they leave the cards alone, the driver
+// too, and of any other number a card that is missing or does not open
+// fails a check. Without it a mistake that finds no card would pass.
+size_t check_cards(void);
+
 // Whether the registers that cpu_wipe() clears hold zero, as far as they
 // can be read without being changed first: on x86-64 the vector and mask
 // registers. True where cpu_wipe() clears no register.

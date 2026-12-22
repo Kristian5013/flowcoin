@@ -8,6 +8,7 @@
 
 #include "check.h"
 
+#include "card.h"
 #include "cpu.h"
 
 #include <assert.h>
@@ -206,6 +207,22 @@ bool check_aborts(void (*run)(void *), void *argument)
     const pid_t ended = waitpid(child, &status, 0);
     assert(ended == child);
     return WIFEXITED(status) && WEXITSTATUS(status) == ABORTED;
+}
+
+size_t check_cards(void)
+{
+    const char *const said = getenv("FLOWCOIN_CARDS");
+    const size_t wanted = said != nullptr ? strtoul(said, nullptr, 10) : SIZE_MAX;
+
+    if (wanted == 0) {
+        return 0;
+    }
+    const size_t count = card_count();
+
+    if (said != nullptr) {
+        CHECK(count >= wanted);
+    }
+    return count < wanted ? count : wanted;
 }
 
 #if defined(CPU_X86_64)

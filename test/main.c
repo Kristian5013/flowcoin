@@ -17,6 +17,8 @@ struct suite {
 static const struct suite suites[] = {
     {"bytes", test_bytes},
     {"cpu", test_cpu},
+    {"card", test_card},
+    {"card_parts", test_card_parts},
     {"keccak", test_keccak},
     {"chachapoly", test_chachapoly},
     {"chachapoly_parts", test_chachapoly_parts},
@@ -42,6 +44,33 @@ static const struct level levels[] = {
     {"avx2", CPU_AVX2},
     {"avx512", CPU_AVX2 | CPU_AVX512},
 };
+
+#if defined(__SANITIZE_ADDRESS__)
+
+#include <sanitizer/asan_interface.h>
+#include <sanitizer/lsan_interface.h>
+
+// What AddressSanitizer is told about this program, which calls the driver
+// of a graphics card. The library of the driver does not start where the
+// gap between the tables of the sanitizer is kept from every use, and it
+// keeps memory for as long as the process runs, which is reported as a
+// leak of the tests if it is not named here.
+const char *__asan_default_options(void)
+{
+    return "protect_shadow_gap=0";
+}
+
+const char *__lsan_default_options(void)
+{
+    return "print_suppressions=0";
+}
+
+const char *__lsan_default_suppressions(void)
+{
+    return "leak:libcuda.so\n";
+}
+
+#endif
 
 // Runs every suite, or only those whose name contains the argument.
 int main(int argc, char **argv)

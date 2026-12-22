@@ -5,6 +5,8 @@ set(test_sources
   main.c
   check.c
   bytes_tests.c
+  card_tests.c
+  card_parts_tests.c
   chachapoly_tests.c
   chachapoly_parts_tests.c
   cpu_tests.c
@@ -56,6 +58,12 @@ if(OpenSSL_FOUND)
   target_link_libraries(differ PRIVATE flowcoin_core OpenSSL::Crypto)
   add_test(NAME differ COMMAND differ)
 endif()
+
+# What becomes of the cards of a process whose program reads where a card
+# has no memory. Every such fault goes into the log of the system, so no
+# test asks: the program is built, and run by hand.
+add_executable(card_faults card_faults.c)
+target_link_libraries(card_faults PRIVATE flowcoin_core)
 
 add_executable(bench_flowcoin
   bench.c

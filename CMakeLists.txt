@@ -60,8 +60,11 @@ endif()
 # target. Code that needs more says so function by function, in the source,
 # and runs only after cpu_features() allows it.
 
-# The core: everything that computes without reaching outside the process.
+# The core: everything that computes. It reaches outside the process for
+# one thing, a graphics card, through the library of the card's driver,
+# which is opened while the program runs where there is one.
 set(core_sources
+  card.c
   chachapoly.c
   cpu.c
   keccak.c
@@ -77,8 +80,11 @@ set(core_sources
 # of the same name.
 set(core_headers "-iquote${PROJECT_SOURCE_DIR}")
 
+# What opens a library while the program runs is a library itself on some
+# systems.
 add_library(flowcoin_core STATIC ${core_sources})
 target_compile_options(flowcoin_core INTERFACE ${core_headers})
+target_link_libraries(flowcoin_core PUBLIC ${CMAKE_DL_LIBS})
 
 # The core again, as a single translation unit. It may later be released in
 # that form, as SQLite is, which needs every name at file scope to be unique
@@ -91,6 +97,7 @@ file(CONFIGURE OUTPUT core_onefile.c CONTENT "${onefile}" @ONLY)
 
 add_library(flowcoin_core_onefile STATIC ${CMAKE_CURRENT_BINARY_DIR}/core_onefile.c)
 target_compile_options(flowcoin_core_onefile PUBLIC ${core_headers})
+target_link_libraries(flowcoin_core_onefile PUBLIC ${CMAKE_DL_LIBS})
 
 enable_testing()
 

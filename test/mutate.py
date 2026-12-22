@@ -20,7 +20,7 @@ build, and on processors that Intel SDE emulates.
 Usage: mutate.py MODULE [--sde SDE64] [--work DIRECTORY] [--jobs N]
                  [--list] [--all] [PART...]
 
-  MODULE  keccak, cpu, slhdsa, mlkem, chachapoly, transport or nvfp4
+  MODULE  keccak, cpu, card, slhdsa, mlkem, chachapoly, transport or nvfp4
   --sde   the sde64 program of Intel SDE; without it the stages on emulated
           processors are left out, and the mutants that only they catch pass
   --work  where the mutants are built (default: build/mutants/MODULE)
@@ -110,9 +110,10 @@ class Mutant:
         self.stages = stages
         self.suites = suites
         self.equivalent = equivalent
-        # The line that a mechanical mutant changes, and the head of the
-        # function that the line is in.
+        # The line that a mechanical mutant changes, its number, and the
+        # head of the function that the line is in.
         self.line = None
+        self.number = None
         self.head = None
 
 
@@ -254,19 +255,28 @@ def splice(start, end, new):
     return lambda text: text[:start] + new + text[end:]
 
 
-def mechanical(path, stages, suites, names, equivalent):
-    """Defines the mechanical mutants of a file. `names` gives, for a name,
-    the names of its kind that are put for it. `equivalent` lists the
-    mutants that are expected to pass as (line, what, reason): a piece of
-    the line that is changed, what is done to it as the name of the mutant
-    says it in brackets, and why that makes no difference. Where a line
-    has several such mutants, `what` ends with the number of one as it
-    follows the brackets, or the reason is for them all. Where the file
-    has the line in several functions, a fourth member names the one that
-    is meant, by a piece of its head."""
+def mechanical(path, stages, suites, names, equivalent, begin=None, end=None):
+    """Defines the mechanical mutants of a file, or of the part of it from
+    the only `begin` to the only `end`, either of which may be left out.
+    `names` gives, for a name, the names of its kind that are put for it.
+    `equivalent` lists the mutants that are expected to pass as (line,
+    what, reason): a piece of the line that is changed, what is done to it
+    as the name of the mutant says it in brackets, and why that makes no
+    difference. Where a line has several such mutants, `what` ends with
+    the number of one as it follows the brackets, or the reason is for
+    them all. Where the file has the line in several functions, a fourth
+    member names the one that is meant, by a piece of its head; and where
+    that function has the line more than once, a fifth says which of them
+    it is, counted from one."""
     text = source(path)
     mask = code_mask(text)
     first = len(mutants)
+    for mark in (begin, end):
+        assert mark is None or text.count(mark) == 1, (mark, text.count(mark))
+    part_start = 0 if begin is None else text.index(begin)
+    part_end = len(text) if end is None else text.index(end)
+    mask[:part_start] = [False] * part_start
+    mask[part_end:] = [False] * (len(text) - part_end)
 
     # For each line, the head of the function that it is in: the last line
     # at the margin before the brace that opens the body. For a line that
@@ -292,6 +302,7 @@ def mechanical(path, stages, suites, names, equivalent):
         add("%d: %s  [%s]" % (number, line[:58], what), path, splice(start, end, new), stages,
             suites)
         mutants[-1].line = line
+        mutants[-1].number = number
         mutants[-1].head = heads[number - 1]
 
     # Numbers, one more and one less.
@@ -371,10 +382,11 @@ def mechanical(path, stages, suites, names, equivalent):
                     j = None
                     break
                 j += 1
-            if j is not None:
+            if j is not None and part_start <= offsets[i] < part_end:
                 add("%d: %s  [removed]" % (i + 1, stripped[:58]), path,
                     splice(offsets[i], offsets[j + 1], ""), stages, suites)
                 mutants[-1].line = stripped
+                mutants[-1].number = i + 1
                 mutants[-1].head = heads[i]
                 for k in range(i, j + 1):
                     depth += code_of(lines[k]).count("{") - code_of(lines[k]).count("}")
@@ -384,11 +396,15 @@ def mechanical(path, stages, suites, names, equivalent):
         i += 1
 
     # The reasons, each for the mutants that it was written for.
-    for line, what, reason, *within in equivalent:
+    for line, what, reason, *where in equivalent:
         change, _, number = what.partition(" #")
         found = [mutant for mutant in mutants[first:]
                  if line in mutant.line and mutant.name.endswith("[%s]" % change)
-                 and all(piece in (mutant.head or "") for piece in within)]
+                 and all(piece in (mutant.head or "") for piece in where[:1])]
+        if where[1:]:
+            # Of the lines that are left, the one that is meant.
+            numbers = sorted({mutant.number for mutant in found})
+            found = [mutant for mutant in found if mutant.number == numbers[where[1] - 1]]
         if number:
             met = {}
             numbered = []
@@ -456,7 +472,7 @@ def compile_unit(directory, kind, unit):
 
 
 def link(directory, kind, objects):
-    command = ["gcc"] + FLAGS[kind] + objects + ["-pthread", "-o", "test_" + kind]
+    command = ["gcc"] + FLAGS[kind] + objects + ["-pthread", "-ldl", "-o", "test_" + kind]
     result = subprocess.run(command, cwd=directory, capture_output=True, text=True, env=ENGLISH)
     return None if result.returncode == 0 else "does not link: " + result.stderr.strip()[:160]
 
