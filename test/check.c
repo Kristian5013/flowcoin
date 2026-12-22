@@ -209,13 +209,55 @@ bool check_aborts(void (*run)(void *), void *argument)
     return WIFEXITED(status) && WEXITSTATUS(status) == ABORTED;
 }
 
+enum {
+    // The status that the tests end with if memory was touched that the
+    // process may not touch.
+    TOUCHED = 87,
+};
+
+static void touched(int)
+{
+    static const char said[] = "memory that the process may not touch was touched\n";
+    const ssize_t written = write(STDERR_FILENO, said, sizeof said - 1);
+
+    (void)written;
+    _exit(TOUCHED);
+}
+
+// From here on a read or a write where the process has no access ends the
+// tests, with a line that says so: were it left to end the process, the
+// system would record a crash.
+static void watch_touches(void)
+{
+    struct sigaction action = {.sa_handler = touched};
+
+    sigemptyset(&action.sa_mask);
+    const int set = sigaction(SIGSEGV, &action, nullptr);
+
+    assert(set == 0);
+}
+
 size_t check_cards(void)
 {
     const char *const said = getenv("FLOWCOIN_CARDS");
+    const char *const kinds = getenv("FLOWCOIN_CARD_KINDS");
     const size_t wanted = said != nullptr ? strtoul(said, nullptr, 10) : SIZE_MAX;
 
     if (wanted == 0) {
         return 0;
+    }
+    // The cards are first counted here, in every suite that works with
+    // them, and a limit after that changes nothing.
+    if (kinds != nullptr) {
+        const unsigned limit = (unsigned)strtoul(kinds, nullptr, 10);
+
+        card_limit(limit);
+        // What computes the programs on the processor does so in this
+        // process, and a program that reads or writes where it has no
+        // memory ends the process there.
+        if ((limit & CARD_SOFTWARE) != 0) {
+            watch_touches();
+        }
     }
     const size_t count = card_count();
 

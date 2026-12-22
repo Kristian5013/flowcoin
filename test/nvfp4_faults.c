@@ -164,6 +164,8 @@ int main(int argc, char **argv)
 {
     int failed = 0;
 
+    // The products have a program for the cards of the PTX kind alone.
+    card_limit(CARD_PTX);
     if (argc == 3) {
         return reads(strtoul(argv[1], nullptr, 10), strtoul(argv[2], nullptr, 10));
     }

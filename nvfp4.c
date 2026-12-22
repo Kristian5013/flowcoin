@@ -1427,7 +1427,7 @@ static_assert(NVFP4_CARD_RECORD == 1152);
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Woverlength-strings"
 
-static const char nvfp4_card_program[] =
+static const char nvfp4_card_ptx[] =
     ".version 8.8\n"
     ".target sm_120a\n"
     ".address_size 64\n"
@@ -1438,6 +1438,9 @@ static const char nvfp4_card_program[] =
                      NVFP4_CARD_STORE_FLOAT);
 
 #pragma GCC diagnostic pop
+
+// The program has a form for the cards of the PTX kind alone.
+static const struct card_program nvfp4_card_program = {.ptx = nvfp4_card_ptx};
 
 // Where word `word` of the eight of a vector's elements lies among them in
 // a record.
@@ -1595,8 +1598,8 @@ static bool nvfp4_card_multiply(struct card *card, const char *entry, size_t par
         (uint64_t)(a->exponent + b->exponent + NVFP4_SUM_EXPONENT + 127 + 63 - 1),
     };
 
-    return card_run(card, nvfp4_card_program, entry, down * across, NVFP4_CARD_THREADS, values,
-                    parameters);
+    return card_run(card, &nvfp4_card_program, entry, down * across, NVFP4_CARD_THREADS,
+                    values, parameters);
 }
 
 bool nvfp4_card_sums(struct card *card, struct card_memory sums, const struct nvfp4_card *a,

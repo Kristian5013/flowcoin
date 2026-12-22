@@ -50,11 +50,12 @@ static const struct level levels[] = {
 #include <sanitizer/asan_interface.h>
 #include <sanitizer/lsan_interface.h>
 
-// What AddressSanitizer is told about this program, which calls the driver
-// of a graphics card. The library of the driver does not start where the
-// gap between the tables of the sanitizer is kept from every use, and it
-// keeps memory for as long as the process runs, which is reported as a
-// leak of the tests if it is not named here.
+// What AddressSanitizer is told about this program, which calls the
+// drivers of graphics cards. The library of NVIDIA's driver does not start
+// where the gap between the tables of the sanitizer is kept from every
+// use. And that library, like the two through which the same driver
+// serves Vulkan, keeps memory for as long as the process runs, which is
+// reported as a leak of the tests if they are not named here.
 const char *__asan_default_options(void)
 {
     return "protect_shadow_gap=0";
@@ -67,15 +68,25 @@ const char *__lsan_default_options(void)
 
 const char *__lsan_default_suppressions(void)
 {
-    return "leak:libcuda.so\n";
+    return "leak:libcuda.so\nleak:libnvidia-glcore.so\nleak:libnvidia-glsi.so\n";
 }
 
 #endif
 
-// Runs every suite, or only those whose name contains the argument.
+// Whether a suite is one to run: every suite is, unless there are
+// arguments, and then those whose name contains one of them.
+static bool chosen(const char *name, int argc, char **argv)
+{
+    for (int i = 1; i < argc; i++) {
+        if (strstr(name, argv[i]) != nullptr) {
+            return true;
+        }
+    }
+    return argc <= 1;
+}
+
 int main(int argc, char **argv)
 {
-    const char *filter = argc > 1 ? argv[1] : "";
     unsigned long suites_run = 0;
 
     // The first query of a process is the one that detects the features,
@@ -93,7 +104,7 @@ int main(int argc, char **argv)
             continue;
         }
         for (size_t s = 0; s < sizeof suites / sizeof suites[0]; s++) {
-            if (strstr(suites[s].name, filter) == nullptr) {
+            if (!chosen(suites[s].name, argc, argv)) {
                 continue;
             }
             const unsigned long failures = check_failures;

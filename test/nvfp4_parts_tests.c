@@ -326,7 +326,7 @@ static void test_card_records(struct card *card)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Woverlength-strings"
 
-static const char integers_program[] =
+static const char integers_text[] =
     ".version 8.8\n"
     ".target sm_120a\n"
     ".address_size 64\n"
@@ -348,6 +348,8 @@ static const char integers_program[] =
     "}\n";
 
 #pragma GCC diagnostic pop
+
+static const struct card_program integers_program = {.ptx = integers_text};
 
 // The floats that a thread may hold are the whole numbers of units of
 // 2^-20 below 2^42. Of each power of two among them, in either sign: the
@@ -406,7 +408,7 @@ static void test_card_integers(struct card *card)
     }
     CHECK(card_write(card, from, floats, sizeof floats));
     CHECK(card_write(card, to, integers, sizeof integers));
-    CHECK(card_run(card, integers_program, "integers", 1, FLOATS,
+    CHECK(card_run(card, &integers_program, "integers", 1, FLOATS,
                    (uint64_t[]){from.address, to.address}, 2));
     CHECK(card_read(card, integers, to, sizeof integers));
     CHECK(memcmp(integers, expected, sizeof integers) == 0);
@@ -445,7 +447,9 @@ void test_nvfp4_parts(void)
 
         if (card_open(&card, index)) {
             test_card_records(&card);
-            test_card_integers(&card);
+            if (card.kind == CARD_PTX) {
+                test_card_integers(&card);
+            }
             card_close(&card);
         }
     }

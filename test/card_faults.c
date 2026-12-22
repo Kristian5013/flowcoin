@@ -3,8 +3,10 @@
 // file LICENSE or https://opensource.org/license/mit.
 
 // What becomes of the cards of a process when a program reads or writes
-// where its card has no memory. card.h says it: the card fails, and with
-// it every card of the process, and none of them opens again.
+// where its card has no memory. card.h says it for the cards of the PTX
+// kind: the card fails, and with it every such card of the process, and
+// none of them opens again. For a card of the other kind it promises
+// nothing, so those are left out here.
 //
 // No test does this unasked. The driver notes every such fault in the log
 // of the system, as error 31 of the card, and there is no way back from it
@@ -22,7 +24,7 @@
 #include <unistd.h>
 
 // The number at one address goes to another.
-static const char program[] =
+static const char moved_text[] =
     ".version 8.8\n"
     ".target sm_120a\n"
     ".address_size 64\n"
@@ -35,6 +37,8 @@ static const char program[] =
     "st.global.u64 [%to], %x;\n"
     "ret;\n"
     "}\n";
+
+static const struct card_program program = {.ptx = moved_text};
 
 // An address at which no card has memory.
 enum : uint64_t { NOWHERE = 4096 };
@@ -64,7 +68,7 @@ static bool moves(struct card *card, uint64_t number)
     }
     const uint64_t parameters[2] = {memory.address + sizeof number, memory.address};
     const bool moved = card_write(card, memory, numbers, sizeof numbers) &&
-                       card_run(card, program, "moved", 1, 1, parameters, 2) &&
+                       card_run(card, &program, "moved", 1, 1, parameters, 2) &&
                        card_read(card, numbers, memory, sizeof numbers) && numbers[1] == number;
 
     card_free(card, memory);
@@ -83,7 +87,7 @@ static bool refuses(struct card *card)
 
     refused &= !card_write(card, memory, &number, sizeof number);
     refused &= !card_read(card, &number, memory, sizeof number);
-    refused &= !card_run(card, program, "moved", 1, 1, parameters, 2);
+    refused &= !card_run(card, &program, "moved", 1, 1, parameters, 2);
     refused &= !card_wait(card);
     card_free(card, memory);
     return refused && card->failure == failure;
@@ -118,7 +122,7 @@ static int faults(size_t index, size_t what)
     const uint64_t parameters[2] = {what == 1 ? NOWHERE : memory.address,
                                     what == 0 ? NOWHERE : memory.address};
 
-    EXPECT(card_run(&faulty, program, "moved", 1, 1, parameters, 2));
+    EXPECT(card_run(&faulty, &program, "moved", 1, 1, parameters, 2));
     EXPECT(!card_wait(&faulty));
     EXPECT(faulty.failure != 0);
     EXPECT(refuses(&faulty));
@@ -148,6 +152,7 @@ int main(int argc, char **argv)
 {
     int failed = 0;
 
+    card_limit(CARD_PTX);
     if (argc == 3) {
         return faults(strtoul(argv[1], nullptr, 10), strtoul(argv[2], nullptr, 10));
     }

@@ -213,6 +213,10 @@ void bench_nvfp4_card(struct card *with)
     const size_t layer_bytes = nvfp4_elements_bytes(LAYER, LENGTH) +
                                nvfp4_scales_bytes(LAYER, LENGTH);
 
+    // The products have a program for the cards of the PTX kind alone.
+    if (with->kind != CARD_PTX) {
+        return;
+    }
     card = with;
     on_left = on_right = (struct nvfp4_card){0};
     fill_floats();

@@ -1466,7 +1466,7 @@ static void test_card_refused(void)
     enum : size_t { A_ROWS = 33, B_ROWS = 5, LENGTH = 128, SUMS = A_ROWS * B_ROWS };
     const struct nvfp4 *const matrix = draw_matrix(&first, 23, A_ROWS, LENGTH);
     struct on_card on = {
-        .card = {.failure = 1},
+        .card = {.failure = 1, .threads = CARD_THREADS},
         .matrix = *matrix,
         .a = {{4096, nvfp4_card_bytes(A_ROWS, LENGTH)}, A_ROWS, LENGTH, 0},
         .b = {{1 << 20, nvfp4_card_bytes(B_ROWS, LENGTH)}, B_ROWS, LENGTH, 0},
@@ -1601,7 +1601,7 @@ static void test_card_stack(void)
 {
     enum : size_t { A_ROWS = 65, B_ROWS = 33, LENGTH = 1088, MOST = 32 * 1024 };
     struct on_card on = {
-        .card = {.failure = 1},
+        .card = {.failure = 1, .threads = CARD_THREADS},
         .matrix = *draw_matrix(&first, 24, A_ROWS, LENGTH),
         .a = {{4096, nvfp4_card_bytes(A_ROWS, LENGTH)}, A_ROWS, LENGTH, 0},
         .b = {{1 << 20, nvfp4_card_bytes(B_ROWS, LENGTH)}, B_ROWS, LENGTH, 0},
@@ -1633,6 +1633,11 @@ static void test_cards(void)
         // Whether a card is to open is for the tests of the cards to say.
         if (!card_open(&card, index)) {
             printf("skip nvfp4 on card %zu: its driver does not give it out\n", index);
+            continue;
+        }
+        // The products have a program for the cards of the PTX kind alone.
+        if (card.kind != CARD_PTX) {
+            card_close(&card);
             continue;
         }
         test_card_products(&card);

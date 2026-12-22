@@ -68,6 +68,15 @@ bool check_aborts(void (*run)(void *), void *argument);
 // tests are to find: with none they leave the cards alone, the driver
 // too, and of any other number a card that is missing or does not open
 // fails a check. Without it a mistake that finds no card would pass.
+//
+// FLOWCOIN_CARD_KINDS in the environment gives the kinds of card that the
+// machine is taken to have, as the number that card_limit() takes. With 6
+// every card is one of the SPIR-V kind, and what computes the programs on
+// the processor is a card as well: so the programs in SPIR-V run on the
+// cards that have programs in PTX, and on a machine without a card. A
+// program that is computed on the processor reads and writes the memory of
+// this process, and one that does so where the process has no access ends
+// the tests, with a line that says so.
 size_t check_cards(void);
 
 // Whether the registers that cpu_wipe() clears hold zero, as far as they

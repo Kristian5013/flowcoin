@@ -6,6 +6,7 @@
 #include "cpu.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -71,7 +72,9 @@ void bench(const char *name, void (*run)(void), size_t items, size_t bytes)
 // Runs every benchmark, or only those whose name contains the argument,
 // once per level, like the tests, and then those of every graphics card,
 // which the level makes no difference to. Pin the process to one core for
-// steady numbers, for example with taskset.
+// steady numbers, for example with taskset. FLOWCOIN_CARD_KINDS in the
+// environment gives the kinds of card that the machine is taken to have,
+// as it does for the tests (check.h).
 int main(int argc, char **argv)
 {
     static const struct {
@@ -100,6 +103,7 @@ int main(int argc, char **argv)
         {"avx512", CPU_AVX2 | CPU_AVX512},
     };
     const char *filter = argc > 1 ? argv[1] : "";
+    const char *const kinds = getenv("FLOWCOIN_CARD_KINDS");
     bool cards = false;
 
     cpu_limit(~0u);
@@ -124,13 +128,17 @@ int main(int argc, char **argv)
     for (size_t b = 0; b < sizeof on_cards / sizeof on_cards[0]; b++) {
         cards |= strstr(on_cards[b].name, filter) != nullptr;
     }
+    if (cards && kinds != nullptr) {
+        card_limit((unsigned)strtoul(kinds, nullptr, 10));
+    }
     for (size_t index = 0; cards && index < card_count(); index++) {
         struct card card;
 
         if (!card_open(&card, index)) {
             continue;
         }
-        printf("card %zu, %s\n", index, card.name);
+        printf("card %zu, %s, programs in %s\n", index, card.name,
+               card.kind == CARD_PTX ? "PTX" : "SPIR-V");
         for (size_t b = 0; b < sizeof on_cards / sizeof on_cards[0]; b++) {
             if (strstr(on_cards[b].name, filter) != nullptr) {
                 on_cards[b].run(&card);
