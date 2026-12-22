@@ -208,6 +208,24 @@ returns that result.
   repository, since their tensor cores are reached in no other way. Every
   other card is driven through Vulkan, which the drivers of all vendors
   implement.
+- A card that is driven through Vulkan has version 1.3 of it and integers
+  of 64 bits. That version obliges every driver to what the kernel builds
+  on: memory that a program reaches by its address, and an instruction
+  for the sum of the products of the four bytes of two words. With that
+  instruction a product of matrices is computed in integers from end to
+  end, twice an element being a byte.
+- A program for such a card is built by code in this repository,
+  instruction by instruction, when a card first runs it. It is not
+  written in a shading language: that would take the compiler of another
+  project to build FlowCoin, or leave its output here as numbers that
+  nobody reads.
+- The tensor cores are not used through Vulkan. What Vulkan offers of
+  them multiplies matrices of bytes and of floats, not of NVFP4 with its
+  scale for every sixteen elements. A product of NVFP4 takes three of
+  its multiplications of bytes, and on an RTX 5090, where one of them was
+  measured, the three come to more time than the product in integers.
+- A matrix lies in the memory of every card in one form, at four and a
+  half bits for an element, whichever way the card is driven.
 - The library of a driver is opened while the program runs, on a machine
   that has it. Nothing of a vendor is needed to build FlowCoin, and a
   machine without a card computes the same bytes on its processor.
