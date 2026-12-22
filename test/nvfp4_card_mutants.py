@@ -3,17 +3,27 @@
 # file LICENSE or https://opensource.org/license/mit.
 
 """The mutants of the code of nvfp4 for a graphics card, for mutate.py: the
-end of nvfp4.c and of nvfp4.h, changed mechanically, and the program that a
-card runs, which is text in strings: each of its instructions taken out,
-each of its numbers one more and one less, and its operations put one for
-another.
+end of nvfp4.c and of nvfp4.h, changed mechanically, and the two programs
+that a card runs. The one in SPIR-V is built by code, which is changed as
+the rest is. The one in PTX is text in strings: each of its instructions
+taken out, each of its numbers one more and one less, and its operations
+put one for another.
 
-They are caught on a card alone. The tests are told how many cards to find
-by FLOWCOIN_CARDS in the environment (see test/check.h), without which a
-machine that has none lets every mutant pass. A mutant may leave a card
-busy until its run is ended, so few of them are run at a time. The driver
-keeps what it has translated in a cache of its own, which
-CUDA_CACHE_DISABLE=1 keeps these hundreds of programs out of.
+A mutant of the code that builds the program in SPIR-V changes a word of
+an entry or changes none. The first is caught on any machine, without a
+card: test/nvfp4_parts_tests.c knows the entries by their digests. The
+tests on cards would let many of these pass, because a driver takes
+modules that the rules of SPIR-V refuse and computes the same sums with
+them.
+
+The other mutants are caught on cards alone, and those of the program in
+PTX on a card of its kind: a machine needs one of either. The tests are
+told how many cards to find by FLOWCOIN_CARDS in the environment (see
+test/check.h), without which a machine that has none lets them pass. A
+mutant may leave a card busy until its run is ended, so few of them are run
+at a time. The driver of the PTX kind keeps what it has translated in a
+cache of its own, which CUDA_CACHE_DISABLE=1 keeps these hundreds of
+programs out of.
 
 Two of the mutants that pass are defects all the same: a warp that goes on
 where the first matrix has no more vectors loads from behind the matrix,
@@ -29,7 +39,12 @@ import mutate
 STAGES = [mutate.RELEASE, mutate.SANITIZERS]
 SUITES = "nvfp4"
 PATH = "nvfp4.c"
+# The parts of the code: what the two kinds of card share with the program
+# in PTX, the code that builds the program in SPIR-V, and the functions
+# that nvfp4.h offers.
 BEGIN = "// The product on a card."
+BUILT = "// The program for the cards of the SPIR-V kind."
+OFFERED = "// Where word `word` of the eight of a vector's elements lies"
 
 # One name put for another of its kind.
 NAMES = {
@@ -68,9 +83,103 @@ NAMES = {
     "down": ["across"],
     "across": ["down"],
     "word": ["v"],
+    "block_a": ["block_b"],
+    "block_b": ["block_a"],
+    "along_a": ["along_b"],
+    "along_b": ["along_a"],
+    "tile_a": ["tile_b"],
+    "tile_b": ["tile_a"],
+    "CARD_SPIRV": ["CARD_PTX"],
     "true": ["false"],
     "false": ["true"],
 }
+
+
+def pairs(*names):
+    """Each name of a pair put for the other."""
+    swaps = {}
+    for one, other in names:
+        swaps[one] = [other]
+        swaps[other] = [one]
+    return swaps
+
+
+# The same for the code that builds the program in SPIR-V. Two pairs of its
+# names are one number each in every entry that is built, and are not put
+# for each other: vectors_a and vectors_b, of which either shape has 64,
+# and NVFP4_CODE_BLOCK and NVFP4_CODE_BLOCKS, the four words of bytes of a
+# block and the four blocks of a group.
+NAMES_BUILT = pairs(
+    ("CARD_WORD", "CARD_WIDE"),
+    ("CARD_OP_BITWISE_AND", "CARD_OP_BITWISE_OR"),
+    ("CARD_OP_I_ADD", "CARD_OP_I_SUB"),
+    ("CARD_OP_U_DIV", "CARD_OP_U_MOD"),
+    ("CARD_OP_SHIFT_LEFT_LOGICAL", "CARD_OP_SHIFT_RIGHT_LOGICAL"),
+    ("CARD_OP_U_CONVERT", "CARD_OP_S_CONVERT"),
+    ("CARD_OP_U_LESS_THAN", "CARD_OP_U_GREATER_THAN"),
+    ("NVFP4_CODE_BYTES", "NVFP4_CODE_BLOCKS"),
+    ("NVFP4_CARD_ELEMENTS", "NVFP4_CARD_SCALES"),
+    ("nvfp4_code_and", "nvfp4_code_or"),
+    ("nvfp4_code_add", "nvfp4_code_sub"),
+    ("nvfp4_code_left", "nvfp4_code_right"),
+    ("nvfp4_code_wide", "nvfp4_code_low"),
+    ("card_code_shared_load", "card_code_get"),
+    ("along_a", "along_b"),
+    ("tile_a", "tile_b"),
+    ("rows_a", "rows_b"),
+    ("at_a", "at_b"),
+    ("first_a", "first_b"),
+    ("tile_at_a", "tile_at_b"),
+    ("word_a", "word_b"),
+    ("factor_a", "factor_b"),
+    ("up_a", "up_b"),
+    ("bytes", "factors"),
+    ("bytes_at", "factors_at"),
+    ("bytes_from", "factors_from"),
+    ("place", "part"),
+    ("down", "along"),
+    ("low", "high"),
+    ("a", "b"),
+    ("i", "j"),
+    ("true", "false"),
+)
+NAMES_BUILT.update({
+    "CARD_BOOL": ["CARD_WORD"],
+    "CARD_OP_BITWISE_XOR": ["CARD_OP_BITWISE_OR"],
+    "CARD_OP_I_MUL": ["CARD_OP_I_ADD"],
+    "CARD_OP_SHIFT_RIGHT_ARITHMETIC": ["CARD_OP_SHIFT_RIGHT_LOGICAL"],
+    "CARD_OP_I_EQUAL": ["CARD_OP_I_NOT_EQUAL"],
+    "CARD_OP_LOGICAL_AND": ["CARD_OP_LOGICAL_OR"],
+    "NVFP4_CODE_WORDS": ["NVFP4_CODE_BLOCK"],
+    "nvfp4_code_mul": ["nvfp4_code_add"],
+    "nvfp4_code_times": ["nvfp4_code_left"],
+    "mine": ["place"],
+    "vector": ["mine"],
+    "within": ["vector"],
+    "mantissa": ["some"],
+    "twice": ["mantissa"],
+    "minus": ["twice"],
+    "scale": ["exponent"],
+    "counted": ["lowest"],
+    "above": ["mantissa"],
+    "magnitude": ["sum"],
+    "aligned": ["magnitude"],
+    "dropped": ["aligned"],
+    "upper": ["top"],
+    "up": ["odd"],
+    "field": ["mantissa"],
+    "exists": ["of_a"],
+    "codes_at": ["scales_at"],
+    "group": ["zero"],
+    "record": ["group"],
+    "which": ["word"],
+    "own": ["word"],
+    "of_block": ["word"],
+    "scaled": ["dot"],
+    "total": ["sum"],
+    "floats": ["true"],
+    "smaller": ["shape"],
+})
 
 EITHER = "where the two are equal, either of them is the result"
 NO_BIT_SHARED = "the two have no bit in common"
@@ -81,9 +190,38 @@ NO_RECORDS = ("a last portion without records, for which card_write() and card_r
 BLOCKS = ("card_run() refuses more blocks than CARD_BLOCKS as well, and the product of the "
           "two numbers does not overflow on the way to it: the sums fit their memory")
 
-EQUIVALENT = [
+EQUIVALENT_SHARED = [
     ("NVFP4_CARD_RECORDS = 16,", "16 -> 17", PORTIONS),
     ("NVFP4_CARD_RECORDS = 16,", "16 -> 15", PORTIONS),
+]
+
+LONGER = "the array is longer by what nothing reads or writes"
+POINTER = ("a parameter that is written as an array is a pointer, whatever number its brackets"
+           " hold")
+SQUARE = "the smaller shape has as many threads along either matrix"
+
+EQUIVALENT_BUILT = [
+    ("const uint32_t values[2] = {a, b};", "2 -> 3", LONGER),
+    ("const uint32_t values[3] = {condition, a, b};", "3 -> 4", LONGER),
+    ("static void nvfp4_code_halves(struct card_code *code, uint32_t codes, uint32_t halves[2])",
+     "2 -> 3", POINTER),
+    ("static void nvfp4_code_halves(struct card_code *code, uint32_t codes, uint32_t halves[2])",
+     "2 -> 1", POINTER),
+    ("uint32_t factors[NVFP4_CODE_BLOCKS])", "NVFP4_CODE_BLOCKS -> NVFP4_CODE_BYTES", POINTER),
+    ("uint32_t scale[NVFP4_CODE_BLOCKS];", "NVFP4_CODE_BLOCKS -> NVFP4_CODE_BYTES", LONGER),
+    ("uint32_t exponent[NVFP4_CODE_BLOCKS];", "NVFP4_CODE_BLOCKS -> NVFP4_CODE_BYTES", LONGER),
+    ("const uint32_t exponent = floats ? nvfp4_code_low(code, card_code_parameter(code, 7)) : 0;",
+     "0 -> 1", "the number stands where no float is made, and nothing reads it there"),
+    ("uint32_t factors_at[NVFP4_CODE_BLOCKS];", "NVFP4_CODE_BLOCKS -> NVFP4_CODE_BYTES", LONGER),
+    ("uint32_t factors_of[NVFP4_CODE_BLOCKS];", "NVFP4_CODE_BLOCKS -> NVFP4_CODE_BYTES", LONGER),
+    ("uint32_t halves[2];", "2 -> 3", LONGER),
+    ("return card->maker == CARD_NVIDIA || card->threads < smaller->along_a * smaller->along_b",
+     "along_a -> along_b", SQUARE),
+    ("return card->maker == CARD_NVIDIA || card->threads < smaller->along_a * smaller->along_b",
+     "along_b -> along_a", SQUARE),
+]
+
+EQUIVALENT_OFFERED = [
     ("for (size_t first = 0; first < count; first += NVFP4_CARD_RECORDS) {", "< -> <=",
      NO_RECORDS),
     ("const size_t some = count - first < NVFP4_CARD_RECORDS ? count - first", "< -> <=",
@@ -99,7 +237,9 @@ EQUIVALENT = [
     ("assert(down <= CARD_BLOCKS / across);", "removed", BLOCKS),
 ]
 
-mutate.mechanical(PATH, STAGES, SUITES, NAMES, EQUIVALENT, begin=BEGIN)
+mutate.mechanical(PATH, STAGES, SUITES, NAMES, EQUIVALENT_SHARED, begin=BEGIN, end=BUILT)
+mutate.mechanical(PATH, STAGES, SUITES, NAMES_BUILT, EQUIVALENT_BUILT, begin=BUILT, end=OFFERED)
+mutate.mechanical(PATH, STAGES, SUITES, NAMES, EQUIVALENT_OFFERED, begin=OFFERED)
 mutate.mechanical("nvfp4.h", STAGES, SUITES, {}, [],
                   begin="// The same products on a graphics card")
 

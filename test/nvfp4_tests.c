@@ -971,10 +971,10 @@ static void test_stack(void)
 
 enum : size_t {
     // The most vectors that the two matrices of a product have where their
-    // numbers are tried one after another: more than the tiles of two
-    // blocks on either side.
+    // numbers are tried one after another: more than two blocks take on
+    // either side, on either kind of card.
     CARD_ROWS_A = 129,
-    CARD_ROWS_B = 81,
+    CARD_ROWS_B = 129,
     // The longest of their vectors where there are that many: the floats
     // of such a matrix are drawn from five bytes each.
     CARD_LENGTH = 832,
@@ -1348,14 +1348,16 @@ static void test_card_pairs(struct card *card)
 }
 
 // Numbers of vectors around those that a warp and a block take of either
-// matrix, with vectors of a few lengths. Each pair of numbers comes with
+// matrix, on either kind of card, with vectors of a few lengths. A block
+// takes 64 vectors of the first matrix, and of the second 32 on a card of
+// the PTX kind and 64 on one of the other. Each pair of numbers comes with
 // two kinds of matrices: drawn ones, whose scales are of every size, so
 // that their sums leave the floats of the card again and again, and
 // floats of nearly one size, whose sums stay there.
 static void test_card_shapes(struct card *card)
 {
     static const size_t a_rows[] = {1, 31, 32, 33, 63, 64, 65, 97, CARD_ROWS_A};
-    static const size_t b_rows[] = {1, 15, 16, 17, 31, 32, 33, 49, CARD_ROWS_B};
+    static const size_t b_rows[] = {1, 15, 16, 17, 31, 32, 33, 49, 63, 64, 65, CARD_ROWS_B};
     static const size_t lengths[] = {64, 128, 448, CARD_LENGTH};
 
     static_assert(2 * COUNT(a_rows) * COUNT(b_rows) <= 256);
@@ -1412,6 +1414,110 @@ static void test_card_empty(struct card *card)
     for (size_t i = 0; i < 6; i++) {
         CHECK(card_sums[GUARD + i] == 0 && bits_of(card_floats[GUARD + i]) == 0);
     }
+}
+
+// Whether the memory of a card is memory of this process: a piece lies
+// here at its address, with its bytes, whatever is written to it. It does
+// where the programs are computed on the processor.
+static bool card_here(struct card *card)
+{
+    struct card_memory memory;
+    uint8_t written[GUARD];
+    uint8_t found[GUARD];
+
+    if (card->kind != CARD_SPIRV || !card_allocate(card, &memory, sizeof written)) {
+        return false;
+    }
+    bool here = true;
+
+    for (size_t round = 0; round < 2 && here; round++) {
+        for (size_t i = 0; i < sizeof written; i++) {
+            written[i] = (uint8_t)(151 * i + 89 * round + 7);
+        }
+        here = card_write(card, memory, written, sizeof written) && card_wait(card) &&
+               check_peek(found, (uintptr_t)memory.address, sizeof found) &&
+               memcmp(found, written, sizeof written) == 0;
+    }
+    card_free(card, memory);
+    return here;
+}
+
+// A product reads nothing but its two matrices and writes nothing but its
+// results. No result tells whether it does, and a card need not fail over
+// a read behind a piece (card.h). But where the memory of the card is
+// memory of this process, a program that touches memory that the process
+// may not touch ends it. So there the two matrices and the results lie in
+// memory of the tests, between pages that may not be touched: up against
+// those behind them, and then against those before them. The numbers of
+// vectors are such that a block has threads without a vector, without a
+// record of vectors, and with all of them.
+static void test_card_fenced(struct card *card)
+{
+    static const size_t cases[][3] = {{1, 1, 64},    {32, 16, 128}, {65, 40, 192},
+                                      {96, 17, 128}, {64, 1, 128},  {40, 33, 192},
+                                      {33, 65, 64},  {129, 97, 64}, {64, 64, 128}};
+
+    for (size_t c = 0; c < COUNT(cases); c++) {
+        const struct nvfp4 *const a =
+            draw_matrix(&first, (uint8_t)(200 + 2 * c), cases[c][0], cases[c][2]);
+        const struct nvfp4 *const b =
+            draw_matrix(&second, (uint8_t)(201 + 2 * c), cases[c][1], cases[c][2]);
+        const size_t count = a->rows * b->rows;
+        // The two matrices on a card, the sums and the floats.
+        const size_t bytes[4] = {nvfp4_card_bytes(a->rows, a->length),
+                                 nvfp4_card_bytes(b->rows, b->length), count * sizeof(int64_t),
+                                 count * sizeof(float)};
+        struct nvfp4_card on_a = {0};
+        struct nvfp4_card on_b = {0};
+
+        nvfp4_sums(wide_sums, a, b);
+        nvfp4_product(wide_product, a, b);
+        if (!card_allocate(card, &on_a.memory, bytes[0]) ||
+            !card_allocate(card, &on_b.memory, bytes[1])) {
+            CHECK(false);
+            return;
+        }
+        CHECK(nvfp4_card_put(card, &on_a, a) && nvfp4_card_put(card, &on_b, b));
+        for (size_t before = 0; before < 2; before++) {
+            uint8_t *spans[4];
+            uint8_t *at[4];
+            size_t lens[4];
+
+            for (size_t i = 0; i < 4; i++) {
+                uint8_t byte;
+
+                spans[i] = check_fenced(bytes[i], &lens[i]);
+                at[i] = before != 0 ? spans[i] : spans[i] + lens[i] - bytes[i];
+                // The process reads the first byte and the last, and none
+                // on either side.
+                CHECK(check_peek(&byte, (uintptr_t)spans[i], 1) &&
+                      check_peek(&byte, (uintptr_t)spans[i] + lens[i] - 1, 1));
+                CHECK(!check_peek(&byte, (uintptr_t)spans[i] - 1, 1) &&
+                      !check_peek(&byte, (uintptr_t)spans[i] + lens[i], 1));
+            }
+            // The records of the matrices, as the card holds them.
+            CHECK(card_read(card, at[0], on_a.memory, bytes[0]));
+            CHECK(card_read(card, at[1], on_b.memory, bytes[1]));
+            struct nvfp4_card fenced_a = on_a;
+            struct nvfp4_card fenced_b = on_b;
+
+            fenced_a.memory = (struct card_memory){(uintptr_t)at[0], bytes[0]};
+            fenced_b.memory = (struct card_memory){(uintptr_t)at[1], bytes[1]};
+            CHECK(nvfp4_card_sums(card, (struct card_memory){(uintptr_t)at[2], bytes[2]},
+                                  &fenced_a, &fenced_b));
+            CHECK(nvfp4_card_product(card, (struct card_memory){(uintptr_t)at[3], bytes[3]},
+                                     &fenced_a, &fenced_b));
+            CHECK(card_wait(card));
+            CHECK(memcmp(at[2], wide_sums, bytes[2]) == 0);
+            CHECK(memcmp(at[3], wide_product, bytes[3]) == 0);
+            for (size_t i = 0; i < 4; i++) {
+                check_unfenced(spans[i], lens[i]);
+            }
+        }
+        card_free(card, on_b.memory);
+        card_free(card, on_a.memory);
+    }
+    CHECK(card->failure == 0);
 }
 
 // The calls on a card that are refused, and those that a card which has
@@ -1570,25 +1676,54 @@ static void test_card_refused(void)
     CHECK(!check_aborts(run_card_sums, &on));
     CHECK(!check_aborts(run_card_product, &on));
 
-    // More tiles than a card runs blocks for: 46340 blocks either way are
-    // fewer than CARD_BLOCKS, and so are 46341 by 46340.
-    static_assert(CARD_BLOCKS == 2147483647);
+    // More vectors than a card runs blocks for: 46340 blocks either way
+    // are fewer than CARD_BLOCKS, and so are 46341 by 46340. A block takes
+    // 64 vectors of the first matrix, and of the second 32 on a card of
+    // the PTX kind and 64 on one of the other, in either shape of its
+    // program.
+    static const struct {
+        enum card_kind kind;
+        uint32_t maker;
+        size_t along;
+    } blocks[] = {{CARD_PTX, CARD_NVIDIA, 32}, {CARD_SPIRV, CARD_NVIDIA, 64}, {CARD_SPIRV, 1, 64}};
+
+    static_assert(CARD_BLOCKS == 2147483647 && NVFP4_CARD_ROWS_MAX == 4294967232);
     on.out = (struct card_memory){1 << 21, SIZE_MAX / 2};
     on.a.memory.bytes = on.b.memory.bytes = SIZE_MAX / 2;
-    on.a.rows = 46341 * 64;
-    on.b.rows = 46340 * 32;
-    CHECK(!check_aborts(run_card_sums, &on));
-    on.a.rows = 46340 * 64;
-    on.b.rows = 46341 * 32;
-    CHECK(!check_aborts(run_card_product, &on));
-    on.a.rows = 46341 * 64;
-    CHECK(check_aborts(run_card_sums, &on));
-    CHECK(check_aborts(run_card_product, &on));
-    on.a.rows = 46341 * 64 - 63;
-    CHECK(check_aborts(run_card_sums, &on));
-    on.a.rows = 46340 * 64 + 1;
-    on.b.rows = 46340 * 32 + 1;
-    CHECK(check_aborts(run_card_product, &on));
+    for (size_t c = 0; c < COUNT(blocks); c++) {
+        const size_t along = blocks[c].along;
+
+        on.card.kind = blocks[c].kind;
+        on.card.maker = blocks[c].maker;
+        on.a.rows = 46341 * 64;
+        on.b.rows = 46340 * along;
+        CHECK(!check_aborts(run_card_sums, &on));
+        on.a.rows = 46340 * 64;
+        on.b.rows = 46341 * along;
+        CHECK(!check_aborts(run_card_product, &on));
+        on.a.rows = 46341 * 64;
+        CHECK(check_aborts(run_card_sums, &on));
+        CHECK(check_aborts(run_card_product, &on));
+        on.a.rows = 46341 * 64 - 63;
+        CHECK(check_aborts(run_card_sums, &on));
+        on.a.rows = 46340 * 64 + 1;
+        on.b.rows = 46340 * along + 1;
+        CHECK(check_aborts(run_card_product, &on));
+
+        // A vector more than a card numbers, in either matrix.
+        on.a.rows = 4294967232;
+        on.b.rows = 1;
+        CHECK(!check_aborts(run_card_sums, &on));
+        on.a.rows++;
+        CHECK(check_aborts(run_card_sums, &on));
+        CHECK(check_aborts(run_card_product, &on));
+        on.a.rows = 1;
+        on.b.rows = 4294967232;
+        CHECK(!check_aborts(run_card_product, &on));
+        on.b.rows++;
+        CHECK(check_aborts(run_card_sums, &on));
+        CHECK(check_aborts(run_card_product, &on));
+    }
 }
 
 #if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__)
@@ -1635,18 +1770,38 @@ static void test_cards(void)
             printf("skip nvfp4 on card %zu: its driver does not give it out\n", index);
             continue;
         }
-        // The products have a program for the cards of the PTX kind alone.
-        if (card.kind != CARD_PTX) {
-            card_close(&card);
-            continue;
+        // The program in SPIR-V has two shapes, and a card runs the one
+        // that suits its maker (nvfp4.c). Here a card of that kind runs
+        // both: it is made out to be of a maker that gets the other. And
+        // a card with fewer threads to a block than the one shape takes
+        // runs the other, whoever made it.
+        const uint32_t maker = card.maker;
+        const size_t threads = card.threads;
+        const size_t shapes = card.kind == CARD_SPIRV && threads >= 256 ? 2 : 1;
+        const bool here = card_here(&card);
+
+        for (size_t s = 0; s < shapes; s++) {
+            if (s == 1) {
+                card.maker = maker == CARD_NVIDIA ? CARD_NVIDIA + 1 : CARD_NVIDIA;
+            }
+            test_card_products(&card);
+            test_card_largest(&card);
+            test_card_single(&card);
+            test_card_pairs(&card);
+            test_card_shapes(&card);
+            test_card_exponents(&card);
+            test_card_empty(&card);
+            if (here) {
+                test_card_fenced(&card);
+            }
         }
-        test_card_products(&card);
-        test_card_largest(&card);
-        test_card_single(&card);
-        test_card_pairs(&card);
-        test_card_shapes(&card);
-        test_card_exponents(&card);
-        test_card_empty(&card);
+        if (card.kind == CARD_SPIRV) {
+            card.maker = CARD_NVIDIA + 1;
+            card.threads = 128;
+            test_card_products(&card);
+        }
+        card.maker = maker;
+        card.threads = threads;
         CHECK(card.failure == 0);
         card_close(&card);
     }

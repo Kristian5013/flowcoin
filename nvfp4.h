@@ -156,6 +156,10 @@ void nvfp4_product(float *product, const struct nvfp4 *a, const struct nvfp4 *b)
 // if the number of its vectors were a multiple of this.
 enum : size_t { NVFP4_CARD_VECTORS = 32 };
 
+// The most vectors of a matrix that a card multiplies. A card numbers
+// them in 32 bits, on to the end of a block of 64.
+enum : size_t { NVFP4_CARD_ROWS_MAX = UINT32_MAX - 63 };
+
 // A matrix in the memory of a card.
 struct nvfp4_card {
     // At least nvfp4_card_bytes() bytes of the card. They hold what the
@@ -188,9 +192,10 @@ static inline size_t nvfp4_card_bytes(size_t rows, size_t length)
                                   const struct nvfp4_card *from);
 
 // Starts the computation of what nvfp4_sums() computes, from two matrices
-// of one length on a card, into memory of that card: a->rows * b->rows
-// integers of 64 bits, the lowest byte first, at an address that is a
-// multiple of eight. The memory is none that a matrix lies in.
+// of one length on a card, of NVFP4_CARD_ROWS_MAX vectors each at most,
+// into memory of that card: a->rows * b->rows integers of 64 bits, the
+// lowest byte first, at an address that is a multiple of eight. The memory
+// is none that a matrix lies in.
 //
 // The call does not wait for the card. The sums are there when a function
 // that waits for it has returned true: card_wait(), or the card_read()

@@ -62,6 +62,18 @@ bool check_stack_holds(struct stack_use use, const uint8_t *bytes, size_t len);
 // stays.
 bool check_aborts(void (*run)(void *), void *argument);
 
+// Whole pages of memory, `bytes` bytes at least, with sixteen pages on
+// either side that the process may not touch. `*len` is how many bytes
+// there are. From the first such memory on, a read or a write where the
+// process has no access ends the tests, with a line that says so.
+uint8_t *check_fenced(size_t bytes, size_t *len);
+void check_unfenced(uint8_t *memory, size_t len);
+
+// Reads up to 512 bytes at an address, if this process has them to read.
+// Where it has not, nothing is read and nothing ends: the system is asked
+// for the bytes, and it refuses.
+bool check_peek(uint8_t *to, uintptr_t address, size_t len);
+
 // The number of graphics cards that the tests work with, which are the
 // first so many of card.h. It is the number that the machine has, unless
 // FLOWCOIN_CARDS in the environment gives one. That says how many the

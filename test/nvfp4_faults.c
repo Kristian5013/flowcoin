@@ -22,6 +22,16 @@
 // a process. So this is a program of its own, and it starts itself once
 // more for each case.
 //
+// That a card fails over such a read is what card.h says of the cards of
+// the PTX kind, and those alone are tried here. The program in SPIR-V has
+// threads that are to load nothing as well, those for the vectors that a
+// matrix has no record of, and of a card of that kind nothing is promised:
+// none of the four that this was tried with through Vulkan, under three
+// drivers, failed over a read right behind a piece. Where the programs are
+// computed on the processor, though, the memory of the card is memory of
+// the process, and there the tests multiply between pages that may not be
+// touched (nvfp4_tests.c).
+//
 // Usage: nvfp4_faults              every case on every card
 //        nvfp4_faults CARD CASE    one case, in this process
 
@@ -153,8 +163,8 @@ static int reads(size_t index, size_t number)
     longer->rows += NVFP4_CARD_VECTORS;
     longer->memory.bytes = nvfp4_card_bytes(longer->rows, longer->length);
     if (nvfp4_card_sums(&card, out_sums, &on_a, &on_b) && card_wait(&card)) {
-        printf("nvfp4_faults: the card has memory behind the piece that was allocated last, "
-               "so nothing was shown\n");
+        printf("nvfp4_faults: the card did not fail over a read behind the piece that was "
+               "allocated last, so nothing was shown\n");
         return 3;
     }
     return 0;
@@ -164,7 +174,6 @@ int main(int argc, char **argv)
 {
     int failed = 0;
 
-    // The products have a program for the cards of the PTX kind alone.
     card_limit(CARD_PTX);
     if (argc == 3) {
         return reads(strtoul(argv[1], nullptr, 10), strtoul(argv[2], nullptr, 10));

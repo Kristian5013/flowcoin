@@ -35,11 +35,11 @@ add_executable(test_flowcoin_onefile ${test_sources})
 target_link_libraries(test_flowcoin_onefile PRIVATE flowcoin_core_onefile Threads::Threads)
 add_test(NAME flowcoin_onefile COMMAND test_flowcoin_onefile)
 
-# The suites of the graphics cards once more, with every card taken for one
-# that runs programs in SPIR-V, and what computes such programs on the
-# processor taken for a card. So these programs run on the cards that have
-# programs of another kind as well, and on a machine without a card.
-add_test(NAME flowcoin_spirv COMMAND test_flowcoin card)
+# The suites that work with graphics cards once more, with every card taken
+# for one that runs programs in SPIR-V, and what computes such programs on
+# the processor taken for a card. So these programs run on the cards that
+# have programs of another kind as well, and on a machine without a card.
+add_test(NAME flowcoin_spirv COMMAND test_flowcoin card nvfp4)
 set_tests_properties(flowcoin_spirv PROPERTIES ENVIRONMENT "FLOWCOIN_CARD_KINDS=6")
 
 # Whether the code keeps its secrets out of jumps and addresses is a

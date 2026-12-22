@@ -9,7 +9,11 @@
 // with every number of groups and of vectors that the code for AVX2 takes
 // a way of its own for. The bytes that a matrix has in the memory of a
 // card are no one's but the module's, and are looked at here as well, and
-// so is the integer that a thread of a card takes a float for.
+// so are the integer that a thread of a card takes a float for, in the
+// program in PTX, and the float that it makes of a sum, in the program in
+// SPIR-V. Of the program in SPIR-V the words themselves are looked at,
+// which takes no card, with what it refuses to be built as and the shape
+// that a card gets.
 //
 // So this file is nvfp4.c with tests after it. The functions that nvfp4.c
 // offers are renamed here, to leave the names to the core that the other
@@ -31,9 +35,11 @@
 #include "keccak.h"
 #include "suites.h"
 
-#if defined(CPU_X86_64)
+#include <stdlib.h>
 
 #define COUNT(array) (sizeof(array) / sizeof((array)[0]))
+
+#if defined(CPU_X86_64)
 
 enum : size_t {
     // The scales of a group.
@@ -417,6 +423,298 @@ static void test_card_integers(struct card *card)
     CHECK(card->failure == 0);
 }
 
+// The bits of a float.
+static uint32_t bits_of(float value)
+{
+    uint32_t bits;
+
+    memcpy(&bits, &value, sizeof bits);
+    return bits;
+}
+
+// The float of a sum, as the program of the products in SPIR-V makes it,
+// in a program of its own: thread t of block b reads the sum of that
+// place in the run and writes the bits of its float.
+static void floats_build(struct card_code *code, const char *entry, size_t threads)
+{
+    const uint32_t sums = card_code_parameter(code, 0);
+    const uint32_t floats = card_code_parameter(code, 1);
+    const uint32_t exponent = nvfp4_code_low(code, card_code_parameter(code, 2));
+    const uint32_t thread = card_code_thread(code);
+    const uint32_t place = nvfp4_code_add(
+        code, nvfp4_code_times(code, card_code_block(code), (uint32_t)threads), thread);
+
+    assert(strcmp(entry, "floats") == 0);
+    card_code_store(
+        code, CARD_WORD, floats, place,
+        nvfp4_code_nearest(code, card_code_load(code, CARD_WIDE, sums, place), exponent));
+}
+
+static const struct card_program floats_program = {.spirv = floats_build};
+
+// The sums are those on which the float turns. Of each number of bits
+// that a sum has, in either sign: the power of two itself; a mantissa
+// that is even and one that is odd, each with half of its last place
+// below it, with one less than the half and with one more; the mantissa
+// of ones with the half and with all that fits below it, which carry into
+// the next power; and numbers drawn between. With them zero, and the two
+// ends of 64 bits. All of it under the exponents at both ends of those
+// that a product has, and under one between.
+static void test_card_floats(struct card *card)
+{
+    enum : size_t { THREADS = 128, BLOCKS = 9, SUMS = THREADS * BLOCKS, DRAWN = 3 };
+    static const uint8_t seed[] = "nvfp4_parts floats on a card";
+    static const int exponents[] = {NVFP4_FLOAT_EXPONENT_MIN, -43, NVFP4_FLOAT_EXPONENT_MAX};
+    static int64_t sums[SUMS];
+    static uint32_t expected[SUMS];
+    static uint32_t floats[SUMS + 1];
+    uint8_t drawn[63 * DRAWN * 8];
+    uint64_t magnitudes[SUMS / 2];
+    struct card_memory from = {0};
+    struct card_memory to = {0};
+    size_t count = 0;
+
+    shake256(drawn, sizeof drawn, seed, sizeof seed);
+    for (size_t top = 0; top < 63; top++) {
+        const uint64_t power = UINT64_C(1) << top;
+
+        magnitudes[count++] = power;
+        for (size_t i = 0; i < DRAWN; i++) {
+            uint64_t below;
+
+            memcpy(&below, drawn + 8 * (DRAWN * top + i), sizeof below);
+            magnitudes[count++] = power | (below & (power - 1));
+        }
+        if (top < 24) {
+            continue;
+        }
+        // The last place of the mantissa of a number of so many bits, and
+        // the half of it.
+        const uint64_t last = UINT64_C(1) << (top - 23);
+        const uint64_t half = last / 2;
+        const uint64_t even = power | (UINT64_C(0x2a5a5a) << (top - 23));
+        const uint64_t odd = even | last;
+        const uint64_t ones = (UINT64_C(0xffffff) << (top - 23));
+
+        magnitudes[count++] = even + half;
+        magnitudes[count++] = odd + half;
+        magnitudes[count++] = ones + half;
+        magnitudes[count++] = ones + (last - 1);
+        if (half > 1) {
+            magnitudes[count++] = even + half - 1;
+            magnitudes[count++] = even + half + 1;
+            magnitudes[count++] = odd + half - 1;
+            magnitudes[count++] = odd + half + 1;
+        }
+    }
+    assert(2 * count + 4 <= SUMS);
+    memset(sums, 0, sizeof sums);
+    for (size_t i = 0; i < count; i++) {
+        sums[2 * i] = (int64_t)magnitudes[i];
+        sums[2 * i + 1] = -(int64_t)magnitudes[i];
+    }
+    sums[2 * count] = INT64_MAX;
+    sums[2 * count + 1] = INT64_MIN;
+    sums[2 * count + 2] = INT64_MIN + 1;
+    // The half of a last place goes to the even mantissa: down from an
+    // even one, and up from an odd one.
+    CHECK(magnitudes[4 * 24 + 4] == (UINT64_C(0xaa5a5a) << 1) + 1 &&
+          magnitudes[4 * 24 + 5] == (UINT64_C(0xaa5a5b) << 1) + 1);
+    CHECK(bits_of(nvfp4_parts_float((INT64_C(0xaa5a5a) << 1) + 1, 0)) == 0x4baa5a5a &&
+          bits_of(nvfp4_parts_float((INT64_C(0xaa5a5b) << 1) + 1, 0)) == 0x4baa5a5c);
+
+    if (!card_allocate(card, &from, sizeof sums) || !card_allocate(card, &to, sizeof floats)) {
+        CHECK(false);
+        return;
+    }
+    CHECK(card_write(card, from, sums, sizeof sums));
+    for (size_t e = 0; e < COUNT(exponents); e++) {
+        // The exponent field as nvfp4_code_nearest() takes it.
+        const uint64_t parameters[3] = {from.address, to.address,
+                                        (uint64_t)(exponents[e] + 127 + 63 - 1)};
+
+        for (size_t i = 0; i < SUMS; i++) {
+            expected[i] = bits_of(nvfp4_parts_float(sums[i], exponents[e]));
+        }
+        memset(floats, CARD_UNWRITTEN, sizeof floats);
+        CHECK(card_write(card, to, floats, sizeof floats));
+        CHECK(card_run(card, &floats_program, "floats", BLOCKS, THREADS, parameters, 3));
+        CHECK(card_read(card, floats, to, sizeof floats));
+        CHECK(memcmp(floats, expected, sizeof expected) == 0);
+        CHECK(all_bytes((const uint8_t *)&floats[SUMS], sizeof floats[SUMS], CARD_UNWRITTEN));
+    }
+    card_free(card, to);
+    card_free(card, from);
+    CHECK(card->failure == 0);
+}
+
+// The entries of the program in SPIR-V are the same words on every machine,
+// whatever compiled this file: so many of them, and this the SHAKE256 of
+// the module as a file, its words in little-endian order.
+//
+// They are the modules that the validator of SPIRV-Tools accepted under the
+// rules of Vulkan 1.3, and that the cards were measured with. No test on a
+// card stands in for that. Of the modules that mechanical changes to the
+// code make, the three drivers that were tried took 26 that the validator
+// refuses, each with a value of the wrong type for its operation, and
+// computed every sum of the tests with them; and one that reads beyond
+// the words that its block shares found zeros there under two of the
+// drivers. So an entry that differs from these is another program: it is
+// validated and measured again before its digest is written here.
+static void test_card_entries(void)
+{
+    static const struct {
+        const char *entry;
+        size_t threads;
+        size_t count;
+        const char *digest;
+    } entries[] = {
+        {"nvfp4_sums", 128, 17428,
+         "2fb6886b2e856815e86bf2ff3934752d16dc8c111e3c8057c8940df36e1f1e57"},
+        {"nvfp4_product", 128, 22455,
+         "159e6afaf7b9cc7238ed5a1c777213d2731105e81ec58fabe3d7ccbc3d4c576e"},
+        {"nvfp4_sums", 256, 10092,
+         "4a671516232903ccb566e8573af2863ed1b7c22be441b11d5fc81cc1e9a85260"},
+        {"nvfp4_product", 256, 12627,
+         "6d84545e63eba0496ee332ccbcbb2b06bc1e9826e5b5e7f72f40fe3fc6ef65fd"},
+    };
+    static uint32_t words[CARD_WORDS];
+    static uint8_t bytes[4 * CARD_WORDS];
+
+    for (size_t e = 0; e < COUNT(entries); e++) {
+        uint8_t expected[32];
+        uint8_t digest[32];
+        const size_t count = card_words(&nvfp4_card_program, entries[e].entry,
+                                        entries[e].threads, words);
+
+        CHECK(unhex(expected, sizeof expected, entries[e].digest) == sizeof expected);
+        CHECK(count == entries[e].count);
+        for (size_t i = 0; i < count; i++) {
+            bytes[4 * i] = (uint8_t)words[i];
+            bytes[4 * i + 1] = (uint8_t)(words[i] >> 8);
+            bytes[4 * i + 2] = (uint8_t)(words[i] >> 16);
+            bytes[4 * i + 3] = (uint8_t)(words[i] >> 24);
+        }
+        shake256(digest, sizeof digest, bytes, 4 * count);
+        CHECK_BYTES(digest, expected, sizeof digest);
+    }
+}
+
+// An entry that is asked of a program, and a program that builds the sums
+// in the shape that `shaped` holds.
+struct asked {
+    const struct card_program *program;
+    const char *entry;
+    size_t threads;
+};
+
+static struct nvfp4_code_shape shaped;
+
+static void shaped_build(struct card_code *code, const char *entry, size_t threads)
+{
+    (void)entry;
+    (void)threads;
+    nvfp4_code_entry(code, shaped, false);
+}
+
+static const struct card_program shaped_program = {.spirv = shaped_build};
+
+static void run_asked(void *argument)
+{
+    static uint32_t words[CARD_WORDS];
+    const struct asked *const asked = argument;
+
+    if (card_words(asked->program, asked->entry, asked->threads, words) == 0) {
+        abort();
+    }
+}
+
+// What the program is not built as. It has the two entries, each for
+// blocks of the threads of one of its two shapes, and no other. And the
+// shape of a block gives no thread a tile of more than eight vectors of a
+// matrix, of which the arrays of the code have room for no more; it has
+// each thread take apart the same number of words of codes, which are all
+// those of a vector or half of them.
+static void test_card_refused(void)
+{
+    static const struct {
+        const char *entry;
+        size_t threads;
+        bool refused;
+    } entries[] = {
+        {"nvfp4_sums", 128, false},   {"nvfp4_sums", 256, false},
+        {"nvfp4_product", 128, false}, {"nvfp4_product", 256, false},
+        {"other", 128, true},          {"other", 256, true},
+        {"nvfp4_sums", 64, true},      {"nvfp4_sums", 255, true},
+        {"nvfp4_sums", 257, true},     {"nvfp4_product", 1, true},
+        {"nvfp4_product", 127, true},  {"nvfp4_product", CARD_THREADS, true},
+    };
+    static const struct {
+        struct nvfp4_code_shape shape;
+        bool refused;
+    } shapes[] = {
+        // The two shapes of the program, and one with a tile of eight
+        // vectors of the first matrix.
+        {{16, 8, 4, 8}, false},
+        {{16, 16, 4, 4}, false},
+        {{8, 16, 8, 4}, false},
+        // A tile of nine vectors, of either matrix, and nothing else
+        // amiss: each thread has a whole vector to take apart.
+        {{2, 18, 9, 1}, true},
+        {{18, 2, 1, 9}, true},
+        // 132 vectors for 128 threads.
+        {{32, 4, 4, 1}, true},
+        // A quarter of a vector for each thread, and three quarters.
+        {{16, 16, 2, 2}, true},
+        {{16, 8, 4, 4}, true},
+    };
+
+    for (size_t e = 0; e < COUNT(entries); e++) {
+        struct asked asked = {&nvfp4_card_program, entries[e].entry, entries[e].threads};
+
+        CHECK(check_aborts(run_asked, &asked) == entries[e].refused);
+    }
+    for (size_t s = 0; s < COUNT(shapes); s++) {
+        struct asked asked = {&shaped_program, "shaped",
+                              shapes[s].shape.along_a * shapes[s].shape.along_b};
+
+        shaped = shapes[s].shape;
+        CHECK(check_aborts(run_asked, &asked) == shapes[s].refused);
+    }
+}
+
+// The shape that a card gets is the one of 128 threads on a card of NVIDIA,
+// whatever its blocks have room for, and on a card whose blocks have room
+// for fewer than 256 threads; and the one of 256 threads on every other.
+// The two are as their description says.
+static void test_card_shape(void)
+{
+    static const struct {
+        uint32_t maker;
+        size_t threads;
+        size_t shape;
+    } cases[] = {
+        {CARD_NVIDIA, CARD_THREADS, 0}, {CARD_NVIDIA, 256, 0}, {CARD_NVIDIA, 128, 0},
+        {0x8086, CARD_THREADS, 1},      {0x8086, 257, 1},      {0x8086, 256, 1},
+        {0x8086, 255, 0},               {0x8086, 128, 0},      {0x1002, CARD_THREADS, 1},
+        {0x1002, 128, 0},               {0, 256, 1},           {0, 128, 0},
+    };
+    static struct card card = {.kind = CARD_SPIRV};
+    const struct nvfp4_code_shape *const larger = &nvfp4_code_shapes[0];
+    const struct nvfp4_code_shape *const smaller = &nvfp4_code_shapes[1];
+
+    CHECK(COUNT(nvfp4_code_shapes) == 2);
+    CHECK(larger->along_a == 16 && larger->along_b == 8 && larger->tile_a == 4 &&
+          larger->tile_b == 8);
+    CHECK(smaller->along_a == 16 && smaller->along_b == 16 && smaller->tile_a == 4 &&
+          smaller->tile_b == 4);
+    for (size_t c = 0; c < COUNT(cases); c++) {
+        card.maker = cases[c].maker;
+        card.threads = cases[c].threads;
+        CHECK(nvfp4_code_shape(&card) == &nvfp4_code_shapes[cases[c].shape]);
+    }
+}
+
 void test_nvfp4_parts(void)
 {
     // The code written for the processor is the code that runs on it.
@@ -438,6 +736,10 @@ void test_nvfp4_parts(void)
 #else
     CHECK(nvfp4_select() == &nvfp4_portable);
 #endif
+    // The program in SPIR-V is looked at where there is no card as well.
+    test_card_entries();
+    test_card_refused();
+    test_card_shape();
     // Whether a card that is to be there opens is for the tests of the
     // cards to say.
     const size_t cards = check_cards();
@@ -449,6 +751,8 @@ void test_nvfp4_parts(void)
             test_card_records(&card);
             if (card.kind == CARD_PTX) {
                 test_card_integers(&card);
+            } else {
+                test_card_floats(&card);
             }
             card_close(&card);
         }

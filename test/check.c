@@ -3,7 +3,8 @@
 // file LICENSE or https://opensource.org/license/mit.
 
 // For what POSIX adds to C: threads, which give a function a stack that can
-// be read afterwards, and processes, which a call that aborts ends one of.
+// be read afterwards, processes, which a call that aborts ends one of, and
+// pages of memory that the process may not touch.
 #define _POSIX_C_SOURCE 200809L
 
 #include "check.h"
@@ -18,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -210,6 +212,8 @@ bool check_aborts(void (*run)(void *), void *argument)
 }
 
 enum {
+    // The pages that may not be touched, on either side.
+    FENCE_PAGES = 16,
     // The status that the tests end with if memory was touched that the
     // process may not touch.
     TOUCHED = 87,
@@ -235,6 +239,54 @@ static void watch_touches(void)
     const int set = sigaction(SIGSEGV, &action, nullptr);
 
     assert(set == 0);
+}
+
+uint8_t *check_fenced(size_t bytes, size_t *len)
+{
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    const size_t fence = FENCE_PAGES * page;
+    // Pages of zeros that are this process's alone.
+    const int zeros = open("/dev/zero", O_RDWR);
+
+    assert(zeros >= 0);
+    *len = (bytes + page - 1) / page * page;
+    uint8_t *const all = mmap(nullptr, *len + 2 * fence, PROT_NONE, MAP_PRIVATE, zeros, 0);
+
+    assert(all != MAP_FAILED);
+    const int allowed = mprotect(all + fence, *len, PROT_READ | PROT_WRITE);
+
+    assert(allowed == 0);
+    close(zeros);
+    watch_touches();
+    return all + fence;
+}
+
+void check_unfenced(uint8_t *memory, size_t len)
+{
+    const size_t fence = FENCE_PAGES * (size_t)sysconf(_SC_PAGESIZE);
+    const int unmapped = munmap(memory - fence, len + 2 * fence);
+
+    assert(unmapped == 0);
+}
+
+bool check_peek(uint8_t *to, uintptr_t address, size_t len)
+{
+    int ends[2];
+    bool there = false;
+
+    // A pipe takes so many bytes at once on every system.
+    assert(len <= 512);
+    if (pipe(ends) != 0) {
+        return false;
+    }
+    // The system copies the bytes into the pipe, and refuses where the
+    // process has none.
+    if (write(ends[1], (const void *)address, len) == (ssize_t)len) {
+        there = read(ends[0], to, len) == (ssize_t)len;
+    }
+    close(ends[0]);
+    close(ends[1]);
+    return there;
 }
 
 size_t check_cards(void)
