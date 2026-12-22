@@ -189,6 +189,12 @@ returns that result.
   nowhere and was found by measurement. So a matrix keeps the scales of
   every four blocks within one exponent of each other, and the
   instruction is never asked for a sum that it would not return exactly.
+- A card adds the results of its tensor cores as floats for as long as
+  that is exact, and it knows when it is not: it adds twice, rounding
+  down and rounding up, and the two sums are the same float only if the
+  exact sum is one. Where they differ it goes on in integers. To take
+  every result to an integer makes a product take about half as long
+  again, and what is exact has no rounding to differ in.
 - Whatever else the kernel computes is defined in the same way: in
   integers, or in the operations on floats that every card rounds
   correctly, which are addition, subtraction and multiplication, taken in
@@ -202,6 +208,9 @@ returns that result.
   repository, since their tensor cores are reached in no other way. Every
   other card is driven through Vulkan, which the drivers of all vendors
   implement.
+- The library of a driver is opened while the program runs, on a machine
+  that has it. Nothing of a vendor is needed to build FlowCoin, and a
+  machine without a card computes the same bytes on its processor.
 
 ## Code
 
@@ -210,18 +219,19 @@ returns that result.
   spell out: no hidden call, allocation or initialization. Consensus code
   and constant-time cryptography both have to be read that closely. What
   goes beyond the standard is confined to code that is compiled for one
-  architecture: vector instructions and their detection, which have a
-  portable equivalent, and the clearing of registers, which C has no
-  words for.
+  architecture or one operating system: vector instructions and their
+  detection, which have a portable equivalent; the clearing of registers,
+  which C has no words for; and the opening of a graphics driver's
+  library, without which a machine has no cards.
 - The code lies flat in the repository root, one file per subsystem with
   its header, as in SQLite, zlib and OpenSSH. A subsystem is read from top
   to bottom in one place. Tests, known answers and benchmarks are in
   `test/`, documents in `doc/`.
 - A primitive is one file that holds every implementation of it: the
-  portable one and those for the vector instructions of a processor. They
-  share one description of the algorithm, the fastest that the processor
-  supports is chosen when the program runs, and all of them return the
-  same bytes.
+  portable one, those for the vector instructions of a processor, and the
+  programs that a graphics card runs. They share one description of the
+  algorithm and return the same bytes. Of those for the processor, the
+  fastest that it supports is chosen when the program runs.
 - Code that works with a secret takes the same steps and reads the same
   memory whatever the secret is. Before it returns to its caller it clears
   the registers and the stack it worked on, in one call that is written
