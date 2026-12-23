@@ -221,6 +221,15 @@ returns that result.
   within 2^-28, and shares that come to one within 2^-23. For every angle
   and every power that the steps can be given, 2^32 of each, the result
   was compared with that of the C library.
+- What training brings back through these functions is defined in the
+  same way. A product and a difference of two floats are the nearest
+  floats. The sum of the products of two vectors of floats, which the way
+  back through a root mean square and through shares takes, is not asked
+  to be: the exact sum has no room in integers of 64 bits. Every product
+  is brought to the exponent of the largest and cut off 36 bits below it,
+  and what is left is added up in integers. No order of the additions
+  changes that sum, and it is within 2^-36 of the largest product for
+  each product that it adds.
 - What training brings back to a layer, the gradients, is rounded to the
   format at random: a number becomes one of the two values that it lies
   between, the nearer of them the more often, and so is right on average.
