@@ -195,11 +195,30 @@ returns that result.
   exact sum is one. Where they differ it goes on in integers. To take
   every result to an integer makes a product take about half as long
   again, and what is exact has no rounding to differ in.
-- Whatever else the engine computes is defined in the same way: in
-  integers, or in the operations on floats that every card rounds
-  correctly, which are addition, subtraction and multiplication, taken in
-  one fixed order. Division, square roots and exponentials are rounded
-  differently from card to card and are not left to them.
+- Whatever else the engine computes is defined in the same way: by
+  integer arithmetic on the bits of the numbers, floats among them, so
+  that a result is the same bits wherever it is computed. A card computes
+  with its own floats only where those give these bits. Vulkan obliges a
+  card to round an addition or a multiplication of floats correctly, but
+  not to keep a result that is too small to be a normal float: of the
+  four devices that this was tried with, three promise nothing about such
+  a result. Division, square roots and exponentials are rounded
+  differently from card to card.
+- What training brings back to a layer, the gradients, is rounded to the
+  format at random: a number becomes one of the two values that it lies
+  between, the nearer of them the more often, and so is right on average.
+  Rounded to the nearest value, what is small in a gradient is lost in
+  every step alike: a small model of bytes that came to a loss of 1.61 in
+  floats and of 1.68 with random rounding stayed at 1.91. The numbers
+  that decide come from ChaCha20 under a key, so every machine rounds in
+  the same way, and a step is computed again to the same bytes.
+- The weights of a layer are multiplied from both sides: with what the
+  layer is given, and with what training brings back to it. So a scale of
+  the weights is shared by a tile of sixteen elements in each of sixteen
+  vectors, and the matrix the other way round is a matrix of the format
+  with the same numbers. The way back then differentiates what the way
+  forward computed. In the same model the tiles cost nothing that was
+  measurable: it came to 1.68 with them and without.
 - The code for the processor is the definition. It is portable C that
   computes in integers, and what a graphics card computes is right if it
   is what that code computes.
