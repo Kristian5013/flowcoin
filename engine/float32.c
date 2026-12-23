@@ -82,35 +82,36 @@ static inline float float32_make_signed(int64_t number, int field)
     return float32_make(negative, negative ? 0 - (uint64_t)number : (uint64_t)number, field);
 }
 
+// The float nearest to the sum of two floats.
+static inline float float32_sum(struct float32_parts large, struct float32_parts small)
+{
+    if (small.field > large.field) {
+        const struct float32_parts other = large;
+
+        large = small;
+        small = other;
+    }
+    // A float more than 25 exponents below another is less than a quarter
+    // of its last place, and changes nothing in it. Else both are whole
+    // numbers of the last place of the smaller, each with its sign, the
+    // larger one of 49 bits at most. A zero, whose field is zero, adds
+    // nothing either way.
+    const int apart = large.field - small.field;
+
+    if (apart > 25) {
+        return float32_make(large.negative, large.mantissa, large.field);
+    }
+    const int64_t high = (int64_t)large.mantissa << apart;
+    const int64_t low = small.mantissa;
+
+    return float32_make_signed((large.negative ? -high : high) + (small.negative ? -low : low),
+                               small.field);
+}
+
 void float32_add(float *sums, const float *a, const float *b, size_t count)
 {
     for (size_t i = 0; i < count; i++) {
-        struct float32_parts large = float32_take(a[i]);
-        struct float32_parts small = float32_take(b[i]);
-
-        if (small.field > large.field) {
-            const struct float32_parts other = large;
-
-            large = small;
-            small = other;
-        }
-        // A float more than 25 exponents below another is less than a
-        // quarter of its last place, and changes nothing in it. Else both
-        // are whole numbers of the last place of the smaller, each with
-        // its sign, the larger one of 49 bits at most. A zero, whose field
-        // is zero, adds nothing either way.
-        const int apart = large.field - small.field;
-
-        if (apart > 25) {
-            sums[i] = float32_make(large.negative, large.mantissa, large.field);
-        } else {
-            const int64_t high = (int64_t)large.mantissa << apart;
-            const int64_t low = small.mantissa;
-
-            sums[i] = float32_make_signed((large.negative ? -high : high) +
-                                              (small.negative ? -low : low),
-                                          small.field);
-        }
+        sums[i] = float32_sum(float32_take(a[i]), float32_take(b[i]));
     }
 }
 
@@ -429,6 +430,136 @@ void float32_softmax(float *shares, const float *scores, size_t rows, size_t len
                 float32_power(float32_below(largest, float32_fixed(in[i], power)));
 
             out[i] = float32_make(false, share * reciprocal, 120 - total_bits);
+        }
+        for (size_t i = taken; i < length; i++) {
+            out[i] = 0;
+        }
+    }
+}
+
+// The way back.
+
+// The float nearest to the product of two floats times 2^power.
+static inline float float32_product(struct float32_parts a, struct float32_parts b, int power)
+{
+    return float32_make(a.negative != b.negative, (uint64_t)a.mantissa * b.mantissa,
+                        a.field + b.field - 150 + power);
+}
+
+void float32_square_back(float *back, const float *values, const float *gradients, size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        struct float32_parts value = float32_take(values[i]);
+
+        // Nothing comes back to what was not above zero.
+        value.mantissa = value.negative ? 0 : value.mantissa;
+        back[i] = float32_product(value, float32_take(gradients[i]), 1);
+    }
+}
+
+// The sum of the products of two rows of floats: a whole number with its
+// sign, and its unit as the field that float32_make() takes.
+struct float32_total {
+    int64_t sum;
+    int field;
+};
+
+static inline struct float32_total float32_products(const float *a, const float *b, size_t count)
+{
+    int64_t sum = 0;
+    int top = 0;
+
+    // The largest exponent of a product that is not zero, as the sum of
+    // the fields of its two floats.
+    for (size_t i = 0; i < count; i++) {
+        const struct float32_parts left = float32_take(a[i]);
+        const struct float32_parts right = float32_take(b[i]);
+
+        if (left.field != 0 && right.field != 0 && left.field + right.field > top) {
+            top = left.field + right.field;
+        }
+    }
+    // The products of mantissas are below 2^48. Ten bits down they are
+    // below 2^38, and the 2^24 of the longest row have room in 63 bits. A
+    // product that is shifted down by 48 bits or more is zero.
+    for (size_t i = 0; i < count; i++) {
+        const struct float32_parts left = float32_take(a[i]);
+        const struct float32_parts right = float32_take(b[i]);
+
+        if (left.field != 0 && right.field != 0) {
+            const uint64_t product = (uint64_t)left.mantissa * right.mantissa;
+            const int down = top - left.field - right.field + 10;
+            const int64_t term = down < 48 ? (int64_t)(product >> down) : 0;
+
+            sum += left.negative != right.negative ? -term : term;
+        }
+    }
+    return (struct float32_total){sum, top - 140};
+}
+
+// The float nearest to such a sum over a count, which is 2^16 at most.
+static inline float float32_mean(struct float32_total total, size_t count)
+{
+    const bool negative = total.sum < 0;
+    const uint64_t magnitude = negative ? 0 - (uint64_t)total.sum : (uint64_t)total.sum;
+
+    if (magnitude == 0) {
+        return 0;
+    }
+    // With its highest bit at the top of 64 bits the sum is divided to a
+    // quotient of 48 bits at least. What the division leaves over is below
+    // the last of them, and the rounding has to know of it only that it is
+    // there: one more in a quotient that is even.
+    const int up = (int)stdc_leading_zeros(magnitude);
+    const uint64_t raised = magnitude << up;
+    const uint64_t quotient = raised / count | (raised % count != 0 ? 1 : 0);
+
+    return float32_make(negative, quotient, total.field - up);
+}
+
+void float32_norm_back(float *back, const float *normed, const float *scales,
+                       const float *gradients, size_t rows, size_t length)
+{
+    assert(length >= 1 && length <= FLOAT32_LENGTH_MAX);
+    for (size_t row = 0; row < rows; row++) {
+        const float *const y = normed + row * length;
+        const float *const g = gradients + row * length;
+        float *const out = back + row * length;
+        const struct float32_total total = float32_products(y, g, length);
+        const struct float32_parts mean = float32_take(float32_mean(total, length));
+        const struct float32_parts scale = float32_take(scales[row]);
+
+        for (size_t i = 0; i < length; i++) {
+            // What of the gradients lies along the vector changes nothing
+            // in a vector that is divided by its length, and is taken off.
+            struct float32_parts along = float32_take(float32_product(float32_take(y[i]), mean, 0));
+
+            along.negative = !along.negative;
+            out[i] = float32_product(float32_take(float32_sum(float32_take(g[i]), along)), scale,
+                                     0);
+        }
+    }
+}
+
+void float32_softmax_back(float *back, const float *shares, const float *gradients, size_t rows,
+                          size_t length, int power, bool causal)
+{
+    assert(length >= 1 && length <= FLOAT32_ROW_MAX && power >= -64 && power <= 64);
+    for (size_t row = 0; row < rows; row++) {
+        const float *const p = shares + row * length;
+        const float *const g = gradients + row * length;
+        float *const out = back + row * length;
+        const size_t taken = causal ? row % length + 1 : length;
+        const struct float32_total total = float32_products(p, g, taken);
+        struct float32_parts mean = float32_take(float32_make_signed(total.sum, total.field));
+
+        // The shares come to one whatever the scores are, so what all the
+        // gradients have alike changes nothing: their mean, weighed by the
+        // shares, is taken off.
+        mean.negative = !mean.negative;
+        for (size_t i = 0; i < taken; i++) {
+            out[i] = float32_product(float32_take(p[i]),
+                                     float32_take(float32_sum(float32_take(g[i]), mean)), power);
         }
         for (size_t i = taken; i < length; i++) {
             out[i] = 0;

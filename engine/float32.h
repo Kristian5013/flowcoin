@@ -135,4 +135,53 @@ void float32_turn(float *turned, const float *values, size_t rows, size_t length
 void float32_softmax(float *shares, const float *scores, size_t rows, size_t length, int power,
                      bool causal);
 
+// The way back. Training brings back to every result of the way forward
+// its gradient, how much the loss of the model changes with it, and the
+// three functions below write the gradients of what a result was computed
+// from. A sum passes its gradients on to both of its floats as they are,
+// and those of a turn are turned the other way, with `back`.
+
+// The way back of float32_square(): writes for each of count floats twice
+// what of values[i] is above zero, times gradients[i].
+void float32_square_back(float *back, const float *values, const float *gradients, size_t count);
+
+// The way back of float32_norm(). `normed` and `scales` are what that
+// function wrote for `rows` vectors of `length` floats, and `gradients`
+// are those of the normed floats. With y the normed floats of a vector, s
+// its scale and g its gradients, what is written for the vector is
+//
+//     s * (g[i] - y[i] * c),   where c is the mean of the y[j] * g[j].
+//
+// The steps, for a vector:
+//
+// - Of the products y[j] * g[j] that are not zero, E is the largest
+//   exponent, as the sum of the exponents of the two floats. The product
+//   of two mantissas, a whole number below 2^48, is shifted down by ten
+//   bits and by what the exponent of the product is below E, and what
+//   falls off is dropped. S is the sum of these numbers, each with the
+//   sign of its product: the sum of the products, within length * 2^-36
+//   of the largest of them.
+// - c is the float nearest to S over the length.
+// - y[i] * c, then g[i] less that, then s times the difference: each of
+//   the three is the float nearest to the exact number.
+void float32_norm_back(float *back, const float *normed, const float *scales,
+                       const float *gradients, size_t rows, size_t length);
+
+// The way back of float32_softmax(). `shares` are what that function
+// wrote with the same `length`, `power` and `causal`, and `gradients` are
+// those of the shares. With p the shares of a row and g its gradients,
+// what is written for a score that the row has is
+//
+//     p[i] * (g[i] - c) * 2^power,   where c is the sum of the p[j] * g[j],
+//
+// and zero for the others. The steps, for a row:
+//
+// - S is the sum of the products p[j] * g[j] of the scores that the row
+//   has, taken as in float32_norm_back(), and c is the float nearest to
+//   it.
+// - g[i] less c is the float nearest to the difference, and what is
+//   written is the float nearest to p[i] times that float times 2^power.
+void float32_softmax_back(float *back, const float *shares, const float *gradients, size_t rows,
+                          size_t length, int power, bool causal);
+
 #endif

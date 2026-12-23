@@ -14,14 +14,18 @@
 //
 // A part is tested against the model of vectors.py, against the processor
 // where it has an opinion, which is how it turns a whole number into a
-// float, and against what follows from the meaning of the part: a cosine
-// and a sine whose squares come to one, a power of e that is the product
-// of two others.
+// float and what the product of two floats is, and against what follows
+// from the meaning of the part: a cosine and a sine whose squares come to
+// one, a power of e that is the product of two others, a mean that no
+// other float is nearer to.
 #define float32_add float32_parts_add
 #define float32_square float32_parts_square
 #define float32_norm float32_parts_norm
 #define float32_turn float32_parts_turn
 #define float32_softmax float32_parts_softmax
+#define float32_square_back float32_parts_square_back
+#define float32_norm_back float32_parts_norm_back
+#define float32_softmax_back float32_parts_softmax_back
 
 #include "engine/float32.c"
 
@@ -541,6 +545,300 @@ static void test_below(void)
     CHECK(float32_below(most, 0) == (uint64_t)most && float32_below(0, -most) == (uint64_t)most);
 }
 
+// What float32.h takes a float as, as a double.
+static double double_of(uint32_t bits)
+{
+    const uint32_t field = bits >> 23 & 255;
+
+    if (field == 0) {
+        return 0;
+    }
+    return (double)float_of(field == 255 ? (bits & SIGN) | LARGEST : bits);
+}
+
+// The float nearest to a double as float32.h has it. Between the two
+// limits it is the float that the processor turns the double into, and a
+// number comes up to the smallest float from half a last place below it.
+static uint32_t nearest(double number)
+{
+    const double size = number < 0 ? -number : number;
+    const uint32_t sign = number < 0 ? SIGN : 0;
+    volatile double from = number;
+    volatile float value;
+
+    if (size >= double_of(LARGEST)) {
+        return LARGEST | sign;
+    }
+    if (size < two_to(-126)) {
+        return size >= two_to(-126) - two_to(-151) ? SMALLEST | sign : 0;
+    }
+    value = (float)from;
+    return bits_of(value);
+}
+
+static uint32_t product_of(uint32_t a, uint32_t b, int power)
+{
+    return bits_of(float32_product(float32_take(float_of(a)), float32_take(float_of(b)), power));
+}
+
+// The product of two floats has 48 bits at most and is exact as a double,
+// and so is that times a power of two.
+static bool multiplies(uint32_t a, uint32_t b, int power)
+{
+    return product_of(a, b, power) == nearest(double_of(a) * double_of(b) * two_to(power));
+}
+
+static void test_product(void)
+{
+    bool right = true;
+
+    // Cases by hand: products that are floats, one that is not, and two
+    // on the middle between two floats, which go to the even mantissa.
+    CHECK(product_of(ONE, ONE, 0) == ONE && product_of(0x40400000, 0x40a00000, 0) == 0x41700000);
+    CHECK(product_of(0x3f800001, 0x3f800001, 0) == 0x3f800002);
+    CHECK(product_of(0x3fc00000, 0x3f800001, 0) == 0x3fc00002);
+    CHECK(product_of(0x3fc00000, 0x3f800003, 0) == 0x3fc00004);
+    // The sign is that of the product, and nothing has none.
+    CHECK(product_of(0xbfc00000, 0x3f800001, 0) == 0xbfc00002);
+    CHECK(product_of(0x3fc00000, 0xbf800001, 0) == 0xbfc00002);
+    CHECK(product_of(0xbfc00000, 0xbf800001, 0) == 0x3fc00002);
+    CHECK(product_of(0, LARGEST | SIGN, 0) == 0 && product_of(ONE | SIGN, SIGN, 5) == 0);
+    CHECK(product_of(ONE | SIGN, 0x007fffff, 0) == 0);
+    // The power of two.
+    CHECK(product_of(ONE, ONE, 1) == 0x40000000 && product_of(ONE, ONE, -1) == 0x3f000000);
+    CHECK(product_of(0x40400000, 0x40a00000, 64) == 0x61700000);
+    CHECK(product_of(0x40400000, 0x40a00000, -64) == 0x21700000);
+    CHECK(product_of(0x3f7fffff, 0x3f7fffff, 64) == 0x5f7ffffe);
+    // The largest float and what is beyond it.
+    CHECK(product_of(0x5f7fffff, 0x5f800000, 0) == LARGEST);
+    CHECK(product_of(0x5f7fffff, 0x5f7fffff, 0) == 0x7f7ffffe);
+    CHECK(product_of(0x5f800000, 0x5f800000, 0) == LARGEST);
+    CHECK(product_of(LARGEST, LARGEST | SIGN, 0) == (LARGEST | SIGN));
+    CHECK(product_of(LARGEST, ONE, 1) == LARGEST && product_of(LARGEST, ONE, 0) == LARGEST);
+    // The smallest float, and a product on the middle below it, which
+    // comes up to it; one that is less is zero, without a sign.
+    CHECK(product_of(SMALLEST, ONE, 0) == SMALLEST && product_of(SMALLEST, ONE, -1) == 0);
+    CHECK(product_of(SMALLEST, SMALLEST, 64) == 0);
+    CHECK(product_of(0x20118e00, 0x1fe12000, 0) == SMALLEST);
+    CHECK(product_of(0xa0118e00, 0x1fe12000, 0) == (SMALLEST | SIGN));
+    CHECK(product_of(0xa0118e00, 0x1fe11fff, 0) == 0);
+
+    // Against the processor: drawn floats of every exponent and of
+    // exponents near that of one, with every power of two.
+    draw(6);
+    for (size_t i = 0; i < DRAWN; i++) {
+        const uint32_t a = (uint32_t)numbers[i];
+        const uint32_t b = (uint32_t)(numbers[i] >> 32);
+        const uint64_t other = numbers[(i + 1) % DRAWN];
+        const int power = (int)(other % 129) - 64;
+        const uint32_t near_a = (a & 0x807fffff) | (uint32_t)(96 + (other >> 8) % 64) << 23;
+        const uint32_t near_b = (b & 0x807fffff) | (uint32_t)(96 + (other >> 16) % 64) << 23;
+
+        right &= multiplies(a, b, 0) && multiplies(a, b, power);
+        right &= multiplies(near_a, near_b, 0) && multiplies(near_a, near_b, power);
+        right &= multiplies(near_a, near_b, 64) && multiplies(near_a, near_b, -64);
+    }
+    CHECK(right);
+    // Around the two limits, where the exponents of the two floats and
+    // the power of two come to that of the limit or to one next to it.
+    for (size_t i = 0; i < DRAWN; i++) {
+        const uint32_t a = (uint32_t)numbers[i];
+        const uint32_t b = (uint32_t)(numbers[i] >> 32);
+        const uint32_t field = 20 + (a >> 23 & 255) % 200;
+        const uint32_t placed = (a & 0x807fffff) | field << 23;
+        const int power = (int)((b >> 23 & 255) % 129) - 64;
+        const int more = (int)(i % 3) - 1;
+        const int low = 150 - (int)field - power + more;
+        const int high = 404 - (int)field - power + more;
+
+        if (low >= 1 && low <= 254) {
+            right &= multiplies(placed, (b & 0x807fffff) | (uint32_t)low << 23, power);
+        }
+        if (high >= 1 && high <= 254) {
+            right &= multiplies(placed, (b & 0x807fffff) | (uint32_t)high << 23, power);
+        }
+    }
+    CHECK(right);
+}
+
+// Floats as vectors.h describes them.
+static uint8_t drawn_bytes[5 * FLOAT32_LENGTH_MAX];
+static float drawn_rows[2][FLOAT32_LENGTH_MAX];
+
+static void draw_floats(float *values, size_t count, uint8_t number, unsigned low, unsigned span,
+                        unsigned zeros)
+{
+    static const char label[] = "FlowCoin float32 test floats";
+    uint8_t input[sizeof label];
+
+    assert(5 * count <= sizeof drawn_bytes);
+    memcpy(input, label, sizeof label - 1);
+    input[sizeof label - 1] = number;
+    shake256(drawn_bytes, 5 * count, input, sizeof input);
+    for (size_t i = 0; i < count; i++) {
+        const uint32_t r = load32_le(drawn_bytes + 5 * i);
+        const uint32_t bits = (r & 0x807fffff) | (low + (r >> 23 & 255) % span) << 23;
+
+        values[i] = float_of(drawn_bytes[5 * i + 4] < zeros ? bits & SIGN : bits);
+    }
+}
+
+static bool sums_to(const float *a, const float *b, size_t count, int64_t sum, int field)
+{
+    const struct float32_total total = float32_products(a, b, count);
+
+    return total.sum == sum && total.field == field;
+}
+
+// The sum of the products of two rows.
+static void test_products(void)
+{
+    // Rows by hand, as the bits of four floats and of four more: the two
+    // of a zero are no product, whatever stands beside it.
+    static const struct {
+        uint32_t a[4];
+        uint32_t b[4];
+        int64_t sum;
+        int field;
+    } hand[] = {
+        // One product, in units of 2^-36 of the square of its exponent:
+        // one times one, three times five.
+        {{ONE}, {ONE}, INT64_C(1) << 36, 114},
+        {{0x40400000}, {0x40a00000}, INT64_C(15) << 33, 117},
+        // Products with their signs, which leave nothing or less.
+        {{ONE, ONE | SIGN, ONE, ONE | SIGN}, {ONE, ONE, ONE | SIGN, ONE | SIGN}, 0, 114},
+        {{ONE, ONE | SIGN, ONE | SIGN}, {ONE, ONE, ONE}, -(INT64_C(1) << 36), 114},
+        // The exponent of the largest float beside a zero counts for
+        // nothing, on either side: the one product keeps all its bits.
+        {{LARGEST, 0x3f800020}, {0, 0x3f000020}, INT64_C(0x1000080001), 113},
+        {{0, 0x3f800020}, {LARGEST | SIGN, 0x3f000020}, INT64_C(0x1000080001), 113},
+        {{0, 0x21800000}, {LARGEST, 0x21800000}, INT64_C(1) << 36, -6},
+        // A product 37 exponents below the largest is shifted down by 47
+        // bits, and one is left of it if it has 48; it falls off toward
+        // zero, with either sign.
+        {{0x3fffffff, 0x3fffffff}, {0x3fffffff, 0x2d7fffff}, INT64_C(0x3fffff8001), 114},
+        {{0x3fffffff, 0x3fffffff}, {0x3fffffff, 0x2d000000}, INT64_C(0x3fffff8000), 114},
+        {{0x3fffffff, 0xbfffffff}, {0x3fffffff, 0x2d7fffff}, INT64_C(0x3fffff7fff), 114},
+        // One exponent more and nothing is left, nor is there with a
+        // shift of 63 bits, of 64 or of 110.
+        {{0x3fffffff, 0x3fffffff}, {0x3fffffff, 0x2cffffff}, INT64_C(0x3fffff8000), 114},
+        {{0x3fffffff, 0x3fffffff}, {0x3fffffff, 0x257fffff}, INT64_C(0x3fffff8000), 114},
+        {{0x3fffffff, 0x3fffffff}, {0x3fffffff, 0x24ffffff}, INT64_C(0x3fffff8000), 114},
+        {{0x3fffffff, 0x3fffffff}, {0x3fffffff, 0x0dffffff}, INT64_C(0x3fffff8000), 114},
+        // Zeros alone, of every kind.
+        {{0, SIGN, 0x007fffff, ONE}, {ONE, LARGEST, LARGEST, 0x80000001}, 0, -140},
+        // The two ends of the exponents, and what is not finite as the
+        // largest float; the smallest beside it is 516 bits down.
+        {{LARGEST}, {LARGEST}, INT64_C(0x3fffff8000), 368},
+        {{SMALLEST}, {SMALLEST}, INT64_C(1) << 36, -138},
+        {{0x7f800000}, {0xff800000}, -INT64_C(0x3fffff8000), 368},
+        {{0x7fc00000, SMALLEST}, {0x7f800001, SMALLEST | SIGN}, INT64_C(0x3fffff8000), 368},
+    };
+    float *const a = drawn_rows[0];
+    float *const b = drawn_rows[1];
+    bool right = true;
+
+    for (size_t i = 0; i < COUNT(hand); i++) {
+        for (size_t j = 0; j < 4; j++) {
+            a[j] = float_of(hand[i].a[j]);
+            b[j] = float_of(hand[i].b[j]);
+        }
+        right &= sums_to(a, b, 4, hand[i].sum, hand[i].field);
+        // The two rows the other way round.
+        right &= sums_to(b, a, 4, hand[i].sum, hand[i].field);
+    }
+    CHECK(right);
+    // No floats at all.
+    CHECK(sums_to(a, b, 0, 0, -140));
+
+    // The rows of the model, and each again in the other order.
+    for (size_t i = 0; i < COUNT(float32_model_totals); i++) {
+        const struct float32_model_total *const row = &float32_model_totals[i];
+
+        draw_floats(a, row->length, row->number, row->low, row->span, row->zeros);
+        draw_floats(b, row->length, (uint8_t)(row->number + 1), row->other_low, row->other_span,
+                    row->other_zeros);
+        CHECK(sums_to(a, b, row->length, row->sum, row->field));
+        for (size_t j = 0; j < row->length / 2; j++) {
+            const float first = a[j];
+            const float second = b[j];
+
+            a[j] = a[row->length - 1 - j];
+            b[j] = b[row->length - 1 - j];
+            a[row->length - 1 - j] = first;
+            b[row->length - 1 - j] = second;
+        }
+        CHECK(sums_to(a, b, row->length, row->sum, row->field));
+    }
+}
+
+// Whether a float is the one nearest to a whole number over a count, in
+// the unit of an exponent field: no further from the quotient than half
+// its last place, and with an even mantissa where it is that far. Below
+// the lowest mantissa the last place is half as large.
+static bool is_mean(uint32_t bits, int64_t sum, size_t count, int field)
+{
+    const struct float32_parts mean = float32_take(float_of(bits));
+    const uint64_t magnitude = sum < 0 ? 0 - (uint64_t)sum : (uint64_t)sum;
+
+    if (mean.mantissa == 0 || mean.negative != (sum < 0)) {
+        return false;
+    }
+    // Both sides times the count, in units of 2^-41 of the unit of the
+    // sum: the quotient is from 2^-16 to 2^63 and the mantissa has 24
+    // bits, so the float counts in units of 2^-39 of it at least.
+    const int up = mean.field - field + 41;
+    const wide have = (wide)count * mean.mantissa << up;
+    const wide want = (wide)magnitude << 41;
+    const wide apart = have > want ? have - want : want - have;
+    const wide half = (wide)count << (up - (mean.mantissa == 0x800000 && have > want ? 2 : 1));
+
+    return apart < half || (apart == half && mean.mantissa % 2 == 0);
+}
+
+static void test_mean(void)
+{
+    bool right = true;
+
+    for (size_t i = 0; i < COUNT(float32_model_means); i++) {
+        const struct float32_model_mean *const row = &float32_model_means[i];
+        const struct float32_total total = {row->sum, row->field};
+
+        right &= bits_of(float32_mean(total, row->count)) == row->mean;
+    }
+    CHECK(right);
+    // Nothing over a count is nothing.
+    CHECK(bits_of(float32_mean((struct float32_total){0, 150}, 7)) == 0);
+    CHECK(bits_of(float32_mean((struct float32_total){0, -140}, 1)) == 0);
+
+    // Drawn sums of every width over drawn counts, and over the two ends
+    // of the counts.
+    draw(7);
+    for (size_t i = 0; i < DRAWN; i++) {
+        const uint64_t magnitude = numbers[i] >> 1 >> (numbers[(i + 1) % DRAWN] % 63);
+        const uint64_t other = numbers[(i + 2) % DRAWN];
+        const size_t counts[3] = {1 + (size_t)(other % FLOAT32_LENGTH_MAX), 1, FLOAT32_LENGTH_MAX};
+        const int64_t sum = (other >> 32 & 1) != 0 ? -(int64_t)magnitude : (int64_t)magnitude;
+
+        for (size_t j = 0; j < 3 && magnitude != 0; j++) {
+            const struct float32_total total = {sum, 120};
+
+            right &= is_mean(bits_of(float32_mean(total, counts[j])), sum, counts[j], 120);
+        }
+    }
+    CHECK(right);
+    // The check itself: of three floats in a row only the middle one is
+    // the mean, also where the lower one is half as far.
+    CHECK(is_mean(0x4b800000, 50331651, 3, 150) && !is_mean(0x4b800001, 50331651, 3, 150));
+    CHECK(!is_mean(0x4b7fffff, 50331651, 3, 150) && !is_mean(0xcb800000, 50331651, 3, 150));
+    CHECK(is_mean(0x4b800000, 16777216, 1, 150) && !is_mean(0x4b7fffff, 16777216, 1, 150));
+    CHECK(is_mean(0x4b800000, 4 * 16777216 - 1, 4, 150));
+    CHECK(!is_mean(0x4b800000, 4 * 16777216 - 3, 4, 150));
+    CHECK(is_mean(0x4b7fffff, 4 * 16777216 - 3, 4, 150));
+    CHECK(is_mean(0x4b800000, 4 * 16777216 - 2, 4, 150));
+    CHECK(!is_mean(0x4b7fffff, 4 * 16777216 - 2, 4, 150));
+}
+
 void test_float32_parts(void)
 {
     test_tables();
@@ -552,4 +850,7 @@ void test_float32_parts(void)
     test_fixed();
     test_power();
     test_below();
+    test_product();
+    test_products();
+    test_mean();
 }

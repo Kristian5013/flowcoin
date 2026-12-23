@@ -15,6 +15,7 @@ Usage: vectors.py > vectors.h
 """
 
 import math
+from collections import Counter
 from fractions import Fraction
 from hashlib import shake_256
 from math import factorial, isqrt
@@ -280,6 +281,48 @@ def softmax(row, shift, taken):
     return [out[term] for term in terms] + [0] * (len(row) - taken)
 
 
+# The way back.
+
+def square_back(a, gradient):
+    """Twice what of a float is above zero, times a gradient."""
+    return made(2 * max(value(a), 0) * value(gradient))
+
+
+def products(a, b):
+    """The sum of the products of two rows as float32.h has it: a whole
+    number, and E, the largest sum of the exponent fields of two floats
+    whose product is not zero. The number counts in units of 2^(E - 290)."""
+    pairs = [(x, y) for x, y in zip(map(parts, a), map(parts, b)) if x[1] and y[1]]
+    top = max((x[2] + y[2] for x, y in pairs), default=0)
+    total = sum(signed(x[0] ^ y[0], x[1] * y[1] >> (top - x[2] - y[2] + 10)) for x, y in pairs)
+    return total, top
+
+
+def norm_back(normed, scale, gradients):
+    """What comes back to a vector that was divided by its root mean
+    square."""
+    total, top = products(normed, gradients)
+    mean = value(made(Fraction(total, len(normed)) * power(top - 290)))
+    out = {}
+    for pair in set(zip(normed, gradients)):
+        along = value(made(value(pair[0]) * mean))
+        across = value(made(value(pair[1]) - along))
+        out[pair] = made(across * value(scale))
+    return [out[pair] for pair in zip(normed, gradients)]
+
+
+def softmax_back(shares, gradients, shift, taken):
+    """What comes back to the first `taken` scores of a row, and zeros."""
+    pairs = list(zip(shares[:taken], gradients[:taken]))
+    total, top = products(shares[:taken], gradients[:taken])
+    mean = value(made(total * power(top - 290)))
+    out = {}
+    for pair in set(pairs):
+        apart = value(made(value(pair[1]) - mean))
+        out[pair] = made(value(pair[0]) * apart * power(shift))
+    return [out[pair] for pair in pairs] + [0] * (len(shares) - taken)
+
+
 # The checks of the model against the true values.
 
 def check_constants():
@@ -488,6 +531,179 @@ def check_rows():
             check_turned(row, place, back, turn(row, place, back))
 
 
+def off_by(number):
+    """What a number may be off by once it is made a float, or nothing to
+    say where it is beyond the largest float."""
+    if abs(number) > value(LARGEST):
+        return None
+    return power(-24) * abs(number) + power(-126)
+
+
+def check_products(a, b):
+    """The sum of the products is the true one within their number times
+    2^-36 of the largest of them. Returns the true sum and that largest."""
+    total, top = products(a, b)
+    pairs = Counter(zip(a, b))
+    true = {pair: value(pair[0]) * value(pair[1]) for pair in pairs}
+    true_sum = sum(true[pair] * number for pair, number in pairs.items())
+    largest = max(abs(one) for one in true.values())
+    assert abs(total * power(top - 290) - true_sum) <= len(a) * power(-36) * largest
+    return true_sum, largest
+
+
+def check_norm_back(normed, scale, gradients, out):
+    """What is written is s * (g - y * c) with c the true mean of the
+    products, within what the sum and the four floats that are made on the
+    way may be off by; of long vectors the first 300 distinct pairs are
+    looked at."""
+    true_sum, largest = check_products(normed, gradients)
+    total, top = products(normed, gradients)
+    count, s = len(normed), value(scale)
+    quotient = Fraction(total, count) * power(top - 290)
+    if off_by(quotient) is None:
+        return
+    mean = value(made(quotient))
+    off_mean = power(-36) * largest + off_by(quotient)
+    seen = set()
+    for y_bits, g_bits, bits in zip(normed, gradients, out):
+        if (y_bits, g_bits) in seen or len(seen) == 300:
+            continue
+        seen.add((y_bits, g_bits))
+        y, g = value(y_bits), value(g_bits)
+        along = value(made(y * mean))
+        across = value(made(g - along))
+        steps = [off_by(y * mean), off_by(g - along), off_by(across * s)]
+        if None in steps:
+            continue
+        off = abs(s) * (abs(y) * off_mean + steps[0] + steps[1]) + steps[2]
+        assert abs(value(bits) - s * (g - y * true_sum / count)) <= off
+
+
+def check_softmax_back(shares, gradients, shift, taken, out):
+    """What is written is p * (g - c) * 2^shift with c the true sum of the
+    products, within what the sum and the three floats that are made on the
+    way may be off by, and zero beyond the scores of the row."""
+    assert out[taken:] == [0] * (len(shares) - taken)
+    shares, gradients = shares[:taken], gradients[:taken]
+    true_sum, largest = check_products(shares, gradients)
+    total, top = products(shares, gradients)
+    if off_by(total * power(top - 290)) is None:
+        return
+    mean = value(made(total * power(top - 290)))
+    off_mean = taken * power(-36) * largest + off_by(total * power(top - 290))
+    seen = set()
+    for p_bits, g_bits, bits in zip(shares, gradients, out):
+        if (p_bits, g_bits) in seen or len(seen) == 300:
+            continue
+        seen.add((p_bits, g_bits))
+        p, g = value(p_bits), value(g_bits)
+        apart = value(made(g - mean))
+        steps = [off_by(g - mean), off_by(p * apart * power(shift))]
+        if None in steps:
+            continue
+        off = abs(p) * power(shift) * (off_mean + steps[0]) + steps[1]
+        assert abs(value(bits) - p * (g - true_sum) * power(shift)) <= off
+
+
+def check_meaning():
+    """The way back is how the way forward changes. For a few short
+    vectors, in doubles: the sum of g[i] * f(x)[i] changes with a float of
+    x, by a small step either way, as what is written for that float
+    says."""
+    def float_at(bits):
+        return float(value(bits))
+
+    def changes(function, xs, gs, at):
+        step = abs(xs[at]) * 1e-6
+        up, down = list(xs), list(xs)
+        up[at] += step
+        down[at] -= step
+        return sum(g * (u - d) for g, u, d in zip(gs, function(up), function(down))) / (2 * step)
+
+    def normed(xs):
+        root = math.sqrt(sum(x * x for x in xs) / len(xs))
+        return [x / root for x in xs]
+
+    def shared(shift):
+        def function(xs):
+            powers = [math.exp((x - max(xs)) * 2.0 ** shift) for x in xs]
+            return [one / sum(powers) for one in powers]
+        return function
+
+    def squared(xs):
+        return [max(x, 0) ** 2 for x in xs]
+
+    for number, length in ((240, 1), (241, 2), (242, 5), (243, 64)):
+        floats = drawn_floats(number, 2 * length, 125, 4, 0)
+        row, gradients = floats[:length], floats[length:]
+        xs, gs = [float_at(bits) for bits in row], [float_at(bits) for bits in gradients]
+        size = max(abs(g) for g in gs)
+
+        one, scale = norm(row)
+        back = norm_back(one, scale, gradients)
+        for at in range(length):
+            true = changes(normed, xs, gs, at)
+            assert abs(float_at(back[at]) - true) <= 1e-5 * size * float_at(scale)
+
+        for shift in (0, -3, 2):
+            shares = softmax(row, shift, length)
+            back = softmax_back(shares, gradients, shift, length)
+            for at in range(length):
+                true = changes(shared(shift), xs, gs, at)
+                assert abs(float_at(back[at]) - true) <= 1e-5 * size * 2.0 ** shift
+
+        for at in range(length):
+            true = changes(squared, [xs[at]], [gs[at]], 0)
+            back = square_back(row[at], gradients[at])
+            assert abs(float_at(back) - true) <= 1e-5 * abs(xs[at]) * size
+
+
+def check_back_rows():
+    """Rows that are made to be the hardest for the sums of products of the
+    way back: one large product among many small ones, as far below it as
+    where a product stops counting and further; products that cancel; and
+    floats that are nothing beside floats that are large."""
+    one = ONE_FLOAT
+    for count in (1, 2, 3, 64, 4096, 65536):
+        for down in (0, 1, 9, 10, 27, 36, 37, 38, 39, 60):
+            for small in (0x7FFFFF, 0x000000, 0x35A7C3):
+                for sign in (0, 1 << 31):
+                    y = [one] + [(127 - down) << 23 | small] * (count - 1)
+                    g = [0x40490FDB] + [0x3F9E3779 | sign] * (count - 1)
+                    check_norm_back(y, one, g, norm_back(y, one, g))
+                    if count <= 4096 or small == 0x7FFFFF:
+                        check_softmax_back(y, g, 0, count, softmax_back(y, g, 0, count))
+    for count in (2, 64, 1000):
+        # Products that cancel to nothing, and to nearly nothing.
+        y = [0x3FB504F3] * count
+        g = [0x40490FDB, 0xC0490FDB] * (count // 2)
+        assert products(y, g)[0] == 0
+        assert norm_back(y, one, g) == [bits for bits in g]
+        check_norm_back(y, one, g, norm_back(y, one, g))
+        g[1] = 0xC0490FDA
+        check_norm_back(y, one, g, norm_back(y, one, g))
+        check_softmax_back(y, g, -3, count, softmax_back(y, g, -3, count))
+        # Nothing of either kind: a zero beside the largest float is nothing.
+        y = [0, LARGEST, MINUS, 0x007FFFFF] * (count // 2)
+        g = [LARGEST, 0, LARGEST | MINUS, LARGEST] * (count // 2)
+        assert products(y, g) == (0, 0)
+        assert norm_back(y, one, g) == [made(value(bits)) for bits in g]
+        assert softmax_back(y, g, 0, len(y)) == [0] * len(y)
+        # Vectors of zeros, as float32_norm() leaves them, with the scale zero.
+        assert norm_back([0] * count, 0, g[:count]) == [0] * count
+    # What the gradients have alike changes nothing in shares: all the same,
+    # they come back as nothing where the shares come to one exactly.
+    for count in (1, 2, 4, 64, 4096):
+        shares = [float_of(Fraction(1, count))] * count
+        assert softmax_back(shares, [0x40490FDB] * count, 0, count) == [0] * count
+    # Along the vector nothing comes back: g = y of a vector whose mean
+    # square is one.
+    for row in ([one] * 64, [one, one | MINUS] * 32, [0x40000000] + [0] * 3):
+        normed, scale = norm(row)
+        back = norm_back(normed, scale, normed)
+        assert back == [0] * len(row), back
+
+
 # The inputs of the tests, and what is written.
 
 def drawn_floats(number, count, low, span, zeros):
@@ -637,6 +853,118 @@ AMONG = [
     (88, 65536, 0x3FFFFFFF, 90, 8),
 ]
 
+# Floats and gradients for float32_square_back(): zeros, floats that count
+# as zero and floats that are not finite, products at both ends of the
+# floats and on the middle between two of them.
+BACKED = [
+    (0, ONE_FLOAT), (MINUS, ONE_FLOAT), (ONE_FLOAT, 0), (ONE_FLOAT, MINUS),
+    (ONE_FLOAT, ONE_FLOAT), (ONE_FLOAT, ONE_FLOAT | MINUS), (ONE_FLOAT | MINUS, 0x40A00000),
+    (0x007FFFFF, ONE_FLOAT), (ONE_FLOAT, 0x007FFFFF), (INFINITY, ONE_FLOAT),
+    (NAN, ONE_FLOAT | MINUS), (INFINITY | MINUS, ONE_FLOAT), (ONE_FLOAT, INFINITY),
+    (ONE_FLOAT, NAN | MINUS), (LARGEST, LARGEST), (0x00800000, 0x00800000),
+    (0x20000000, 0x1F800000), (0x1F800000, 0x1F800000), (0x1FFFFFFF, 0x1F800000),
+    (0x1FFFFFFF, 0x9FFFFFFF), (0x3F800001, 0x3FC00000), (0x3F800003, 0x3FC00000),
+    (0x3F800001, 0xBFC00000), (0x5F000000, 0x5F800000), (0x5EFFFFFF, 0x5F800000),
+    (0x5EFFFFFF, 0xDF800001), (0x3F000000, 0x40490FDB),
+]
+
+
+def swept_backs():
+    """What comes back through the square for floats of five exponents and
+    gradients of five."""
+    return [square_back((signs & 1) << 31 | field << 23 | high,
+                        (signs >> 1) << 31 | other << 23 | low)
+            for field in (1, 64, 127, 190, 254) for other in (1, 63, 127, 191, 254)
+            for high in PATTERNS for low in PATTERNS for signs in range(4)]
+
+
+# Vectors for float32_norm_back(): the number of the floats, how many
+# vectors, their length, the three parameters of the floats and the three of
+# the gradients, which are drawn under the next number. Where the last is
+# set the floats are divided by float32_norm() first, and that gives the
+# scales; else they are taken as they are, with scales drawn under the
+# number after the next.
+NORMED_BACK = [
+    (101, 3, 64, 124, 4, 0, 120, 10, 0, 1),
+    (104, 2, 128, 100, 40, 26, 110, 20, 10, 1),
+    (107, 1, 4096, 120, 8, 5, 125, 4, 0, 1),
+    (110, 4, 64, 1, 254, 0, 1, 254, 0, 0),
+    (113, 2, 192, 100, 60, 30, 90, 70, 40, 0),
+    (116, 1, 65536, 110, 30, 0, 120, 12, 0, 1),
+    (119, 5, 1, 120, 10, 0, 120, 10, 0, 1),
+    (122, 3, 7, 100, 30, 60, 100, 30, 60, 0),
+    (125, 2, 1000, 0, 256, 0, 0, 256, 0, 0),
+    (128, 2, 64, 120, 4, 256, 120, 4, 0, 1),
+]
+
+# Rows for float32_softmax_back(): the number of the scores, rows, length,
+# the power of two, whether a row has its first scores alone, the three
+# parameters of the scores and the three of the gradients, which are drawn
+# under the next number. Where the last is set the scores go through
+# float32_softmax() first; else they are taken as the shares themselves.
+SHARED_BACK = [
+    (151, 64, 64, -3, 1, 125, 6, 0, 120, 10, 0, 1),
+    (154, 4, 256, 0, 0, 120, 10, 0, 110, 30, 10, 1),
+    (157, 128, 64, -3, 1, 100, 50, 20, 1, 254, 0, 1),
+    (160, 3, 1000, 0, 0, 127, 4, 0, 125, 4, 0, 1),
+    (163, 2, 64, 30, 0, 130, 20, 0, 120, 10, 0, 1),
+    (166, 2, 64, -64, 0, 100, 80, 0, 100, 80, 0, 0),
+    (169, 4, 1, 0, 1, 120, 10, 0, 120, 10, 0, 1),
+    (172, 2, 64, 64, 0, 0, 256, 0, 0, 256, 0, 0),
+    (175, 1, 65536, 0, 0, 127, 3, 0, 120, 12, 0, 1),
+    (178, 3, 64, 5, 1, 110, 30, 30, 110, 30, 30, 0),
+]
+
+# Rows of one product and others that are all the same and lie below it,
+# for the sums of products of both functions of the way back: the exponent
+# that the others have less, their mantissa without its highest bit, the
+# sign of their gradients, and the length.
+UNDER = ([(down, small, sign, length)
+          for length in (2, 64, 4096, 65536)
+          for down in (0, 1, 9, 10, 27, 36, 37, 38, 39, 60)
+          for small in (0x7FFFFF, 0x000000, 0x35A7C3)
+          for sign in (0, 1)])
+
+# Sums of products for the parts of float32.c: two rows of drawn floats,
+# the number of the first, the length and the parameters of the two.
+TOTALS = [
+    (201, 64, 120, 10, 0, 120, 10, 0),
+    (203, 1, 120, 10, 0, 120, 10, 0),
+    (205, 300, 1, 254, 0, 1, 254, 0),
+    (207, 4096, 100, 40, 20, 100, 40, 20),
+    (209, 65536, 126, 2, 0, 126, 2, 0),
+    (211, 64, 0, 256, 100, 0, 256, 100),
+    (213, 7, 120, 4, 256, 120, 4, 0),
+    (215, 64, 120, 10, 0, 120, 10, 0),
+    (217, 1000, 1, 254, 30, 100, 60, 30),
+    (219, 2, 1, 254, 0, 1, 254, 0),
+    (221, 4096, 90, 76, 0, 90, 76, 0),
+]
+
+# Whole numbers, counts and the exponents of their units, for the mean of a
+# sum: quotients that are whole, that lie on the middle between two floats
+# and next to it, and that leave something over. In the last two lines the
+# sum has 63 bits and its quotient lies on a middle, or so little above one
+# that no bit of the quotient shows it, or above one by its last bit and
+# something more.
+MEANS = [
+    (1, 1, 0), (-1, 1, 0), (3, 2, 0), (1, 3, 0), (-5, 7, 3), (2, 3, -200), (10, 5, 100),
+    ((1 << 24) + 1, 2, 0), ((1 << 24) + 3, 2, 0), (3 * ((1 << 24) + 1), 3, 0),
+    (3 * ((1 << 24) + 3), 3, 0), (3 * ((1 << 24) + 1) + 1, 3, 0),
+    (3 * ((1 << 24) + 1) - 1, 3, 0), (3 * ((1 << 24) + 3) + 1, 3, 0),
+    (-(3 * ((1 << 24) + 3) - 1), 3, 0),
+    ((1 << 62) - 1, 65536, -30), (-(1 << 62) + 1, 65535, -30), ((1 << 61) + 1, 1, 0),
+    (65536, 65536, 0), (65535, 65536, 0), (1, 65536, -110), (1, 65536, -111),
+    ((1 << 62) - 1, 1, 66), ((1 << 62) - 1, 3, 67), (12345678901234567, 4097, -60),
+    (3 * ((1 << 61) + (1 << 37)), 3, -40), (3 * ((1 << 61) + (1 << 37)) + 1, 3, -40),
+    (-3 * ((1 << 61) + (1 << 37)) - 1, 3, -40), (3 * ((1 << 61) + (3 << 37)), 3, -40),
+    (3 * ((1 << 61) + (3 << 37)) - 1, 3, -40),
+    ((1 << 62) + (1 << 38), 65536, -30), ((1 << 62) + (1 << 38) + 1, 65536, -30),
+    (-(1 << 62) - (1 << 38) - 1, 65536, -30), ((1 << 62) + (3 << 38) - 1, 65536, -30),
+    (3 * ((1 << 61) + (1 << 37)) + 2, 3, -40), (-3 * ((1 << 61) + (1 << 37)) - 2, 3, -40),
+    ((1 << 62) + (1 << 38) + (1 << 15) + 1, 65536, -30),
+]
+
 # The angles and the numbers that the parts of float32.c are swept over.
 SWEPT = 65536
 
@@ -697,6 +1025,8 @@ def main():
     check_turn()
     check_exponential()
     check_rows()
+    check_meaning()
+    check_back_rows()
     out = ["""// Copyright (c) 2026 Kristian Pilatovich
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit.
@@ -999,6 +1329,193 @@ static const struct float32_two float32_two[] = {""")
         assert shares[1:] == shares[1:2] * (length - 1)
         out.append(f"    {{0x{row[0]:08x}, 0x{row[1]:08x}, {length}, {shift}, 0x{shares[0]:08x}, "
                    f"0x{shares[1]:08x}}},")
+    out.append("};\n")
+    out.append("""// The way back.
+
+// Floats and gradients for float32_square_back(), and what comes back.
+struct float32_backed {
+    uint32_t value;
+    uint32_t gradient;
+    uint32_t back;
+};
+
+static const struct float32_backed float32_backed[] = {""")
+    for a, gradient in BACKED:
+        out.append(f"    {{0x{a:08x}, 0x{gradient:08x}, 0x{square_back(a, gradient):08x}}},")
+    out.append("};\n")
+
+    out.append(f"""// What comes back through the square for floats of the exponent fields
+// 1, 64, 127, 190 and 254 and gradients of the fields 1, 63, 127, 191 and
+// 254, with the six mantissas of the sums for each and all four pairs of
+// signs: in that order of the loops, with the sign of the float in the
+// lowest bit of the pair, hashed as the sums are.
+static const char float32_swept_backs[] =
+    "{digest(swept_backs())}";
+
+// Drawn floats as above, twice `count`: what comes back to the first half
+// through the square, with the second half as the gradients.
+struct float32_drawn_back {{
+    uint8_t number;
+    size_t count;
+    unsigned low;
+    unsigned span;
+    unsigned zeros;
+    const char *backs;
+}};
+
+static const struct float32_drawn_back float32_drawn_back[] = {{""")
+    for number, count, low, span, zeros in DRAWN:
+        floats = drawn_floats(number, 2 * count, low, span, zeros)
+        backs = [square_back(a, b) for a, b in zip(floats[:count], floats[count:])]
+        out.append(f'    {{{number}, {count}, {low}, {span}, {zeros}, "{digest(backs)}"}},')
+    out.append("};\n")
+
+    out.append("""// Vectors for float32_norm_back(). The floats are drawn under `number`
+// and the gradients under the number after it. With `normed` set the
+// floats are divided by float32_norm(), which gives the scales as well;
+// else the floats are passed as they are, with scales that are drawn under
+// the second number after `number` like floats of the fields 120 to 129.
+struct float32_normed_back {
+    uint8_t number;
+    size_t rows;
+    size_t length;
+    unsigned low;
+    unsigned span;
+    unsigned zeros;
+    unsigned gradients_low;
+    unsigned gradients_span;
+    unsigned gradients_zeros;
+    bool normed;
+    const char *back;
+};
+
+static const struct float32_normed_back float32_normed_back[] = {""")
+    for number, rows, length, low, span, zeros, g_low, g_span, g_zeros, normed in NORMED_BACK:
+        back = []
+        floats = rows_of(drawn_floats(number, rows * length, low, span, zeros), length)
+        gradients = rows_of(drawn_floats(number + 1, rows * length, g_low, g_span, g_zeros),
+                            length)
+        scales = drawn_floats(number + 2, rows, 120, 10, 0)
+        for r, row in enumerate(floats):
+            scale = scales[r]
+            if normed:
+                row, scale = norm(row)
+            one = norm_back(row, scale, gradients[r])
+            check_norm_back(row, scale, gradients[r], one)
+            back += one
+        out.append(f"    {{{number}, {rows}, {length}, {low}, {span}, {zeros}, {g_low}, {g_span}, "
+                   f"{g_zeros}, {str(bool(normed)).lower()},")
+        out.append(f'     "{digest(back)}"}},')
+    out.append("};\n")
+
+    out.append("""// Rows for float32_softmax_back(). The scores are drawn under `number`
+// and the gradients under the number after it. With `shared` set the
+// scores go through float32_softmax() with the same power and the same
+// `causal`; else they are passed as the shares themselves.
+struct float32_shared_back {
+    uint8_t number;
+    size_t rows;
+    size_t length;
+    int power;
+    bool causal;
+    unsigned low;
+    unsigned span;
+    unsigned zeros;
+    unsigned gradients_low;
+    unsigned gradients_span;
+    unsigned gradients_zeros;
+    bool shared;
+    const char *back;
+};
+
+static const struct float32_shared_back float32_shared_back[] = {""")
+    for (number, rows, length, shift, causal, low, span, zeros, g_low, g_span, g_zeros,
+         shared) in SHARED_BACK:
+        back = []
+        floats = rows_of(drawn_floats(number, rows * length, low, span, zeros), length)
+        gradients = rows_of(drawn_floats(number + 1, rows * length, g_low, g_span, g_zeros),
+                            length)
+        for r, row in enumerate(floats):
+            taken = r % length + 1 if causal else length
+            if shared:
+                row = softmax(row, shift, taken)
+            one = softmax_back(row, gradients[r], shift, taken)
+            check_softmax_back(row, gradients[r], shift, taken, one)
+            back += one
+        out.append(f"    {{{number}, {rows}, {length}, {shift}, {str(bool(causal)).lower()}, "
+                   f"{low}, {span}, {zeros}, {g_low}, {g_span}, {g_zeros}, "
+                   f"{str(bool(shared)).lower()},")
+        out.append(f'     "{digest(back)}"}},')
+    out.append("};\n")
+
+    out.append("""// Rows of `length` floats and gradients for both functions: the first
+// float is one and its gradient 0x40490fdb, every other float is `others`
+// with the gradient `gradients`. What float32_norm_back() writes for the
+// first and for the others with the scale one, and what
+// float32_softmax_back() writes for them with the power of two nothing.
+struct float32_under {
+    uint32_t others;
+    uint32_t gradients;
+    size_t length;
+    uint32_t normed;
+    uint32_t normed_others;
+    uint32_t shared;
+    uint32_t shared_others;
+};
+
+static const struct float32_under float32_under[] = {""")
+    for down, small, sign, length in UNDER:
+        y = [ONE_FLOAT] + [(127 - down) << 23 | small] * (length - 1)
+        g = [0x40490FDB] + [0x3F9E3779 | sign << 31] * (length - 1)
+        normed = norm_back(y, ONE_FLOAT, g)
+        shared = softmax_back(y, g, 0, length)
+        assert normed[1:] == normed[1:2] * (length - 1)
+        assert shared[1:] == shared[1:2] * (length - 1)
+        out.append(f"    {{0x{y[1]:08x}, 0x{g[1]:08x}, {length}, 0x{normed[0]:08x}, "
+                   f"0x{normed[1]:08x}, 0x{shared[0]:08x}, 0x{shared[1]:08x}}},")
+    out.append("};\n")
+
+    out.append("""// The sums of the products of two rows of `length` drawn floats, the
+// first under `number` and the second under the number after it, as the
+// parts of float32.c have them: a whole number, and the exponent field of
+// its unit.
+struct float32_model_total {
+    uint8_t number;
+    size_t length;
+    unsigned low;
+    unsigned span;
+    unsigned zeros;
+    unsigned other_low;
+    unsigned other_span;
+    unsigned other_zeros;
+    int64_t sum;
+    int field;
+};
+
+static const struct float32_model_total float32_model_totals[] = {""")
+    for number, length, low, span, zeros, o_low, o_span, o_zeros in TOTALS:
+        a = drawn_floats(number, length, low, span, zeros)
+        b = drawn_floats(number + 1, length, o_low, o_span, o_zeros)
+        total, top = products(a, b)
+        if any(x[1] and y[1] for x, y in zip(map(parts, a), map(parts, b))):
+            check_products(a, b)
+        out.append(f"    {{{number}, {length}, {low}, {span}, {zeros}, {o_low}, {o_span}, "
+                   f"{o_zeros}, INT64_C({total}), {top - 140}}},")
+    out.append("};\n")
+
+    out.append("""// The float nearest to a whole number over a count, in a unit that is
+// given by its exponent field.
+struct float32_model_mean {
+    int64_t sum;
+    size_t count;
+    int field;
+    uint32_t mean;
+};
+
+static const struct float32_model_mean float32_model_means[] = {""")
+    for total, count, exponent in MEANS:
+        mean = made(Fraction(total, count) * power(exponent))
+        out.append(f"    {{INT64_C({total}), {count}, {exponent + 150}, 0x{mean:08x}}},")
     out.append("};\n")
     out.append("#endif")
     print("\n".join(out))

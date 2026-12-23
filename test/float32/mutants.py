@@ -42,6 +42,17 @@ NAMES = {
     "taken": ["length"],
     "normed": ["scales"],
     "scales": ["normed"],
+    "a": ["b"],
+    "b": ["a"],
+    "left": ["right"],
+    "right": ["left"],
+    "mean": ["scale"],
+    "scale": ["mean"],
+    # The floats of a row and their gradients.
+    "gradients": ["values", "normed", "shares"],
+    "y": ["g"],
+    "g": ["y", "p"],
+    "p": ["g"],
     # What is read for what is written.
     "in": ["out"],
     # Integers of half the width.
@@ -75,7 +86,7 @@ EQUIVALENT = [
     ("const uint64_t with = root | bit;", "| -> ^", "the bit is not in the root yet"),
     ("int top = 0;", "0 -> 1",
      "differs only for a vector of zeros, whose squares are nothing by whatever they are "
-     "shifted"),
+     "shifted", "void float32_norm(float *normed"),
     ("top = field > top ? field : top;", "> -> >=", ASSIGNS),
     ("total += down < 24 ? square >> (2 * down) : 0;", "24 -> 25",
      "a square is below 2^48, and nothing is left of it 48 bits down either way"),
@@ -120,6 +131,22 @@ EQUIVALENT = [
     ("for (size_t i = 0; i < taken; i++) {", "taken -> length",
      "the shares of the scores that a row does not have are written over with zeros",
      "void float32_softmax(", 2),
+    ("if (left.field != 0 && right.field != 0 && left.field + right.field > top) {", "> -> >=",
+     ASSIGNS),
+    ("const int64_t term = down < 48 ? (int64_t)(product >> down) : 0;", "48 -> 49",
+     "a product is below 2^48, and nothing is left of it 48 bits down either way"),
+    ("const int64_t term = down < 48 ? (int64_t)(product >> down) : 0;", "< -> <=",
+     "a product is below 2^48, and nothing is left of it 48 bits down either way"),
+    ("const bool negative = total.sum < 0;", "0 -> 1",
+     "differs for nothing alone, whose mean is nothing whatever its sign"),
+    ("const bool negative = total.sum < 0;", "< -> <=",
+     "differs for nothing alone, whose mean is nothing whatever its sign"),
+    ("const uint64_t quotient = raised / count | (raised % count != 0 ? 1 : 0);", "1 -> 2",
+     "the quotient has 48 bits at least and a float takes 24 of them: the second bit from "
+     "below says as well as the first that something is left over"),
+    ("for (size_t i = 0; i < taken; i++) {", "taken -> length",
+     "what is written for the scores that a row does not have is written over with zeros",
+     "void float32_softmax_back("),
 ]
 
 mutate.mechanical("engine/float32.c", STAGES, SUITES, NAMES, EQUIVALENT)

@@ -23,13 +23,16 @@ static_assert(PLACES * PLACES == TOKENS * ROWS);
 static float values[BATCH * LENGTH];
 static float others[BATCH * LENGTH];
 static float results[BATCH * LENGTH];
+static float normed[BATCH * LENGTH];
 static float scales[BATCH];
 static float scores[PLACES * PLACES];
 static float shares[PLACES * PLACES];
+static float gradients[PLACES * PLACES];
+static float backs[PLACES * PLACES];
 
 // Floats as what a layer computes is spread: many near zero, few far from
 // it, and of another size from one vector to the next. The scores are a
-// few units apart.
+// few units apart, and the gradients are of either sign.
 static void fill_floats(void)
 {
     uint64_t state = 1;
@@ -42,6 +45,7 @@ static void fill_floats(void)
             sum += (int)(state >> 56);
         }
         scores[i] = (float)(sum - 510) / 64;
+        gradients[i] = (float)(510 - (int)(state >> 24 & 1023)) / 4096;
         if (i < BATCH * LENGTH) {
             values[i] = (float)(sum - 510) * (float)(1 + i / LENGTH % 7) / 4096;
             others[i] = (float)(510 - (int)(state >> 40 & 1023)) / 256;
@@ -84,8 +88,29 @@ static void run_softmax_tokens(void)
     float32_softmax(shares, scores, ROWS, TOKENS, 0, false);
 }
 
-// The times are given for one float of what a function reads. Of the rows
-// in which a place reads from those before it, half of the scores count.
+static void run_square_back(void)
+{
+    float32_square_back(results, values, gradients, BATCH * LENGTH);
+}
+
+static void run_norm_back(void)
+{
+    float32_norm_back(results, normed, scales, gradients, BATCH, LENGTH);
+}
+
+static void run_softmax_back_places(void)
+{
+    float32_softmax_back(backs, shares, gradients, PLACES, PLACES, -3, false);
+}
+
+static void run_softmax_back_before(void)
+{
+    float32_softmax_back(backs, shares, gradients, PLACES, PLACES, -3, true);
+}
+
+// The times are given for one float of what a function writes. Of the
+// rows in which a place reads from those before it, half of the scores
+// count. The way back is given what the way forward wrote.
 void bench_float32(void)
 {
     const size_t bytes = BATCH * LENGTH * sizeof(float);
@@ -101,4 +126,13 @@ void bench_float32(void)
           PLACES * PLACES * sizeof(float));
     bench("float32_softmax, 16 of 65536", run_softmax_tokens, ROWS * TOKENS,
           ROWS * TOKENS * sizeof(float));
+    bench("float32_square_back, 64 of 4096", run_square_back, BATCH * LENGTH, bytes);
+    float32_norm(normed, scales, values, BATCH, LENGTH);
+    bench("float32_norm_back, 64 of 4096", run_norm_back, BATCH * LENGTH, bytes);
+    float32_softmax(shares, scores, PLACES, PLACES, -3, false);
+    bench("float32_softmax_back, 1024 of 1024", run_softmax_back_places, PLACES * PLACES,
+          PLACES * PLACES * sizeof(float));
+    float32_softmax(shares, scores, PLACES, PLACES, -3, true);
+    bench("float32_softmax_back, 1024 of 1024, before", run_softmax_back_before, PLACES * PLACES,
+          PLACES * PLACES * sizeof(float));
 }

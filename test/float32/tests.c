@@ -51,6 +51,8 @@ static float outputs[FLOATS_MAX + GUARD];
 static float again[FLOATS_MAX + GUARD];
 static float scales[FLOATS_MAX + GUARD];
 static float scales_again[FLOATS_MAX + GUARD];
+static float gradients[FLOATS_MAX + GUARD];
+static float backs[FLOATS_MAX + GUARD];
 static uint8_t stream[STREAM_MAX];
 
 static float float_of(uint32_t bits)
@@ -196,6 +198,24 @@ static bool processor_square(uint32_t *square, uint32_t value)
     return bits_of(product) != SMALLEST;
 }
 
+// What comes back through the square: twice a float that is above zero
+// times a gradient, which is exact as a double and which the processor
+// then rounds to a float. No opinion where that float is the smallest
+// with a whole mantissa, as for the square.
+static bool processor_back(uint32_t *back, uint32_t value, uint32_t gradient)
+{
+    volatile double x = (double)float_of(value);
+    volatile double g = (double)float_of(gradient);
+    volatile float product = (float)(2 * x * g);
+
+    if ((value & SIGN) != 0) {
+        *back = 0;
+        return true;
+    }
+    *back = made_of(product);
+    return (bits_of(product) & ~SIGN) != SMALLEST;
+}
+
 static void check_sums(const float *sums, const float *a, const float *b, size_t count)
 {
     size_t compared = 0;
@@ -230,6 +250,24 @@ static void check_squares(const float *squares, const float *values, size_t coun
     CHECK(right && 2 * compared >= count);
 }
 
+static void check_backs(const float *back, const float *values, const float *slopes, size_t count)
+{
+    size_t compared = 0;
+    bool right = true;
+
+    for (size_t i = 0; i < count; i++) {
+        const uint32_t x = bits_of(values[i]);
+        const uint32_t g = bits_of(slopes[i]);
+        uint32_t expected;
+
+        if (plain(x) && plain(g) && processor_back(&expected, x, g)) {
+            right &= bits_of(back[i]) == expected;
+            compared++;
+        }
+    }
+    CHECK(right && 2 * compared >= count);
+}
+
 // The cases that vectors.h lists one by one.
 static void test_made(void)
 {
@@ -249,6 +287,14 @@ static void test_made(void)
 
         float32_square(&square, &value, 1);
         CHECK(bits_of(square) == float32_squared[i].square);
+    }
+    for (size_t i = 0; i < COUNT(float32_backed); i++) {
+        const float value = float_of(float32_backed[i].value);
+        const float gradient = float_of(float32_backed[i].gradient);
+        float back;
+
+        float32_square_back(&back, &value, &gradient, 1);
+        CHECK(bits_of(back) == float32_backed[i].back);
     }
 }
 
@@ -298,6 +344,32 @@ static void test_swept(void)
     CHECK(kept(outputs, count));
     check_floats_digest(outputs, count, float32_swept_squares);
     check_squares(outputs, inputs, count);
+
+    // What comes back through the square, for floats of five exponents and
+    // gradients of five.
+    static const uint32_t fields[] = {1, 64, 127, 190, 254};
+    static const uint32_t slopes[] = {1, 63, 127, 191, 254};
+
+    count = 0;
+    for (size_t field = 0; field < COUNT(fields); field++) {
+        for (size_t slope = 0; slope < COUNT(slopes); slope++) {
+            for (size_t high = 0; high < COUNT(patterns); high++) {
+                for (size_t low = 0; low < COUNT(patterns); low++) {
+                    for (uint32_t signs = 0; signs < 4; signs++) {
+                        inputs[count] = float_of((signs & 1) << 31 | fields[field] << 23 |
+                                                 patterns[high]);
+                        others[count++] = float_of((signs >> 1) << 31 | slopes[slope] << 23 |
+                                                   patterns[low]);
+                    }
+                }
+            }
+        }
+    }
+    CHECK(count == 3600);
+    float32_square_back(fresh(outputs, count), inputs, others, count);
+    CHECK(kept(outputs, count));
+    check_floats_digest(outputs, count, float32_swept_backs);
+    check_backs(outputs, inputs, others, count);
 }
 
 // Drawn floats: the sums and the squares against the model and against the
@@ -333,7 +405,22 @@ static void test_drawn(void)
         memcpy(fresh(again, count), a, bytes);
         float32_square(again, again, count);
         CHECK(kept(again, count) && same(again, outputs, count));
+
+        // What comes back through the square, with the second half as the
+        // gradients.
+        CHECK(float32_drawn_back[i].number == drawn->number);
+        float32_square_back(fresh(outputs, count), a, b, count);
+        CHECK(kept(outputs, count));
+        check_floats_digest(outputs, count, float32_drawn_back[i].backs);
+        check_backs(outputs, a, b, count);
+        memcpy(fresh(again, count), a, bytes);
+        float32_square_back(again, again, b, count);
+        CHECK(kept(again, count) && same(again, outputs, count));
+        memcpy(fresh(again, count), b, bytes);
+        float32_square_back(again, a, again, count);
+        CHECK(kept(again, count) && same(again, outputs, count));
     }
+    static_assert(COUNT(float32_drawn_back) == COUNT(float32_drawn));
 }
 
 // What float32.h takes a float as, as a double.
@@ -806,6 +893,464 @@ static void test_share_kinds(void)
     CHECK(near((double)outputs[0] / (double)outputs[1], 2.718281828459045, 1e-6));
 }
 
+// The way back.
+
+static double size_of(double value)
+{
+    return value < 0 ? -value : value;
+}
+
+// A power of two as a double.
+static double two_to(int power)
+{
+    const uint64_t bits = (uint64_t)(1023 + power) << 52;
+    double value;
+
+    memcpy(&value, &bits, sizeof value);
+    return value;
+}
+
+// What comes back to a vector that was divided by its root mean square,
+// in doubles: s * (g - y * c) with c the mean of the products y * g. A
+// float is compared where neither it nor a number on the way to it is
+// beyond the largest float.
+static void check_normed_back(const float *back, const float *normed, float scale,
+                              const float *slopes, size_t length)
+{
+    const double smallest = (double)float_of(SMALLEST);
+    const double largest = (double)float_of(LARGEST);
+    const double by = taken(scale);
+    double mean = 0;
+    double most = 0;
+    bool right = true;
+
+    for (size_t i = 0; i < length; i++) {
+        const double product = taken(normed[i]) * taken(slopes[i]);
+
+        mean += product;
+        most = size_of(product) > most ? size_of(product) : most;
+    }
+    mean /= (double)length;
+    if (size_of(mean) >= largest) {
+        return;
+    }
+    for (size_t i = 0; i < length; i++) {
+        const double y = taken(normed[i]);
+        const double g = taken(slopes[i]);
+        const double along = y * mean;
+        const double across = g - along;
+        const double expected = by * across;
+        // What the sum and the floats on the way may be off by: a part of
+        // each of them, and the smallest float where one of them is cut
+        // off to nothing.
+        const double within =
+            1e-6 * size_of(by) * (size_of(g) + size_of(along) + size_of(y) * most) +
+            smallest * (2 * size_of(by) + 1);
+
+        if (size_of(along) < largest && size_of(across) < largest &&
+            size_of(expected) < largest * (1 - 1e-6)) {
+            right &= near(taken(back[i]), expected, within);
+        }
+    }
+    CHECK(right);
+}
+
+static void test_normed_back(void)
+{
+    for (size_t i = 0; i < COUNT(float32_normed_back); i++) {
+        const struct float32_normed_back *const made = &float32_normed_back[i];
+        const size_t rows = made->rows;
+        const size_t length = made->length;
+        const size_t count = rows * length;
+
+        draw_floats(inputs, count, made->number, made->low, made->span, made->zeros);
+        draw_floats(gradients, count, (uint8_t)(made->number + 1), made->gradients_low,
+                    made->gradients_span, made->gradients_zeros);
+        if (made->normed) {
+            float32_norm(inputs, scales, inputs, rows, length);
+        } else {
+            draw_floats(scales, rows, (uint8_t)(made->number + 2), 120, 10, 0);
+        }
+        float32_norm_back(fresh(backs, count), inputs, scales, gradients, rows, length);
+        CHECK(kept(backs, count));
+        check_floats_digest(backs, count, made->back);
+        for (size_t row = 0; row < rows; row++) {
+            check_normed_back(backs + row * length, inputs + row * length, scales[row],
+                              gradients + row * length, length);
+        }
+        // Where the normed floats were, and where the gradients were.
+        memcpy(fresh(again, count), inputs, count * sizeof(float));
+        float32_norm_back(again, again, scales, gradients, rows, length);
+        CHECK(kept(again, count) && same(again, backs, count));
+        memcpy(fresh(again, count), gradients, count * sizeof(float));
+        float32_norm_back(again, inputs, scales, again, rows, length);
+        CHECK(kept(again, count) && same(again, backs, count));
+        // Each vector by itself.
+        fresh(again, count);
+        for (size_t row = 0; row < rows; row++) {
+            float32_norm_back(again + row * length, inputs + row * length, scales + row,
+                              gradients + row * length, 1, length);
+        }
+        CHECK(kept(again, count) && same(again, backs, count));
+    }
+
+    // Vectors of one product and others that are all the same and lie
+    // below it, with the scale one.
+    for (size_t i = 0; i < COUNT(float32_under); i++) {
+        const struct float32_under *const below = &float32_under[i];
+        const float scale = 1;
+
+        inputs[0] = 1;
+        gradients[0] = float_of(0x40490fdb);
+        for (size_t at = 1; at < below->length; at++) {
+            inputs[at] = float_of(below->others);
+            gradients[at] = float_of(below->gradients);
+        }
+        float32_norm_back(fresh(backs, below->length), inputs, &scale, gradients, 1,
+                          below->length);
+        CHECK(kept(backs, below->length) && bits_of(backs[0]) == below->normed);
+        CHECK(all_floats(backs + 1, below->length - 1, below->normed_others));
+    }
+}
+
+// What follows for the way back of the norm from what it is.
+static void test_norm_back_kinds(void)
+{
+    enum : size_t { ROWS = 6, LENGTH = 200, FLOATS = ROWS * LENGTH, FEW = 8, SHORT = 16 };
+    bool right = true;
+
+    draw_floats(inputs, FLOATS, 68, 118, 12, 16);
+    draw_floats(gradients, FLOATS, 69, 118, 12, 16);
+    float32_norm(outputs, scales, inputs, ROWS, LENGTH);
+    float32_norm_back(backs, outputs, scales, gradients, ROWS, LENGTH);
+
+    // The gradients times a power of two, or the scales times one: so
+    // what comes back.
+    for (int up = -30; up <= 30; up += 60) {
+        for (size_t i = 0; i < FLOATS; i++) {
+            others[i] = shifted(gradients[i], up);
+        }
+        float32_norm_back(again, outputs, scales, others, ROWS, LENGTH);
+        for (size_t i = 0; i < FLOATS; i++) {
+            right &= bits_of(again[i]) == bits_of(shifted(backs[i], up));
+        }
+        for (size_t row = 0; row < ROWS; row++) {
+            scales_again[row] = shifted(scales[row], up);
+        }
+        float32_norm_back(again, outputs, scales_again, gradients, ROWS, LENGTH);
+        for (size_t i = 0; i < FLOATS; i++) {
+            right &= bits_of(again[i]) == bits_of(shifted(backs[i], up));
+        }
+    }
+    CHECK(right);
+
+    // Every gradient with the other sign: so what comes back and is not
+    // zero.
+    for (size_t i = 0; i < FLOATS; i++) {
+        others[i] = float_of(bits_of(gradients[i]) ^ SIGN);
+    }
+    float32_norm_back(again, outputs, scales, others, ROWS, LENGTH);
+    right = true;
+    for (size_t i = 0; i < FLOATS; i++) {
+        const uint32_t bits = bits_of(backs[i]);
+
+        right &= bits_of(again[i]) == (bits == 0 ? 0 : bits ^ SIGN);
+    }
+    CHECK(right);
+
+    // The floats of each vector and their gradients in the other order:
+    // so what comes back. The sum of the products is the same number in
+    // whatever order it is added up.
+    for (size_t i = 0; i < FLOATS; i++) {
+        const size_t other = i - i % LENGTH + LENGTH - 1 - i % LENGTH;
+
+        others[i] = outputs[other];
+        scales_again[i] = gradients[other];
+    }
+    float32_norm_back(again, others, scales, scales_again, ROWS, LENGTH);
+    right = true;
+    for (size_t i = 0; i < FLOATS; i++) {
+        right &= bits_of(again[i]) == bits_of(backs[i - i % LENGTH + LENGTH - 1 - i % LENGTH]);
+    }
+    CHECK(right);
+
+    // What comes back lies across the vector: its products with the normed
+    // floats come to nothing beside their sizes. And along the vector
+    // nothing comes back: the normed floats as their own gradients leave
+    // what their mean square is off one by.
+    right = true;
+    for (size_t row = 0; row < ROWS; row++) {
+        double sum = 0;
+        double sizes = 0;
+
+        for (size_t i = row * LENGTH; i < (row + 1) * LENGTH; i++) {
+            sum += (double)outputs[i] * (double)backs[i];
+            sizes += size_of((double)outputs[i] * (double)backs[i]);
+        }
+        right &= sizes > 0 && size_of(sum) <= sizes * 1e-5;
+    }
+    float32_norm_back(again, outputs, scales, outputs, ROWS, LENGTH);
+    for (size_t i = 0; i < FLOATS; i++) {
+        right &= size_of((double)again[i]) <=
+                 0x1p-21 * (double)scales[i / LENGTH] * size_of((double)outputs[i]);
+    }
+    CHECK(right);
+
+    // It is how the way forward changes: with one float of a vector a
+    // little more and a little less, the sum of the gradients times the
+    // normed floats changes by what comes back to that float times the
+    // step.
+    draw_floats(inputs, FEW * SHORT, 70, 125, 4, 0);
+    draw_floats(gradients, FEW * SHORT, 71, 125, 4, 0);
+    float32_norm(outputs, scales, inputs, FEW, SHORT);
+    float32_norm_back(backs, outputs, scales, gradients, FEW, SHORT);
+    right = true;
+    for (size_t row = 0; row < FEW; row++) {
+        const float *const x = inputs + row * SHORT;
+        const float *const g = gradients + row * SHORT;
+        double most = 0;
+
+        for (size_t i = 0; i < SHORT; i++) {
+            most = size_of((double)g[i]) > most ? size_of((double)g[i]) : most;
+        }
+        for (size_t at = 0; at < SHORT; at++) {
+            float up[SHORT];
+            float down[SHORT];
+            double change = 0;
+
+            memcpy(up, x, sizeof up);
+            memcpy(down, x, sizeof down);
+            up[at] = x[at] + x[at] / 64;
+            down[at] = x[at] - x[at] / 64;
+            const double step = (double)up[at] - (double)down[at];
+
+            float32_norm(up, nullptr, up, 1, SHORT);
+            float32_norm(down, nullptr, down, 1, SHORT);
+            for (size_t i = 0; i < SHORT; i++) {
+                change += (double)g[i] * ((double)up[i] - (double)down[i]);
+            }
+            right &= near(change / step, (double)backs[row * SHORT + at],
+                          2e-3 * (double)scales[row] * most);
+        }
+    }
+    CHECK(right);
+
+    // A vector of zeros, as float32_norm() leaves it with the scale zero:
+    // nothing comes back, whatever the gradients.
+    for (size_t i = 0; i < LENGTH; i++) {
+        others[i] = 0;
+    }
+    scales_again[0] = 0;
+    float32_norm_back(fresh(again, LENGTH), others, scales_again, gradients, 1, LENGTH);
+    CHECK(kept(again, LENGTH) && all_floats(again, LENGTH, 0));
+}
+
+// What comes back to the scores of a row, in doubles: p * (g - c) * 2^power
+// with c the sum of the products p * g.
+static void check_shared_back(const float *back, const float *shares, const float *slopes,
+                              size_t taken_scores, int power)
+{
+    const double smallest = (double)float_of(SMALLEST);
+    const double largest = (double)float_of(LARGEST);
+    const double times = two_to(power);
+    double sum = 0;
+    double most = 0;
+    bool right = true;
+
+    for (size_t i = 0; i < taken_scores; i++) {
+        const double product = taken(shares[i]) * taken(slopes[i]);
+
+        sum += product;
+        most = size_of(product) > most ? size_of(product) : most;
+    }
+    if (size_of(sum) >= largest) {
+        return;
+    }
+    for (size_t i = 0; i < taken_scores; i++) {
+        const double p = taken(shares[i]);
+        const double g = taken(slopes[i]);
+        const double apart = g - sum;
+        const double expected = p * apart * times;
+        const double within = 1e-6 * size_of(p) * times *
+                                  (size_of(g) + size_of(sum) + (double)taken_scores * most) +
+                              smallest * (size_of(p) * times + 1);
+
+        if (size_of(apart) < largest && size_of(expected) < largest * (1 - 1e-6)) {
+            right &= near(taken(back[i]), expected, within);
+        }
+    }
+    CHECK(right);
+}
+
+static void test_shared_back(void)
+{
+    for (size_t i = 0; i < COUNT(float32_shared_back); i++) {
+        const struct float32_shared_back *const made = &float32_shared_back[i];
+        const size_t rows = made->rows;
+        const size_t length = made->length;
+        const size_t count = rows * length;
+
+        draw_floats(inputs, count, made->number, made->low, made->span, made->zeros);
+        draw_floats(gradients, count, (uint8_t)(made->number + 1), made->gradients_low,
+                    made->gradients_span, made->gradients_zeros);
+        if (made->shared) {
+            float32_softmax(inputs, inputs, rows, length, made->power, made->causal);
+        }
+        float32_softmax_back(fresh(backs, count), inputs, gradients, rows, length, made->power,
+                             made->causal);
+        CHECK(kept(backs, count));
+        check_floats_digest(backs, count, made->back);
+        for (size_t row = 0; row < rows; row++) {
+            const size_t taken_scores = made->causal ? row % length + 1 : length;
+            const float *const out = backs + row * length;
+
+            check_shared_back(out, inputs + row * length, gradients + row * length,
+                              taken_scores, made->power);
+            CHECK(all_floats(out + taken_scores, length - taken_scores, 0));
+            // The scores that a row has are a row by themselves.
+            float32_softmax_back(fresh(again, taken_scores), inputs + row * length,
+                                 gradients + row * length, 1, taken_scores, made->power, false);
+            CHECK(kept(again, taken_scores) && same(again, out, taken_scores));
+        }
+        // Where the shares were, and where the gradients were.
+        memcpy(fresh(again, count), inputs, count * sizeof(float));
+        float32_softmax_back(again, again, gradients, rows, length, made->power, made->causal);
+        CHECK(kept(again, count) && same(again, backs, count));
+        memcpy(fresh(again, count), gradients, count * sizeof(float));
+        float32_softmax_back(again, inputs, again, rows, length, made->power, made->causal);
+        CHECK(kept(again, count) && same(again, backs, count));
+    }
+
+    // Rows of one product and others that are all the same and lie below
+    // it.
+    for (size_t i = 0; i < COUNT(float32_under); i++) {
+        const struct float32_under *const below = &float32_under[i];
+
+        inputs[0] = 1;
+        gradients[0] = float_of(0x40490fdb);
+        for (size_t at = 1; at < below->length; at++) {
+            inputs[at] = float_of(below->others);
+            gradients[at] = float_of(below->gradients);
+        }
+        float32_softmax_back(fresh(backs, below->length), inputs, gradients, 1, below->length, 0,
+                             false);
+        CHECK(kept(backs, below->length) && bits_of(backs[0]) == below->shared);
+        CHECK(all_floats(backs + 1, below->length - 1, below->shared_others));
+    }
+}
+
+// What follows for the way back of the shares from what it is.
+static void test_share_back_kinds(void)
+{
+    enum : size_t { ROWS = 8, LENGTH = 96, FLOATS = ROWS * LENGTH, FEW = 8, SHORT = 16 };
+    static const size_t lengths[] = {1, 2, 4, 64, 4096, 65536};
+    bool right = true;
+
+    draw_floats(inputs, FLOATS, 72, 125, 4, 8);
+    draw_floats(gradients, FLOATS, 73, 118, 12, 16);
+    float32_softmax(outputs, inputs, ROWS, LENGTH, -1, false);
+    float32_softmax_back(backs, outputs, gradients, ROWS, LENGTH, -1, false);
+
+    // The gradients times a power of two, or another power of two for the
+    // scores: what comes back times that power.
+    for (int up = -30; up <= 30; up += 60) {
+        for (size_t i = 0; i < FLOATS; i++) {
+            others[i] = shifted(gradients[i], up);
+        }
+        float32_softmax_back(again, outputs, others, ROWS, LENGTH, -1, false);
+        for (size_t i = 0; i < FLOATS; i++) {
+            right &= bits_of(again[i]) == bits_of(shifted(backs[i], up));
+        }
+        float32_softmax_back(again, outputs, gradients, ROWS, LENGTH, up - 1, false);
+        for (size_t i = 0; i < FLOATS; i++) {
+            right &= bits_of(again[i]) == bits_of(shifted(backs[i], up));
+        }
+    }
+    CHECK(right);
+
+    // The shares of each row and their gradients in the other order: so
+    // what comes back.
+    for (size_t i = 0; i < FLOATS; i++) {
+        const size_t other = i - i % LENGTH + LENGTH - 1 - i % LENGTH;
+
+        others[i] = outputs[other];
+        scales_again[i] = gradients[other];
+    }
+    float32_softmax_back(again, others, scales_again, ROWS, LENGTH, -1, false);
+    right = true;
+    for (size_t i = 0; i < FLOATS; i++) {
+        right &= bits_of(again[i]) == bits_of(backs[i - i % LENGTH + LENGTH - 1 - i % LENGTH]);
+    }
+    CHECK(right);
+
+    // The shares come to one whatever the scores are, so what comes back
+    // to the scores of a row comes to nothing beside its sizes.
+    right = true;
+    for (size_t row = 0; row < ROWS; row++) {
+        double sum = 0;
+        double sizes = 0;
+
+        for (size_t i = row * LENGTH; i < (row + 1) * LENGTH; i++) {
+            sum += (double)backs[i];
+            sizes += size_of((double)backs[i]);
+        }
+        right &= sizes > 0 && size_of(sum) <= sizes * 1e-5;
+    }
+    CHECK(right);
+
+    // Gradients that are all the same change nothing: with shares that
+    // come to one exactly, nothing comes back at all.
+    for (size_t i = 0; i < COUNT(lengths); i++) {
+        for (size_t at = 0; at < lengths[i]; at++) {
+            inputs[at] = float_of(0xc0e00000);
+            others[at] = float_of(0x40490fdb);
+        }
+        float32_softmax(outputs, inputs, 1, lengths[i], 0, false);
+        float32_softmax_back(fresh(again, lengths[i]), outputs, others, 1, lengths[i], 0, false);
+        CHECK(kept(again, lengths[i]) && all_floats(again, lengths[i], 0));
+    }
+
+    // It is how the way forward changes: with one score of a row a little
+    // more and a little less, the sum of the gradients times the shares
+    // changes by what comes back to that score times the step.
+    draw_floats(inputs, FEW * SHORT, 74, 124, 4, 0);
+    draw_floats(gradients, FEW * SHORT, 75, 125, 4, 0);
+    right = true;
+    for (int power = -3; power <= 1; power += 2) {
+        float32_softmax(outputs, inputs, FEW, SHORT, power, false);
+        float32_softmax_back(backs, outputs, gradients, FEW, SHORT, power, false);
+        for (size_t row = 0; row < FEW; row++) {
+            const float *const x = inputs + row * SHORT;
+            const float *const g = gradients + row * SHORT;
+            double most = 0;
+
+            for (size_t i = 0; i < SHORT; i++) {
+                most = size_of((double)g[i]) > most ? size_of((double)g[i]) : most;
+            }
+            for (size_t at = 0; at < SHORT; at++) {
+                float up[SHORT];
+                float down[SHORT];
+                double change = 0;
+
+                memcpy(up, x, sizeof up);
+                memcpy(down, x, sizeof down);
+                up[at] = x[at] + 0x1p-6f * (float)two_to(-power);
+                down[at] = x[at] - 0x1p-6f * (float)two_to(-power);
+                const double step = (double)up[at] - (double)down[at];
+
+                float32_softmax(up, up, 1, SHORT, power, false);
+                float32_softmax(down, down, 1, SHORT, power, false);
+                for (size_t i = 0; i < SHORT; i++) {
+                    change += (double)g[i] * ((double)up[i] - (double)down[i]);
+                }
+                right &= near(change / step, (double)backs[row * SHORT + at],
+                              2e-3 * most * two_to(power));
+            }
+        }
+    }
+    CHECK(right);
+}
+
 // The longest row: scores that are all the same share alike, 2^-24 each.
 static void test_longest(void)
 {
@@ -824,6 +1369,18 @@ static void test_longest(void)
     float32_softmax(row, row, 1, length, 0, false);
     for (size_t i = 0; i < length; i++) {
         right &= bits_of(row[i]) == 0x33800000;
+    }
+    CHECK(right);
+    // And the way back with the largest sum of products that a row has
+    // room for: shares and gradients that are all the float before two.
+    // The products come to 2^26 - 8, which every gradient lies below, and
+    // what comes back is 24 above -2^27.
+    for (size_t i = 0; i < length; i++) {
+        row[i] = float_of(0x3fffffff);
+    }
+    float32_softmax_back(row, row, row, 1, length, 0, false);
+    for (size_t i = 0; i < length; i++) {
+        right &= bits_of(row[i]) == 0xccfffffd;
     }
     CHECK(right);
     CHECK(all_bytes((const uint8_t *)(const void *)(row + length), GUARD * sizeof(float),
@@ -846,7 +1403,7 @@ static void test_settings(void)
         FLUSH_TO_ZERO = 0x8000,
         DENORMALS_ARE_ZEROS = 0x0040,
     };
-    static float results[2][5 * FLOATS + ROWS];
+    static float results[2][8 * FLOATS + ROWS];
     const unsigned before = _mm_getcsr();
 
     // Floats of every exponent, of which some are below the smallest.
@@ -859,9 +1416,13 @@ static void test_settings(void)
         }
         float32_add(out, inputs, inputs + FLOATS, FLOATS);
         float32_square(out + FLOATS, inputs, FLOATS);
-        float32_norm(out + 2 * FLOATS, out + 5 * FLOATS, inputs, ROWS, LENGTH);
+        float32_norm(out + 2 * FLOATS, out + 8 * FLOATS, inputs, ROWS, LENGTH);
         float32_turn(out + 3 * FLOATS, inputs, ROWS, LENGTH, 77, 3, false);
         float32_softmax(out + 4 * FLOATS, inputs, ROWS, LENGTH, -3, true);
+        float32_square_back(out + 5 * FLOATS, inputs, inputs + FLOATS, FLOATS);
+        float32_norm_back(out + 6 * FLOATS, inputs, inputs + FLOATS, inputs + FLOATS, ROWS,
+                          LENGTH);
+        float32_softmax_back(out + 7 * FLOATS, inputs, inputs + FLOATS, ROWS, LENGTH, -3, true);
         _mm_setcsr(before);
     }
     CHECK(memcmp(results[0], results[1], sizeof results[0]) == 0);
@@ -898,6 +1459,20 @@ static void run_softmax(void *argument)
     float32_softmax(outputs, inputs, call->rows, call->length, call->power, true);
 }
 
+static void run_norm_back(void *argument)
+{
+    const struct call *const call = argument;
+
+    float32_norm_back(outputs, inputs, scales, others, call->rows, call->length);
+}
+
+static void run_softmax_back(void *argument)
+{
+    const struct call *const call = argument;
+
+    float32_softmax_back(outputs, inputs, others, call->rows, call->length, call->power, true);
+}
+
 // What the functions refuse: each of those calls ends in abort(), and the
 // calls next to them do not.
 static void test_refused(void)
@@ -905,15 +1480,22 @@ static void test_refused(void)
     struct call call = {.rows = 1, .length = FLOAT32_LENGTH_MAX, .period = 1, .power = 0};
 
     draw_floats(inputs, FLOATS_MAX, 65, 118, 12, 16);
+    draw_floats(others, FLOATS_MAX, 76, 118, 12, 16);
+    draw_floats(scales, FLOATS_MAX, 77, 118, 12, 16);
 
-    // A vector of no float, and one longer than the longest.
+    // A vector of no float, and one longer than the longest, on the way
+    // forward and on the way back.
     CHECK(!check_aborts(run_norm, &call));
+    CHECK(!check_aborts(run_norm_back, &call));
     call.length = 0;
     CHECK(check_aborts(run_norm, &call));
+    CHECK(check_aborts(run_norm_back, &call));
     call = (struct call){.rows = 0, .length = FLOAT32_LENGTH_MAX + 1, .period = 1};
     CHECK(check_aborts(run_norm, &call));
+    CHECK(check_aborts(run_norm_back, &call));
     call.length = FLOAT32_LENGTH_MAX;
     CHECK(!check_aborts(run_norm, &call));
+    CHECK(!check_aborts(run_norm_back, &call));
 
     // Vectors that are not whole heads, and places of no period.
     call = (struct call){.rows = 3, .length = 2 * FLOAT32_HEAD, .period = 1};
@@ -930,22 +1512,26 @@ static void test_refused(void)
     CHECK(!check_aborts(run_turn, &call));
 
     // A row of no score, one longer than the longest, and a power of two
-    // beyond the two ends.
-    call = (struct call){.rows = 2, .length = 64, .period = 1, .power = 64};
-    CHECK(!check_aborts(run_softmax, &call));
-    call.power = 65;
-    CHECK(check_aborts(run_softmax, &call));
-    call.power = -64;
-    CHECK(!check_aborts(run_softmax, &call));
-    call.power = -65;
-    CHECK(check_aborts(run_softmax, &call));
-    call.power = 0;
-    call.length = 0;
-    CHECK(check_aborts(run_softmax, &call));
-    call = (struct call){.rows = 0, .length = FLOAT32_ROW_MAX + 1, .period = 1};
-    CHECK(check_aborts(run_softmax, &call));
-    call.length = FLOAT32_ROW_MAX;
-    CHECK(!check_aborts(run_softmax, &call));
+    // beyond the two ends, on the way forward and on the way back.
+    static void (*const runs[])(void *) = {run_softmax, run_softmax_back};
+
+    for (size_t i = 0; i < COUNT(runs); i++) {
+        call = (struct call){.rows = 2, .length = 64, .period = 1, .power = 64};
+        CHECK(!check_aborts(runs[i], &call));
+        call.power = 65;
+        CHECK(check_aborts(runs[i], &call));
+        call.power = -64;
+        CHECK(!check_aborts(runs[i], &call));
+        call.power = -65;
+        CHECK(check_aborts(runs[i], &call));
+        call.power = 0;
+        call.length = 0;
+        CHECK(check_aborts(runs[i], &call));
+        call = (struct call){.rows = 0, .length = FLOAT32_ROW_MAX + 1, .period = 1};
+        CHECK(check_aborts(runs[i], &call));
+        call.length = FLOAT32_ROW_MAX;
+        CHECK(!check_aborts(runs[i], &call));
+    }
 }
 
 // No float, no vector and no row: nothing is read and nothing is written.
@@ -962,6 +1548,12 @@ static void test_empty(void)
     float32_turn(fresh(outputs, 0), inputs, 5, 0, 1, 1, false);
     CHECK(kept(outputs, 0));
     float32_softmax(fresh(outputs, 0), inputs, 0, 64, 0, true);
+    CHECK(kept(outputs, 0));
+    float32_square_back(fresh(outputs, 0), inputs, others, 0);
+    CHECK(kept(outputs, 0));
+    float32_norm_back(fresh(outputs, 0), inputs, scales, others, 0, 64);
+    CHECK(kept(outputs, 0));
+    float32_softmax_back(fresh(outputs, 0), inputs, others, 0, 64, 0, true);
     CHECK(kept(outputs, 0));
 }
 
@@ -1013,6 +1605,20 @@ static void test_fenced(void)
             float32_softmax(outputs, inputs, ROWS, LENGTH, -1, causal != 0);
             CHECK(same(out, outputs, FLOATS));
         }
+        // The way back: floats, gradients and scales at the fences.
+        float32_norm(outputs, few, a, ROWS, LENGTH);
+        float32_square_back(out, a, b, FLOATS);
+        float32_square_back(outputs, inputs, inputs + FLOATS, FLOATS);
+        CHECK(same(out, outputs, FLOATS));
+        float32_norm_back(out, a, few, b, ROWS, LENGTH);
+        float32_norm_back(outputs, inputs, few, inputs + FLOATS, ROWS, LENGTH);
+        CHECK(same(out, outputs, FLOATS));
+        for (unsigned causal = 0; causal < 2; causal++) {
+            float32_softmax_back(out, a, b, ROWS, LENGTH, -1, causal != 0);
+            float32_softmax_back(outputs, inputs, inputs + FLOATS, ROWS, LENGTH, -1,
+                                 causal != 0);
+            CHECK(same(out, outputs, FLOATS));
+        }
         // Where the floats were.
         float32_softmax(b, b, ROWS, LENGTH, 2, false);
         float32_softmax(outputs, inputs + FLOATS, ROWS, LENGTH, 2, false);
@@ -1020,6 +1626,23 @@ static void test_fenced(void)
         float32_norm(a, few, a, ROWS, LENGTH);
         float32_norm(outputs, scales, inputs, ROWS, LENGTH);
         CHECK(same(a, outputs, FLOATS) && same(few, scales, ROWS));
+        // And on the way back: where the gradients were, then where the
+        // normed floats and the shares were.
+        memcpy(b, inputs + FLOATS, bytes[1]);
+        float32_norm_back(again, a, few, b, ROWS, LENGTH);
+        float32_softmax_back(others, a, b, ROWS, LENGTH, 0, true);
+        float32_norm_back(b, a, few, b, ROWS, LENGTH);
+        CHECK(same(b, again, FLOATS));
+        memcpy(b, inputs + FLOATS, bytes[1]);
+        float32_softmax_back(b, a, b, ROWS, LENGTH, 0, true);
+        CHECK(same(b, others, FLOATS));
+        memcpy(b, inputs + FLOATS, bytes[1]);
+        float32_square_back(out, a, b, FLOATS);
+        float32_square_back(b, a, b, FLOATS);
+        CHECK(same(b, out, FLOATS));
+        memcpy(b, inputs + FLOATS, bytes[1]);
+        float32_softmax_back(a, a, b, ROWS, LENGTH, 0, true);
+        CHECK(same(a, others, FLOATS));
         for (size_t i = 0; i < SPANS; i++) {
             check_unfenced(spans[i], lens[i]);
         }
@@ -1042,6 +1665,13 @@ static void run_square(void *argument)
     float32_square(outputs, inputs, call->rows * call->length);
 }
 
+static void run_square_back(void *argument)
+{
+    const struct call *const call = argument;
+
+    float32_square_back(outputs, inputs, others, call->rows * call->length);
+}
+
 // The stack that the functions take, which float32.h puts below 32 KiB. An
 // unoptimized build is left out, and one with AddressSanitizer, which
 // makes the frames larger.
@@ -1057,6 +1687,10 @@ static void test_stack(void)
     CHECK(check_stack(run_norm, &call).len < MOST);
     CHECK(check_stack(run_turn, &call).len < MOST);
     CHECK(check_stack(run_softmax, &call).len < MOST);
+    draw_floats(scales, 9, 78, 118, 12, 0);
+    CHECK(check_stack(run_square_back, &call).len < MOST);
+    CHECK(check_stack(run_norm_back, &call).len < MOST);
+    CHECK(check_stack(run_softmax_back, &call).len < MOST);
 }
 
 #endif
@@ -1072,6 +1706,10 @@ void test_float32(void)
     test_turn_kinds();
     test_shared();
     test_share_kinds();
+    test_normed_back();
+    test_norm_back_kinds();
+    test_shared_back();
+    test_share_back_kinds();
     test_longest();
 #if defined(__x86_64__)
     test_settings();
