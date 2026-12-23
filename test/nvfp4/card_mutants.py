@@ -2,12 +2,12 @@
 # Distributed under the MIT software license, see the accompanying
 # file LICENSE or https://opensource.org/license/mit.
 
-"""The mutants of the code of nvfp4 for a graphics card, for mutate.py: the
-end of nvfp4.c and of nvfp4.h, changed mechanically, and the two programs
-that a card runs. The one in SPIR-V is built by code, which is changed as
-the rest is. The one in PTX is text in strings: each of its instructions
-taken out, each of its numbers one more and one less, and its operations
-put one for another.
+"""The mutants of the code of nvfp4 for a graphics card, for mutate.py: what
+puts matrices on a card and starts their product, changed mechanically, and
+the two programs that a card runs. The one in SPIR-V is built by code, which
+is changed as the rest is. The one in PTX is text in strings: each of its
+instructions taken out, each of its numbers one more and one less, and its
+operations put one for another.
 
 A mutant of the code that builds the program in SPIR-V changes a word of
 an entry or changes none. The first is caught on any machine, without a
@@ -38,13 +38,8 @@ import mutate
 # The code is the same for every processor.
 STAGES = [mutate.RELEASE, mutate.SANITIZERS]
 SUITES = "nvfp4"
-PATH = "engine/nvfp4.c"
-# The parts of the code: what the two kinds of card share with the program
-# in PTX, the code that builds the program in SPIR-V, and the functions
-# that nvfp4.h offers.
-BEGIN = "// The product on a card."
-BUILT = "// The program for the cards of the SPIR-V kind."
-OFFERED = "// Where word `word` of the eight of a vector's elements lies"
+# The program in PTX.
+PATH = "engine/cuda/nvfp4.c"
 
 # One name put for another of its kind.
 NAMES = {
@@ -55,8 +50,7 @@ NAMES = {
     "NVFP4_CARD_VECTORS": ["NVFP4_CARD_SCALES"],
     "NVFP4_CARD_TILE_A": ["NVFP4_CARD_TILE_B"],
     "NVFP4_CARD_TILE_B": ["NVFP4_CARD_TILE_A"],
-    "NVFP4_CARD_BLOCK": ["NVFP4_CARD_TILE_B"],
-    "NVFP4_CARD_THREADS": ["NVFP4_CARD_VECTORS"],
+    "NVFP4_CARD_WARPS": ["NVFP4_CARD_TILE_B"],
     "NVFP4_GROUP": ["NVFP4_BLOCK"],
     "NVFP4_BLOCK": ["NVFP4_GROUP"],
     "NVFP4_CARD_STORE_SUM": ["NVFP4_CARD_STORE_FLOAT"],
@@ -83,12 +77,8 @@ NAMES = {
     "down": ["across"],
     "across": ["down"],
     "word": ["v"],
-    "block_a": ["block_b"],
-    "block_b": ["block_a"],
-    "along_a": ["along_b"],
-    "along_b": ["along_a"],
-    "tile_a": ["tile_b"],
-    "tile_b": ["tile_a"],
+    "vectors_a": ["vectors_b"],
+    "vectors_b": ["vectors_a"],
     "CARD_SPIRV": ["CARD_PTX"],
     "true": ["false"],
     "false": ["true"],
@@ -190,11 +180,6 @@ NO_RECORDS = ("a last portion without records, for which card_write() and card_r
 BLOCKS = ("card_run() refuses more blocks than CARD_BLOCKS as well, and the product of the "
           "two numbers does not overflow on the way to it: the sums fit their memory")
 
-EQUIVALENT_SHARED = [
-    ("NVFP4_CARD_RECORDS = 16,", "16 -> 17", PORTIONS),
-    ("NVFP4_CARD_RECORDS = 16,", "16 -> 15", PORTIONS),
-]
-
 LONGER = "the array is longer by what nothing reads or writes"
 POINTER = ("a parameter that is written as an array is a pointer, whatever number its brackets"
            " hold")
@@ -221,7 +206,9 @@ EQUIVALENT_BUILT = [
      "along_b -> along_a", SQUARE),
 ]
 
-EQUIVALENT_OFFERED = [
+EQUIVALENT_CARD = [
+    ("NVFP4_CARD_RECORDS = 16", "16 -> 17", PORTIONS),
+    ("NVFP4_CARD_RECORDS = 16", "16 -> 15", PORTIONS),
     ("for (size_t first = 0; first < count; first += NVFP4_CARD_RECORDS) {", "< -> <=",
      NO_RECORDS),
     ("const size_t some = count - first < NVFP4_CARD_RECORDS ? count - first", "< -> <=",
@@ -237,9 +224,11 @@ EQUIVALENT_OFFERED = [
     ("assert(down <= CARD_BLOCKS / across);", "removed", BLOCKS),
 ]
 
-mutate.mechanical(PATH, STAGES, SUITES, NAMES, EQUIVALENT_SHARED, begin=BEGIN, end=BUILT)
-mutate.mechanical(PATH, STAGES, SUITES, NAMES_BUILT, EQUIVALENT_BUILT, begin=BUILT, end=OFFERED)
-mutate.mechanical(PATH, STAGES, SUITES, NAMES, EQUIVALENT_OFFERED, begin=OFFERED)
+mutate.mechanical("engine/nvfp4_backend.h", STAGES, SUITES, NAMES, [],
+                  begin="// The code for a card.")
+mutate.mechanical("engine/nvfp4_card.c", STAGES, SUITES, NAMES, EQUIVALENT_CARD)
+mutate.mechanical(PATH, STAGES, SUITES, NAMES, [])
+mutate.mechanical("engine/vulkan/nvfp4.c", STAGES, SUITES, NAMES_BUILT, EQUIVALENT_BUILT)
 mutate.mechanical("engine/nvfp4.h", STAGES, SUITES, {}, [],
                   begin="// The same products on a graphics card")
 

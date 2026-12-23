@@ -237,8 +237,8 @@ static void check_digest(struct keccak *sponge, const char *hex)
     CHECK_BYTES(digest, expected, sizeof digest);
 }
 
-// The digests that vectors.h gives: of bytes, of floats as four
-// bytes each and of integers as eight, the lowest byte first.
+// The digests that vectors.h gives: of bytes, of floats as four bytes each
+// and of integers as eight, the lowest byte first.
 static void check_bytes_digest(const uint8_t *bytes, size_t len, const char *hex)
 {
     struct keccak sponge;
@@ -1771,10 +1771,10 @@ static void test_cards(void)
             continue;
         }
         // The program in SPIR-V has two shapes, and a card runs the one
-        // that suits its maker (nvfp4.c). Here a card of that kind runs
-        // both: it is made out to be of a maker that gets the other. And
-        // a card with fewer threads to a block than the one shape takes
-        // runs the other, whoever made it.
+        // that suits its maker (vulkan/nvfp4.c). Here a card of that kind
+        // runs both: it is made out to be of a maker that gets the other.
+        // And a card with fewer threads to a block than the one shape
+        // takes runs the other, whoever made it.
         const uint32_t maker = card.maker;
         const size_t threads = card.threads;
         const size_t shapes = card.kind == CARD_SPIRV && threads >= 256 ? 2 : 1;

@@ -2,9 +2,9 @@
 # Distributed under the MIT software license, see the accompanying
 # file LICENSE or https://opensource.org/license/mit.
 
-"""The mutants of nvfp4 for mutate.py: the code of nvfp4.c for the
-processor, changed mechanically, and the numbers of the format in nvfp4.h.
-The code for a graphics card has its own in card_mutants.py.
+"""The mutants of nvfp4 for mutate.py: the code for the processor, changed
+mechanically, and the numbers of the format in nvfp4.h. The code for a
+graphics card has its own in card_mutants.py.
 
 None of these is caught on a card, so the tests may as well leave the cards
 alone, which FLOWCOIN_CARDS=0 in the environment tells them to: a run then
@@ -229,13 +229,56 @@ PROMISE = ("the operand tells the compiler which memory the instructions read, a
            "made of it: with the promise broken the compiler still makes the same code here")
 NOT_READ = ("the two registers are for the instructions alone: nothing reads the variable "
             "that either is put to")
-NAME_ONLY = ("the name of a parameter where a pointer to a function is declared, which nothing "
-             "refers to")
+LARGER = "a larger array"
+NAME_ONLY = ("the name of a parameter where a function is declared, or a pointer to one, which "
+             "nothing refers to")
 
-EQUIVALENT = [
+# In nvfp4_backend.h.
+EQUIVALENT_SHARED = [
     # The exponent of a scale.
     ("return scale >> 3 != 0 ? scale >> 3 : 1;", "3 -> 4 #1",
      "the answer could change for the bytes 8 to 15 alone, whose exponent is one either way"),
+    ("int highest = 1;", "1 -> 2",
+     "the highest then comes out as 2 where it is 1, and a scale is raised from two below the "
+     "highest: none is with either", GATHER),
+    ("int highest = 1;", "1 -> 0", "the first scale makes it 1 at least", GATHER),
+    # The scale of a block.
+    (SCALE_POWER, "0xc00000 -> 0xc00001", ON_THE_LINE),
+    (SCALE_POWER, "0xc00000 -> 0xbfffff", ON_THE_LINE),
+    (SCALE_POWER, "< -> <=", ON_THE_LINE),
+    (SCALE_LOWEST, "1 -> 2 #1", "an exponent of 1 is then set to 1"),
+    ("if (shift > 23) {", "23 -> 24",
+     "with a shift of 24 the lines after it come to zero as well: the quotient is below a "
+     "half"),
+    # Where two numbers are equal.
+    ("if (exponent < NVFP4_EXPONENT_MIN) {", "< -> <=", EITHER),
+    ("return exponent > NVFP4_EXPONENT_MAX ? NVFP4_EXPONENT_MAX : exponent;", "> -> >=", EITHER),
+    (SCALE_LOWEST, "< -> <=", EITHER),
+    ("return byte > NVFP4_SCALE_MAX ? NVFP4_SCALE_MAX : (uint8_t)byte;", "> -> >=", EITHER),
+    ("highest = exponent > highest ? exponent : highest;", "> -> >=", EITHER),
+    # Parts of a word that do not overlap.
+    ("const uint32_t mantissa = (largest & 0x7fffff) | 0x800000;", "| -> ^", NO_BIT_SHARED),
+    # The sizes that the work is cut into, which are chosen for speed.
+    ("NVFP4_TILE = 16", "16 -> 17", TILES),
+    ("NVFP4_TILE = 16", "16 -> 15", TILES),
+    # The declarations of the functions of a back end.
+    ("bool (*scales_valid)(const uint8_t *scales, size_t groups);", "groups -> group",
+     NAME_ONLY),
+    ("bool (*scales_valid)(const uint8_t *scales, size_t groups);", "scales -> elements",
+     NAME_ONLY),
+    ("void (*tile)(int64_t sums[static NVFP4_TILE * NVFP4_TILE], const struct nvfp4 *a,",
+     "sums -> product", NAME_ONLY),
+    ("bool nvfp4_scales_valid_portable(const uint8_t *scales, size_t groups);",
+     "groups -> group", NAME_ONLY),
+    ("bool nvfp4_scales_valid_portable(const uint8_t *scales, size_t groups);",
+     "scales -> elements", NAME_ONLY),
+    # Arrays with an element more than is used.
+    ("static const int8_t nvfp4_halves[16] = {", "16 -> 17", LARGER),
+    ("static const uint32_t nvfp4_middles[15][NVFP4_MIDDLES] = {", "15 -> 16", LARGER),
+]
+
+# In nvfp4.c.
+EQUIVALENT_PORTABLE = [
     # Where the search for the lowest and the highest exponent of a group
     # starts.
     ("int lowest = 15;", "15 -> 16",
@@ -250,29 +293,12 @@ EQUIVALENT = [
     ("int highest = 1;", "1 -> 0",
      "the highest of a group with scales is the same, and a group without any is valid with "
      "either", GROUP_VALID),
-    ("int highest = 1;", "1 -> 2",
-     "the highest then comes out as 2 where it is 1, and a scale is raised from two below the "
-     "highest: none is with either", GATHER),
-    ("int highest = 1;", "1 -> 0", "the first scale makes it 1 at least", GATHER),
     ("uint32_t largest = 0;", "0 -> 1",
      "the smallest magnitude above zero is below every other, and gives the lowest exponent "
      "as zero does"),
     ("uint32_t largest_here = 0;", "0 -> 1",
      "the smallest magnitude above zero is below every other, and gets the scale zero as "
      "zero does"),
-    # The scale of a block.
-    (SCALE_POWER, "0xc00000 -> 0xc00001", ON_THE_LINE),
-    (SCALE_POWER, "0xc00000 -> 0xbfffff", ON_THE_LINE),
-    (SCALE_POWER, "< -> <=", ON_THE_LINE),
-    (SCALE_LOWEST, "1 -> 2 #1", "an exponent of 1 is then set to 1"),
-    ("if (shift > 23) {", "23 -> 24",
-     "with a shift of 24 the lines after it come to zero as well: the quotient is below a "
-     "half"),
-    # Where two numbers are equal.
-    ("if (exponent < NVFP4_EXPONENT_MIN) {", "< -> <=", EITHER),
-    ("return exponent > NVFP4_EXPONENT_MAX ? NVFP4_EXPONENT_MAX : exponent;", "> -> >=", EITHER),
-    (SCALE_LOWEST, "< -> <=", EITHER),
-    ("return byte > NVFP4_SCALE_MAX ? NVFP4_SCALE_MAX : (uint8_t)byte;", "> -> >=", EITHER),
     ("lowest = exponent < lowest ? exponent : lowest;", "< -> <=", EITHER),
     ("highest = exponent > highest ? exponent : highest;", "> -> >=", EITHER),
     ("largest = magnitude > largest ? magnitude : largest;", "> -> >=", EITHER),
@@ -282,20 +308,31 @@ EQUIVALENT = [
      "< -> <=", EITHER),
     ("const size_t b_rows = b->rows - b_row < NVFP4_TILE ? b->rows - b_row : NVFP4_TILE;",
      "< -> <=", EITHER),
-    # Parts of a word that do not overlap.
-    ("const uint32_t mantissa = (largest & 0x7fffff) | 0x800000;", "| -> ^", NO_BIT_SHARED),
     ("return (uint8_t)(code != 0 && nvfp4_negative(value) ? code | 8 : code);", "| -> ^",
      NO_BIT_SHARED),
     ("elements[i / 2] = (uint8_t)(first | second << 4);", "| -> ^", NO_BIT_SHARED),
+    # Bits that are not looked at, and bits that are the same.
+    ("const uint64_t dropped = aligned & ((UINT64_C(1) << 40) - 1);", "1 -> 2 #2",
+     "the bit that is then left out is zero: a magnitude is moved up by one place at least, "
+     "but for 2^63, which has no other bit"),
+    (A_TILES, "NVFP4_TILE -> NVFP4_MIDDLES", OVERLAP),
+    (B_TILES, "NVFP4_TILE -> NVFP4_MIDDLES", OVERLAP),
+    (A_TILES, "< -> <=", NO_VECTORS),
+    (B_TILES, "< -> <=", NO_VECTORS),
+    (PIECES, "< -> <=", "a last piece without elements, which adds nothing"),
+    # The length of the vectors, which a product asks to be the same on
+    # both sides.
+    (PIECES, "a -> b", SAME_LENGTH),
+    (PIECE, "a -> b", SAME_LENGTH),
+]
+
+# In cpu/nvfp4_avx2.c.
+EQUIVALENT_AVX2 = [
     ("codes[0] = _mm256_or_si256(", "_mm256_or_si256 -> _mm256_xor_si256", NO_BIT_SHARED),
     ("codes[1] = _mm256_or_si256(", "_mm256_or_si256 -> _mm256_xor_si256", NO_BIT_SHARED),
     ("const __m256i even = _mm256_or_si256(factors, _mm256_slli_epi32(factors, 16));",
      "_mm256_or_si256 -> _mm256_xor_si256", NO_BIT_SHARED),
     ("*mantissas = _mm_or_si128(", "_mm_or_si128 -> _mm_xor_si128", NO_BIT_SHARED),
-    # Bits that are not looked at, and bits that are the same.
-    ("const uint64_t dropped = aligned & ((UINT64_C(1) << 40) - 1);", "1 -> 2 #2",
-     "the bit that is then left out is zero: a magnitude is moved up by one place at least, "
-     "but for 2^63, which has no other bit"),
     ("wrong = _mm256_or_si256(wrong, _mm256_and_si256(apart, _mm256_set1_epi32(255)));",
      "255 -> 254",
      "what the comparison leaves in a byte is all ones or nothing, and seven ones tell as "
@@ -332,14 +369,6 @@ EQUIVALENT = [
      "_mm256_cvtepu8_epi32 -> _mm256_cvtepi8_epi32", NO_SIGN),
     ("_mm256_add_epi64(_mm256_cvtepu8_epi64(exponents),",
      "_mm256_cvtepu8_epi64 -> _mm256_cvtepi8_epi64", NO_SIGN),
-    # The sizes that the work is cut into, which are chosen for speed.
-    ("NVFP4_TILE = 16,", "16 -> 17", TILES),
-    ("NVFP4_TILE = 16,", "16 -> 15", TILES),
-    (A_TILES, "NVFP4_TILE -> NVFP4_MIDDLES", OVERLAP),
-    (B_TILES, "NVFP4_TILE -> NVFP4_MIDDLES", OVERLAP),
-    (A_TILES, "< -> <=", NO_VECTORS),
-    (B_TILES, "< -> <=", NO_VECTORS),
-    (PIECES, "< -> <=", "a last piece without elements, which adds nothing"),
     (QUADS, ">= -> >", BY_GROUPS),
     (QUADS, "NVFP4_QUAD -> NVFP4_PIECE #1", BY_GROUPS),
     (FOURS, "4 -> 5 #1", FEWER_FOURS),
@@ -350,10 +379,6 @@ EQUIVALENT = [
     (EIGHTS, "+ -> -", LEFT_TO_PORTABLE),
     (EIGHTS, "<= -> <", LEFT_TO_PORTABLE),
     (EIGHTS, "groups -> group", LEFT_TO_PORTABLE),
-    # The length of the vectors, which a product asks to be the same on
-    # both sides.
-    (PIECES, "a -> b", SAME_LENGTH),
-    (PIECE, "a -> b", SAME_LENGTH),
     (QUADS, "a -> b", SAME_LENGTH),
     ("for (; at < a->length; at += NVFP4_GROUP) {", "a -> b", SAME_LENGTH),
     # The table of the halves as the vector code loads it.
@@ -366,24 +391,13 @@ EQUIVALENT = [
     (READ, "right -> left", PROMISE),
     (SCRATCH, "u0 -> u1 #2", NOT_READ),
     (SCRATCH, "u1 -> u0 #2", NOT_READ),
-    # The declarations of the functions of a back end.
-    ("bool (*scales_valid)(const uint8_t *scales, size_t groups);", "groups -> group",
-     NAME_ONLY),
-    ("bool (*scales_valid)(const uint8_t *scales, size_t groups);", "scales -> elements",
-     NAME_ONLY),
-    ("void (*tile)(int64_t sums[static NVFP4_TILE * NVFP4_TILE], const struct nvfp4 *a,",
-     "sums -> product", NAME_ONLY),
+    ("__m256i codes[2] = {zero, zero};", "2 -> 3", LARGER),
 ]
 
-# An array with an element more than is used.
-for line, change in (
-        ("static const int8_t nvfp4_halves[16] = {", "16 -> 17"),
-        ("static const uint32_t nvfp4_middles[15][NVFP4_MIDDLES] = {", "15 -> 16"),
-        ("__m256i codes[2] = {zero, zero};", "2 -> 3")):
-    EQUIVALENT.append((line, change, "a larger array"))
-
-mutate.mechanical("engine/nvfp4.c", STAGES, SUITES, NAMES, EQUIVALENT,
-                  end="// The product on a card.")
+mutate.mechanical("engine/nvfp4_backend.h", STAGES, SUITES, NAMES, EQUIVALENT_SHARED,
+                  end="// The code for a card.")
+mutate.mechanical("engine/nvfp4.c", STAGES, SUITES, NAMES, EQUIVALENT_PORTABLE)
+mutate.mechanical("engine/cpu/nvfp4_avx2.c", STAGES, SUITES, NAMES, EQUIVALENT_AVX2)
 
 # The numbers of the format.
 PATH = "engine/nvfp4.h"

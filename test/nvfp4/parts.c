@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit.
 
-// Tests of the parts of nvfp4.c. Every back end returns the same bytes, so
+// Tests of the parts of nvfp4. Every back end returns the same bytes, so
 // no test of what the functions return can tell which of them ran: here
 // the choice itself is looked at. And the parts that are written twice,
 // for every processor and for AVX2, are set against each other directly,
@@ -15,9 +15,9 @@
 // which takes no card, with what it refuses to be built as and the shape
 // that a card gets.
 //
-// So this file is nvfp4.c with tests after it. The functions that nvfp4.c
-// offers are renamed here, to leave the names to the core that the other
-// tests call.
+// So this file is all the files of nvfp4 with tests after them. The names
+// that they offer each other and the rest of the library are renamed here,
+// to leave them to the core that the other tests call.
 #define nvfp4_valid nvfp4_parts_valid
 #define nvfp4_quantize nvfp4_parts_quantize
 #define nvfp4_values nvfp4_parts_values
@@ -28,8 +28,18 @@
 #define nvfp4_card_get nvfp4_parts_card_get
 #define nvfp4_card_sums nvfp4_parts_card_sums
 #define nvfp4_card_product nvfp4_parts_card_product
+#define nvfp4_scales_valid_portable nvfp4_parts_scales_valid_portable
+#define nvfp4_avx2 nvfp4_parts_avx2
+#define nvfp4_card_ptx nvfp4_parts_card_ptx
+#define nvfp4_card_ptx_block nvfp4_parts_card_ptx_block
+#define nvfp4_card_spirv nvfp4_parts_card_spirv
+#define nvfp4_card_spirv_block nvfp4_parts_card_spirv_block
 
+#include "engine/cpu/nvfp4_avx2.c"
+#include "engine/cuda/nvfp4.c"
 #include "engine/nvfp4.c"
+#include "engine/nvfp4_card.c"
+#include "engine/vulkan/nvfp4.c"
 
 #include "crypto/keccak.h"
 #include "test/check.h"
@@ -686,7 +696,8 @@ static void test_card_refused(void)
 // The shape that a card gets is the one of 128 threads on a card of NVIDIA,
 // whatever its blocks have room for, and on a card whose blocks have room
 // for fewer than 256 threads; and the one of 256 threads on every other.
-// The two are as their description says.
+// The two are as their description says, and so are the blocks of the
+// program in PTX.
 static void test_card_shape(void)
 {
     static const struct {
@@ -712,7 +723,13 @@ static void test_card_shape(void)
         card.maker = cases[c].maker;
         card.threads = cases[c].threads;
         CHECK(nvfp4_code_shape(&card) == &nvfp4_code_shapes[cases[c].shape]);
+        const struct nvfp4_card_block block = nvfp4_card_spirv_block(&card);
+
+        CHECK(block.vectors_a == 64 && block.vectors_b == 64 &&
+              block.threads == (cases[c].shape == 0 ? 128 : 256));
     }
+    CHECK(nvfp4_card_ptx_block.vectors_a == 64 && nvfp4_card_ptx_block.vectors_b == 32 &&
+          nvfp4_card_ptx_block.threads == 128);
 }
 
 void test_nvfp4_parts(void)
