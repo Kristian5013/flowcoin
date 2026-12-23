@@ -204,6 +204,23 @@ returns that result.
   four devices that this was tried with, three promise nothing about such
   a result. Division, square roots and exponentials are rounded
   differently from card to card.
+- Between one product and the next the numbers are floats of 32 bits. A
+  product ends in a sum that is rounded to one, and two mantissas of 24
+  bits are multiplied exactly in integers of 64 bits, which are the
+  widest that every card has. A float too small to have a whole mantissa
+  counts as zero, and one that is not finite as the largest: so every
+  result is a number, and none depends on what a card makes of the floats
+  at the two ends.
+- A sum and a square of floats are the floats nearest to the exact
+  numbers. A square root, a cosine and an exponential are not asked to
+  be: which float is nearest to such a number can take any number of its
+  digits to tell. Each is what a few fixed steps in integers come to,
+  which is the same on every machine, and the steps are chosen to end
+  within about the last bit of a float from the true number: what is
+  divided by a root mean square within 2^-23 of it, a cosine and a sine
+  within 2^-28, and shares that come to one within 2^-23. For every angle
+  and every power that the steps can be given, 2^32 of each, the result
+  was compared with that of the C library.
 - What training brings back to a layer, the gradients, is rounded to the
   format at random: a number becomes one of the two values that it lies
   between, the nearer of them the more often, and so is right on average.
