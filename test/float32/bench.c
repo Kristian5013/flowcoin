@@ -29,6 +29,9 @@ static float scores[PLACES * PLACES];
 static float shares[PLACES * PLACES];
 static float gradients[PLACES * PLACES];
 static float backs[PLACES * PLACES];
+static float weights[BATCH * LENGTH];
+static float means[BATCH * LENGTH];
+static float mean_squares[BATCH * LENGTH];
 
 // Floats as what a layer computes is spread: many near zero, few far from
 // it, and of another size from one vector to the next. The scores are a
@@ -108,9 +111,16 @@ static void run_softmax_back_before(void)
     float32_softmax_back(backs, shares, gradients, PLACES, PLACES, -3, true);
 }
 
+static void run_adam(void)
+{
+    float32_adam(weights, means, mean_squares, gradients, BATCH * LENGTH, 0x1p-10f, 0.1f, 0.05f,
+                 1e-12f);
+}
+
 // The times are given for one float of what a function writes. Of the
 // rows in which a place reads from those before it, half of the scores
-// count. The way back is given what the way forward wrote.
+// count. The way back is given what the way forward wrote, and a step
+// weights with their means from the step before.
 void bench_float32(void)
 {
     const size_t bytes = BATCH * LENGTH * sizeof(float);
@@ -135,4 +145,8 @@ void bench_float32(void)
     float32_softmax(shares, scores, PLACES, PLACES, -3, true);
     bench("float32_softmax_back, 1024 of 1024, before", run_softmax_back_before, PLACES * PLACES,
           PLACES * PLACES * sizeof(float));
+    for (size_t i = 0; i < BATCH * LENGTH; i++) {
+        weights[i] = others[i];
+    }
+    bench("float32_adam, 64 of 4096", run_adam, BATCH * LENGTH, bytes);
 }

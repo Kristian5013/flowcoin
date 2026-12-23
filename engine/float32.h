@@ -184,4 +184,26 @@ void float32_norm_back(float *back, const float *normed, const float *scales,
 void float32_softmax_back(float *back, const float *shares, const float *gradients, size_t rows,
                           size_t length, int power, bool causal);
 
+// The step. Training changes a weight by its gradients from step to step,
+// here by the rule that is known as Adam: the weight goes against a mean
+// of its gradients, as far as that mean is of the root of a mean of their
+// squares, so that the size of the gradients does not set the size of the
+// step. `first` and `second` hold the two means of every weight from one
+// step to the next, and are zero before the first step.
+//
+// Writes for each of count weights, with g its gradient:
+//
+//     first  = first + first_part * (g - first)
+//     second = second + second_part * (g * g - second)
+//     weight = weight - rate * (first / (root(second) + floor))
+//
+// one line after another, the third with what the first two have written.
+// Each operation is the float nearest to the exact number, in the order in
+// which a line is read from its innermost brackets out. The root is the
+// square root, and that of a number that is not above zero is zero.
+// `floor` is above zero. What the means of the first steps lack, a caller
+// makes up in `rate` and in `floor`.
+void float32_adam(float *weights, float *first, float *second, const float *gradients,
+                  size_t count, float rate, float first_part, float second_part, float floor);
+
 #endif

@@ -439,6 +439,13 @@ void float32_softmax(float *shares, const float *scores, size_t rows, size_t len
 
 // The way back.
 
+// A float with the other sign.
+static inline struct float32_parts float32_minus(struct float32_parts a)
+{
+    a.negative = !a.negative;
+    return a;
+}
+
 // The float nearest to the product of two floats times 2^power.
 static inline float float32_product(struct float32_parts a, struct float32_parts b, int power)
 {
@@ -532,11 +539,11 @@ void float32_norm_back(float *back, const float *normed, const float *scales,
         for (size_t i = 0; i < length; i++) {
             // What of the gradients lies along the vector changes nothing
             // in a vector that is divided by its length, and is taken off.
-            struct float32_parts along = float32_take(float32_product(float32_take(y[i]), mean, 0));
+            const struct float32_parts along =
+                float32_take(float32_product(float32_take(y[i]), mean, 0));
+            const float across = float32_sum(float32_take(g[i]), float32_minus(along));
 
-            along.negative = !along.negative;
-            out[i] = float32_product(float32_take(float32_sum(float32_take(g[i]), along)), scale,
-                                     0);
+            out[i] = float32_product(float32_take(across), scale, 0);
         }
     }
 }
@@ -551,18 +558,89 @@ void float32_softmax_back(float *back, const float *shares, const float *gradien
         float *const out = back + row * length;
         const size_t taken = causal ? row % length + 1 : length;
         const struct float32_total total = float32_products(p, g, taken);
-        struct float32_parts mean = float32_take(float32_make_signed(total.sum, total.field));
+        const struct float32_parts mean =
+            float32_take(float32_make_signed(total.sum, total.field));
 
         // The shares come to one whatever the scores are, so what all the
         // gradients have alike changes nothing: their mean, weighed by the
         // shares, is taken off.
-        mean.negative = !mean.negative;
         for (size_t i = 0; i < taken; i++) {
-            out[i] = float32_product(float32_take(p[i]),
-                                     float32_take(float32_sum(float32_take(g[i]), mean)), power);
+            const float apart = float32_sum(float32_take(g[i]), float32_minus(mean));
+
+            out[i] = float32_product(float32_take(p[i]), float32_take(apart), power);
         }
         for (size_t i = taken; i < length; i++) {
             out[i] = 0;
         }
+    }
+}
+
+// The step.
+
+// The float nearest to the quotient of two floats, the second of which is
+// not zero.
+static inline float float32_quotient(struct float32_parts a, struct float32_parts b)
+{
+    // The mantissa of the first with 39 zeros below it has 63 bits, and
+    // its quotient by that of the second 39 at least. What the division
+    // leaves over is below the last of them, and the rounding has to know
+    // of it only that it is there.
+    const uint64_t raised = (uint64_t)a.mantissa << 39;
+    const uint64_t quotient = raised / b.mantissa | (raised % b.mantissa != 0 ? 1 : 0);
+
+    return float32_make(a.negative != b.negative, quotient, a.field - b.field + 111);
+}
+
+// The float nearest to the square root of a float, which is zero for a
+// float that is not above zero.
+static inline float float32_root_of(struct float32_parts a)
+{
+    if (a.negative || a.mantissa == 0) {
+        return 0;
+    }
+    // The exponent of a float is odd where its field is. One more zero
+    // below the mantissa makes it even: so the mantissa with 38 or 39
+    // zeros below it, of 62 or 63 bits, has half that exponent for its
+    // root, which has 31 bits or 32. The rounding has to know of what the
+    // whole root leaves over only that it is there, which the last bit
+    // says. A root that leaves nothing has twelve bits at most, far above
+    // that bit, and is the same float with it.
+    const int odd = a.field & 1;
+    const uint32_t root = float32_root((uint64_t)a.mantissa << (38 + odd));
+
+    return float32_make(false, root | 1, (a.field - 188 - odd) / 2 + 150);
+}
+
+void float32_adam(float *weights, float *first, float *second, const float *gradients,
+                  size_t count, float rate, float first_part, float second_part, float floor)
+{
+    const struct float32_parts least = float32_take(floor);
+
+    assert(least.mantissa != 0 && !least.negative);
+    for (size_t i = 0; i < count; i++) {
+        const struct float32_parts g = float32_take(gradients[i]);
+        const struct float32_parts mean = float32_take(first[i]);
+        const struct float32_parts squares = float32_take(second[i]);
+
+        // Each mean goes a part of the way to what the step brings.
+        const float to_mean = float32_sum(g, float32_minus(mean));
+        const float to_squares =
+            float32_sum(float32_take(float32_product(g, g, 0)), float32_minus(squares));
+
+        const float more = float32_product(float32_take(to_mean), float32_take(first_part), 0);
+        const float more_squares =
+            float32_product(float32_take(to_squares), float32_take(second_part), 0);
+
+        first[i] = float32_sum(mean, float32_take(more));
+        second[i] = float32_sum(squares, float32_take(more_squares));
+
+        // The weight goes against the mean, by the rate for a mean as
+        // large as the root of the mean of the squares.
+        const float below = float32_sum(float32_take(float32_root_of(float32_take(second[i]))),
+                                        least);
+        const float way = float32_quotient(float32_take(first[i]), float32_take(below));
+        const float change = float32_product(float32_take(way), float32_take(rate), 0);
+
+        weights[i] = float32_sum(float32_take(weights[i]), float32_minus(float32_take(change)));
     }
 }

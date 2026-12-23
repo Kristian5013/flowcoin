@@ -37,7 +37,6 @@ NAMES = {
     "length_bits": ["total_bits"],
     "rows": ["length"],
     "length": ["rows"],
-    "first": ["period"],
     "period": ["first"],
     "taken": ["length"],
     "normed": ["scales"],
@@ -46,8 +45,19 @@ NAMES = {
     "b": ["a"],
     "left": ["right"],
     "right": ["left"],
-    "mean": ["scale"],
+    "mean": ["scale", "squares"],
     "scale": ["mean"],
+    "squares": ["mean"],
+    "first": ["period", "second"],
+    "second": ["first"],
+    "first_part": ["second_part", "rate"],
+    "second_part": ["first_part"],
+    "rate": ["first_part"],
+    "to_mean": ["to_squares"],
+    "to_squares": ["to_mean"],
+    "more": ["more_squares"],
+    "more_squares": ["more"],
+    "weights": ["first"],
     # The floats of a row and their gradients.
     "gradients": ["values", "normed", "shares"],
     "y": ["g"],
@@ -147,6 +157,18 @@ EQUIVALENT = [
     ("for (size_t i = 0; i < taken; i++) {", "taken -> length",
      "what is written for the scores that a row does not have is written over with zeros",
      "void float32_softmax_back("),
+    ("const uint64_t quotient = raised / b.mantissa | (raised % b.mantissa != 0 ? 1 : 0);",
+     "1 -> 2",
+     "the quotient has 39 bits at least and a float takes 24 of them: the second bit from "
+     "below says as well as the first that something is left over"),
+    ("const uint64_t quotient = raised / b.mantissa | (raised % b.mantissa != 0 ? 1 : 0);",
+     "% -> /",
+     "differs where a mantissa that is not zero is divided and nothing is left over: the "
+     "divisor is then a power of two times what divides the mantissa, the last 16 bits of "
+     "the quotient are zero, and one more below them is the same float"),
+    ("return float32_make(false, root | 1, (a.field - 188 - odd) / 2 + 150);", "1 -> 2",
+     "the root has 31 bits at least and a float takes 24 of them: the second bit from below "
+     "says as well as the first that something is left over"),
 ]
 
 mutate.mechanical("engine/float32.c", STAGES, SUITES, NAMES, EQUIVALENT)

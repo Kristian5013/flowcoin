@@ -26,8 +26,13 @@
 #define float32_square_back float32_parts_square_back
 #define float32_norm_back float32_parts_norm_back
 #define float32_softmax_back float32_parts_softmax_back
+#define float32_adam float32_parts_adam
 
 #include "engine/float32.c"
+
+#if defined(__x86_64__)
+#include <immintrin.h>
+#endif
 
 #include "base/bytes.h"
 #include "crypto/keccak.h"
@@ -839,6 +844,148 @@ static void test_mean(void)
     CHECK(!is_mean(0x4b7fffff, 4 * 16777216 - 2, 4, 150));
 }
 
+// A float with the other sign, and nothing else of it changed.
+static void test_minus(void)
+{
+    const struct float32_parts one = {0x800000, 127, false};
+    const struct float32_parts other = float32_minus(one);
+    const struct float32_parts back = float32_minus(other);
+
+    CHECK(other.mantissa == 0x800000 && other.field == 127 && other.negative);
+    CHECK(back.mantissa == 0x800000 && back.field == 127 && !back.negative);
+}
+
+static uint32_t quotient_of(uint32_t a, uint32_t b)
+{
+    return bits_of(float32_quotient(float32_take(float_of(a)), float32_take(float_of(b))));
+}
+
+// The quotient of two floats.
+static void test_quotient(void)
+{
+    bool right = true;
+
+    for (size_t i = 0; i < COUNT(float32_model_quotients); i++) {
+        const struct float32_model_quotient *const row = &float32_model_quotients[i];
+
+        right &= quotient_of(row->a, row->b) == row->quotient;
+    }
+    CHECK(right);
+    // The sign is that of the quotient, and nothing has none.
+    CHECK(quotient_of(0x40c00000, 0xc0400000) == 0xc0000000);
+    CHECK(quotient_of(0xc0c00000, 0xc0400000) == 0x40000000);
+    CHECK(quotient_of(SIGN, 0xc0400000) == 0 && quotient_of(0, ONE) == 0);
+
+    // Against the processor, which divides to the nearest float, as a
+    // double: the quotient of two floats in doubles, rounded to a float,
+    // is the float nearest to the true quotient. Drawn floats of every
+    // exponent, and of exponents near that of one.
+    draw(8);
+    for (size_t i = 0; i < DRAWN; i++) {
+        const uint32_t a = (uint32_t)numbers[i];
+        const uint32_t b = (uint32_t)(numbers[i] >> 32);
+        const uint64_t other = numbers[(i + 1) % DRAWN];
+        const uint32_t near_a = (a & 0x807fffff) | (uint32_t)(96 + (other >> 8) % 64) << 23;
+        const uint32_t near_b = (b & 0x807fffff) | (uint32_t)(96 + (other >> 16) % 64) << 23;
+
+        if (double_of(b) != 0) {
+            right &= quotient_of(a, b) == nearest(double_of(a) / double_of(b));
+        }
+        right &= quotient_of(near_a, near_b) == nearest(double_of(near_a) / double_of(near_b));
+        right &= quotient_of(near_b, near_a) == nearest(double_of(near_b) / double_of(near_a));
+    }
+    CHECK(right);
+}
+
+// Whether a float is the one nearest to the square root of another, which
+// is above zero: its square is the other to within the squares of the two
+// middles beside it. No root of a float lies on a middle.
+static bool is_root_of(uint32_t root, uint32_t value)
+{
+    const struct float32_parts r = float32_take(float_of(root));
+    const struct float32_parts x = float32_take(float_of(value));
+
+    if (r.mantissa == 0 || r.negative) {
+        return false;
+    }
+    // In units of a sixteenth of the square of the last place of the
+    // root: four times the mantissa, and one or two less or two more for
+    // the middles, below the lowest mantissa the nearer one.
+    const int up = x.field - 150 - 2 * (r.field - 150) + 4;
+    const uint64_t low = 4 * (uint64_t)r.mantissa - (r.mantissa == 0x800000 ? 1 : 2);
+    const uint64_t high = 4 * (uint64_t)r.mantissa + 2;
+
+    if (up < 0 || up > 40) {
+        return false;
+    }
+    const uint64_t number = (uint64_t)x.mantissa << up;
+
+    return low * low < number && number < high * high;
+}
+
+static uint32_t root_bits(uint32_t value)
+{
+    return bits_of(float32_root_of(float32_take(float_of(value))));
+}
+
+// The square root of a float.
+static void test_root_of(void)
+{
+    bool right = true;
+
+    for (size_t i = 0; i < COUNT(float32_model_roots); i++) {
+        right &= root_bits(float32_model_roots[i].value) == float32_model_roots[i].root;
+    }
+    CHECK(right);
+    // What is not above zero has the root nothing.
+    CHECK(root_bits(0) == 0 && root_bits(SIGN) == 0 && root_bits(ONE | SIGN) == 0);
+    CHECK(root_bits(LARGEST | SIGN) == 0 && root_bits(0x007fffff) == 0);
+    // The check itself: of three floats in a row only the middle one is
+    // the root, also where the lower one is half as far.
+    CHECK(is_root_of(0x40000000, 0x40800000) && !is_root_of(0x40000001, 0x40800000));
+    CHECK(!is_root_of(0x3fffffff, 0x40800000) && !is_root_of(0xc0000000, 0x40800000));
+    CHECK(is_root_of(0x3fb504f3, 0x40000000) && !is_root_of(0x3fb504f4, 0x40000000));
+    CHECK(!is_root_of(0x3fb504f2, 0x40000000) && !is_root_of(0, 0x40000000));
+    CHECK(is_root_of(0x3f7fffff, 0x3f7ffffe) && !is_root_of(ONE, 0x3f7ffffe));
+
+    // Mantissas from both ends and across, with an even exponent and an
+    // odd one, and drawn floats of every exponent: by what a root is.
+    for (uint32_t i = 0; i < SWEPT; i++) {
+        const uint32_t mantissas[3] = {i, 0x7fffff - i, i * 127 + 5};
+
+        for (size_t which = 0; which < 3; which++) {
+            const uint32_t even = ONE | mantissas[which];
+            const uint32_t odd = 0x40000000 | mantissas[which];
+
+            right &= is_root_of(root_bits(even), even) && is_root_of(root_bits(odd), odd);
+        }
+    }
+    CHECK(right);
+    draw(9);
+    for (size_t i = 0; i < DRAWN; i++) {
+        const uint32_t value = (uint32_t)numbers[i] & ~SIGN;
+        const uint32_t field = value >> 23;
+
+        if (field >= 1 && field <= 254) {
+            right &= is_root_of(root_bits(value), value);
+        }
+    }
+    CHECK(right);
+#if defined(__x86_64__)
+    // And against the processor, which takes a root to the nearest float.
+    for (uint32_t i = 0; i < SWEPT; i++) {
+        const uint32_t value = (uint32_t)(numbers[i % DRAWN] >> 32 & 0x7f000000) ^ (i * 257 + 1);
+        const uint32_t field = value >> 23;
+        volatile float root = _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(float_of(value))));
+
+        if (field >= 2 && field <= 253) {
+            right &= root_bits(value) == bits_of(root);
+        }
+    }
+    CHECK(right);
+#endif
+}
+
 void test_float32_parts(void)
 {
     test_tables();
@@ -853,4 +1000,7 @@ void test_float32_parts(void)
     test_product();
     test_products();
     test_mean();
+    test_minus();
+    test_quotient();
+    test_root_of();
 }

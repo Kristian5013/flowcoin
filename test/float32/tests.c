@@ -1351,6 +1351,277 @@ static void test_share_back_kinds(void)
     CHECK(right);
 }
 
+// The step.
+
+// The floats of a drawn step, as vectors.h describes them: `count` weights,
+// their first and second means, and their gradients.
+static void draw_step(float *weights, float *first, float *second, float *slopes,
+                      const struct float32_stepped *step)
+{
+    float *const arrays[4] = {weights, first, second, slopes};
+
+    draw_floats(inputs, 4 * step->count, step->number, 0, 256, 0);
+    for (size_t which = 0; which < 4; which++) {
+        for (size_t i = 0; i < step->count; i++) {
+            const uint32_t bits = bits_of(inputs[which * step->count + i]);
+            const uint32_t field = step->low[which] + (bits >> 23 & 255) % step->span[which];
+            const uint32_t placed = (bits & 0x807fffff) | field << 23;
+
+            arrays[which][i] = float_of(which == 2 && step->plain ? placed & ~SIGN : placed);
+        }
+    }
+}
+
+#if defined(__x86_64__)
+
+// Whether a float of the processor is one that float32.h has as well, away
+// from the two limits: a zero, or one whose exponent field is neither of
+// the two lowest nor of the two highest.
+static bool inside(float value)
+{
+    const uint32_t field = bits_of(value) >> 23 & 255;
+
+    return (bits_of(value) & ~SIGN) == 0 || (field >= 2 && field <= 253);
+}
+
+// A step in the floats of the processor, which adds, multiplies, divides
+// and takes a square root to the nearest float, as float32.h does. No
+// opinion where a float on the way is at one of the two limits, of which
+// the processor makes something else.
+static bool processor_step(uint32_t after[static 3], float weight, float first, float second,
+                           float slope, const struct float32_stepped *step)
+{
+    const float rate = float_of(step->rate);
+    const float first_part = float_of(step->first_part);
+    const float second_part = float_of(step->second_part);
+    const float floor = float_of(step->floor);
+    volatile float w = weight;
+    volatile float m = first;
+    volatile float v = second;
+    volatile float g = slope;
+    volatile float way;
+    bool opinion = inside(rate) && inside(first_part) && inside(second_part) && inside(floor);
+
+    opinion &= inside(w) && inside(m) && inside(v) && inside(g) && v >= 0;
+    way = g - m;
+    opinion &= inside(way);
+    way = way * first_part;
+    opinion &= inside(way);
+    m = m + way;
+    opinion &= inside(m);
+    way = g * g;
+    opinion &= inside(way);
+    way = way - v;
+    opinion &= inside(way);
+    way = way * second_part;
+    opinion &= inside(way);
+    v = v + way;
+    opinion &= inside(v);
+    way = _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(v)));
+    opinion &= inside(way);
+    way = way + floor;
+    opinion &= inside(way);
+    way = m / way;
+    opinion &= inside(way);
+    way = way * rate;
+    opinion &= inside(way);
+    w = w - way;
+    opinion &= inside(w);
+    after[0] = made_of(w);
+    after[1] = made_of(m);
+    after[2] = made_of(v);
+    return opinion;
+}
+
+#endif
+
+// What float32_adam() leaves of weights and their means.
+static void test_stepped(void)
+{
+    bool right = true;
+
+    // One weight at a time, by the answers of the model.
+    for (size_t i = 0; i < COUNT(float32_steps); i++) {
+        const struct float32_step *const step = &float32_steps[i];
+        const float slope = float_of(step->gradient);
+        float *const weight = fresh(outputs, 1);
+        float *const first = fresh(again, 1);
+        float *const second = fresh(backs, 1);
+
+        *weight = float_of(step->weight);
+        *first = float_of(step->first);
+        *second = float_of(step->second);
+        float32_adam(weight, first, second, &slope, 1, float_of(step->rate),
+                     float_of(step->first_part), float_of(step->second_part),
+                     float_of(step->floor));
+        right &= bits_of(*weight) == step->weight_after;
+        right &= bits_of(*first) == step->first_after;
+        right &= bits_of(*second) == step->second_after;
+        right &= kept(outputs, 1) && kept(again, 1) && kept(backs, 1);
+    }
+    CHECK(right);
+
+    for (size_t i = 0; i < COUNT(float32_stepped); i++) {
+        const struct float32_stepped *const step = &float32_stepped[i];
+        const size_t count = step->count;
+        float *const weights = fresh(outputs, count);
+        float *const first = fresh(again, count);
+        float *const second = fresh(backs, count);
+
+        draw_step(weights, first, second, gradients, step);
+        memcpy(others, weights, count * sizeof(float));
+        memcpy(others + count, first, count * sizeof(float));
+        memcpy(others + 2 * count, second, count * sizeof(float));
+        float32_adam(weights, first, second, gradients, count, float_of(step->rate),
+                     float_of(step->first_part), float_of(step->second_part),
+                     float_of(step->floor));
+        CHECK(kept(outputs, count) && kept(again, count) && kept(backs, count));
+#if defined(__x86_64__)
+        // Against the processor, wherever it has an opinion: for every
+        // weight of the steps that are drawn to stay between the limits.
+        size_t opinions = 0;
+
+        right = true;
+        for (size_t at = 0; at < count; at++) {
+            uint32_t after[3];
+
+            if (processor_step(after, others[at], others[count + at], others[2 * count + at],
+                               gradients[at], step)) {
+                opinions += 1;
+                right &= bits_of(weights[at]) == after[0] && bits_of(first[at]) == after[1] &&
+                         bits_of(second[at]) == after[2];
+            }
+        }
+        CHECK(right && (i >= 2 || opinions == count));
+#endif
+        // The answers of the model: the weights, then the two means.
+        memcpy(others, weights, count * sizeof(float));
+        memcpy(others + count, first, count * sizeof(float));
+        memcpy(others + 2 * count, second, count * sizeof(float));
+        check_floats_digest(others, 3 * count, step->after);
+    }
+}
+
+// What follows for a step from what it is.
+static void test_step_kinds(void)
+{
+    enum : size_t { COUNT_OF = 4096 };
+    const struct float32_stepped *const step = &float32_stepped[0];
+    const float rate = float_of(step->rate);
+    const float first_part = float_of(step->first_part);
+    const float second_part = float_of(step->second_part);
+    const float floor = float_of(step->floor);
+    float *const weights = outputs;
+    float *const first = again;
+    float *const second = backs;
+    bool right = true;
+
+    assert(step->count == COUNT_OF);
+    // The first drawn step again, kept: weights at 0, the first means at
+    // COUNT_OF, the second means at 2 * COUNT_OF of `others`.
+    draw_step(weights, first, second, gradients, step);
+    float32_adam(weights, first, second, gradients, COUNT_OF, rate, first_part, second_part,
+                 floor);
+    memcpy(others, weights, COUNT_OF * sizeof(float));
+    memcpy(others + COUNT_OF, first, COUNT_OF * sizeof(float));
+    memcpy(others + 2 * COUNT_OF, second, COUNT_OF * sizeof(float));
+
+    // Gradients that are larger by a power of two, with means and a floor
+    // that are too: the same weights. The size of the gradients is not in
+    // a step, only how they stand to each other.
+    for (int up = -20; up <= 20; up += 40) {
+        draw_step(weights, first, second, gradients, step);
+        for (size_t i = 0; i < COUNT_OF; i++) {
+            gradients[i] = shifted(gradients[i], up);
+            first[i] = shifted(first[i], up);
+            second[i] = shifted(second[i], 2 * up);
+        }
+        float32_adam(weights, first, second, gradients, COUNT_OF, rate, first_part, second_part,
+                     shifted(floor, up));
+        for (size_t i = 0; i < COUNT_OF; i++) {
+            right &= bits_of(weights[i]) == bits_of(others[i]);
+            right &= bits_of(first[i]) == bits_of(shifted(others[COUNT_OF + i], up));
+            right &= bits_of(second[i]) == bits_of(shifted(others[2 * COUNT_OF + i], 2 * up));
+        }
+    }
+    CHECK(right);
+
+    // A rate of nothing leaves the weights, and moves the means as any
+    // other rate does. A rate of the other sign moves the weights the
+    // other way.
+    // The weights before the step are kept in `scales`.
+    draw_step(weights, first, second, gradients, step);
+    memcpy(scales, weights, COUNT_OF * sizeof(float));
+    float32_adam(weights, first, second, gradients, COUNT_OF, 0, first_part, second_part, floor);
+    CHECK(same(weights, scales, COUNT_OF) && same(first, others + COUNT_OF, COUNT_OF));
+    CHECK(same(second, others + 2 * COUNT_OF, COUNT_OF));
+    draw_step(weights, first, second, gradients, step);
+    float32_adam(weights, first, second, gradients, COUNT_OF, -rate, first_part, second_part,
+                 floor);
+    size_t moved = 0;
+
+    right = true;
+    for (size_t i = 0; i < COUNT_OF; i++) {
+        const double there = (double)scales[i] - (double)others[i];
+        const double back = (double)weights[i] - (double)scales[i];
+
+        // Equally far, but for the rounding of the two weights.
+        right &= size_of(there - back) <= 0x1p-22 * (size_of((double)scales[i]) + size_of(there));
+        moved += there != 0 ? 1 : 0;
+    }
+    CHECK(right && moved > COUNT_OF - COUNT_OF / 16);
+    CHECK(same(first, others + COUNT_OF, COUNT_OF));
+
+    // From means of nothing and with parts of one, the means are the
+    // gradient and its square, and the weight goes against the gradient by
+    // the rate: the mean over its own size, the floor being small.
+    for (size_t i = 0; i < COUNT_OF; i++) {
+        weights[i] = 1;
+        first[i] = second[i] = 0;
+    }
+    float32_adam(weights, first, second, gradients, COUNT_OF, rate, 1, 1, floor);
+    float32_square(inputs, gradients, COUNT_OF);
+    right = true;
+    for (size_t i = 0; i < COUNT_OF; i++) {
+        const double g = (double)gradients[i];
+        const double expected = 1 - (g < 0 ? -1 : 1) * (double)rate;
+
+        right &= bits_of(first[i]) == bits_of(gradients[i]);
+        right &= g < 0 || bits_of(second[i]) == bits_of(inputs[i]);
+        right &= near((double)weights[i], expected, 1e-6);
+    }
+    CHECK(right);
+
+    // Gradients of nothing, on means of nothing: nothing changes. On other
+    // means the weights go on as the means say, and the means come down.
+    for (size_t i = 0; i < COUNT_OF; i++) {
+        gradients[i] = first[i] = second[i] = 0;
+    }
+    memcpy(weights, scales, COUNT_OF * sizeof(float));
+    float32_adam(weights, first, second, gradients, COUNT_OF, rate, first_part, second_part,
+                 floor);
+    CHECK(same(weights, scales, COUNT_OF) && all_floats(first, COUNT_OF, 0));
+    CHECK(all_floats(second, COUNT_OF, 0));
+    draw_step(weights, first, second, gradients, step);
+    memcpy(others, first, COUNT_OF * sizeof(float));
+    memcpy(others + COUNT_OF, second, COUNT_OF * sizeof(float));
+    for (size_t i = 0; i < COUNT_OF; i++) {
+        gradients[i] = 0;
+    }
+    float32_adam(weights, first, second, gradients, COUNT_OF, rate, first_part, second_part,
+                 floor);
+    right = true;
+    for (size_t i = 0; i < COUNT_OF; i++) {
+        const double mean = (double)others[i];
+        const double squares = (double)others[COUNT_OF + i];
+
+        right &= size_of((double)first[i]) < size_of(mean) && (double)second[i] < squares;
+        right &= (mean < 0) == ((double)weights[i] > (double)scales[i]);
+        right &= (mean > 0) == ((double)weights[i] < (double)scales[i]);
+    }
+    CHECK(right);
+}
+
 // The longest row: scores that are all the same share alike, 2^-24 each.
 static void test_longest(void)
 {
@@ -1403,7 +1674,7 @@ static void test_settings(void)
         FLUSH_TO_ZERO = 0x8000,
         DENORMALS_ARE_ZEROS = 0x0040,
     };
-    static float results[2][8 * FLOATS + ROWS];
+    static float results[2][11 * FLOATS + ROWS];
     const unsigned before = _mm_getcsr();
 
     // Floats of every exponent, of which some are below the smallest.
@@ -1416,13 +1687,18 @@ static void test_settings(void)
         }
         float32_add(out, inputs, inputs + FLOATS, FLOATS);
         float32_square(out + FLOATS, inputs, FLOATS);
-        float32_norm(out + 2 * FLOATS, out + 8 * FLOATS, inputs, ROWS, LENGTH);
+        float32_norm(out + 2 * FLOATS, out + 11 * FLOATS, inputs, ROWS, LENGTH);
         float32_turn(out + 3 * FLOATS, inputs, ROWS, LENGTH, 77, 3, false);
         float32_softmax(out + 4 * FLOATS, inputs, ROWS, LENGTH, -3, true);
         float32_square_back(out + 5 * FLOATS, inputs, inputs + FLOATS, FLOATS);
         float32_norm_back(out + 6 * FLOATS, inputs, inputs + FLOATS, inputs + FLOATS, ROWS,
                           LENGTH);
         float32_softmax_back(out + 7 * FLOATS, inputs, inputs + FLOATS, ROWS, LENGTH, -3, true);
+        memcpy(out + 8 * FLOATS, inputs, FLOATS * sizeof(float));
+        memcpy(out + 9 * FLOATS, inputs + FLOATS, FLOATS * sizeof(float));
+        float32_square(out + 10 * FLOATS, inputs + FLOATS, FLOATS);
+        float32_adam(out + 8 * FLOATS, out + 9 * FLOATS, out + 10 * FLOATS, inputs, FLOATS,
+                     0x1p-10f, 0x1p-3f, 0x1p-5f, 0x1p-30f);
         _mm_setcsr(before);
     }
     CHECK(memcmp(results[0], results[1], sizeof results[0]) == 0);
@@ -1436,6 +1712,7 @@ struct call {
     size_t length;
     size_t period;
     int power;
+    uint32_t floor;
 };
 
 static void run_norm(void *argument)
@@ -1471,6 +1748,15 @@ static void run_softmax_back(void *argument)
     const struct call *const call = argument;
 
     float32_softmax_back(outputs, inputs, others, call->rows, call->length, call->power, true);
+}
+
+// A step of rows * length weights with a floor that is given by its bits.
+static void run_adam(void *argument)
+{
+    const struct call *const call = argument;
+
+    float32_adam(outputs, again, backs, inputs, call->rows * call->length, 0x1p-10f, 0x1p-3f,
+                 0x1p-5f, float_of(call->floor));
 }
 
 // What the functions refuse: each of those calls ends in abort(), and the
@@ -1532,6 +1818,23 @@ static void test_refused(void)
         call.length = FLOAT32_ROW_MAX;
         CHECK(!check_aborts(runs[i], &call));
     }
+
+    // A step with a floor that is not above zero: nothing, nothing with a
+    // sign, what counts as nothing, and numbers below it. A floor that is
+    // not finite counts as the largest float, which is above zero.
+    static const uint32_t floors[] = {0, SIGN, 0x007fffff, 0x807fffff, ONE | SIGN,
+                                      SMALLEST | SIGN, LARGEST | SIGN, 0xff800000};
+
+    call = (struct call){.rows = 2, .length = 64, .floor = SMALLEST};
+    CHECK(!check_aborts(run_adam, &call));
+    call.floor = 0x7f800000;
+    CHECK(!check_aborts(run_adam, &call));
+    for (size_t i = 0; i < COUNT(floors); i++) {
+        call.floor = floors[i];
+        CHECK(check_aborts(run_adam, &call));
+        // Also where there is no weight.
+        call.rows = i % 2 == 0 ? 0 : 2;
+    }
 }
 
 // No float, no vector and no row: nothing is read and nothing is written.
@@ -1555,6 +1858,8 @@ static void test_empty(void)
     CHECK(kept(outputs, 0));
     float32_softmax_back(fresh(outputs, 0), inputs, others, 0, 64, 0, true);
     CHECK(kept(outputs, 0));
+    float32_adam(fresh(outputs, 0), fresh(again, 0), fresh(backs, 0), inputs, 0, 1, 1, 1, 1);
+    CHECK(kept(outputs, 0) && kept(again, 0) && kept(backs, 0));
 }
 
 // The functions with their arrays against memory that the process may not
@@ -1643,6 +1948,24 @@ static void test_fenced(void)
         memcpy(b, inputs + FLOATS, bytes[1]);
         float32_softmax_back(a, a, b, ROWS, LENGTH, 0, true);
         CHECK(same(a, others, FLOATS));
+        // A step: the weights, the two means and the gradients, each
+        // array at its fence. The means of the squares are squares.
+        uint8_t *const more = check_fenced(bytes[0], &lens[0]);
+        float *const d = (float *)(void *)(before != 0 ? more : more + lens[0] - bytes[0]);
+
+        memcpy(a, inputs, bytes[0]);
+        memcpy(b, inputs + FLOATS, bytes[1]);
+        float32_square(out, inputs + FLOATS, FLOATS);
+        memcpy(d, inputs + FLOATS, bytes[0]);
+        memcpy(outputs, a, bytes[0]);
+        memcpy(again, b, bytes[0]);
+        memcpy(backs, out, bytes[0]);
+        float32_adam(a, b, out, d, FLOATS, 0x1p-10f, 0x1p-3f, 0x1p-5f, 0x1p-30f);
+        float32_adam(outputs, again, backs, inputs + FLOATS, FLOATS, 0x1p-10f, 0x1p-3f, 0x1p-5f,
+                     0x1p-30f);
+        CHECK(same(a, outputs, FLOATS) && same(b, again, FLOATS) && same(out, backs, FLOATS));
+        CHECK(memcmp(d, inputs + FLOATS, bytes[0]) == 0);
+        check_unfenced(more, lens[0]);
         for (size_t i = 0; i < SPANS; i++) {
             check_unfenced(spans[i], lens[i]);
         }
@@ -1691,6 +2014,8 @@ static void test_stack(void)
     CHECK(check_stack(run_square_back, &call).len < MOST);
     CHECK(check_stack(run_norm_back, &call).len < MOST);
     CHECK(check_stack(run_softmax_back, &call).len < MOST);
+    call.floor = ONE;
+    CHECK(check_stack(run_adam, &call).len < MOST);
 }
 
 #endif
@@ -1710,6 +2035,8 @@ void test_float32(void)
     test_norm_back_kinds();
     test_shared_back();
     test_share_back_kinds();
+    test_stepped();
+    test_step_kinds();
     test_longest();
 #if defined(__x86_64__)
     test_settings();

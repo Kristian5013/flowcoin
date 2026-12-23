@@ -19,6 +19,7 @@ from collections import Counter
 from fractions import Fraction
 from hashlib import shake_256
 from math import factorial, isqrt
+import struct
 
 LARGEST = 0x7F7FFFFF
 GROUP = 64
@@ -321,6 +322,41 @@ def softmax_back(shares, gradients, shift, taken):
         apart = value(made(value(pair[1]) - mean))
         out[pair] = made(value(pair[0]) * apart * power(shift))
     return [out[pair] for pair in pairs] + [0] * (len(shares) - taken)
+
+
+# The step.
+
+def root_of(bits):
+    """The float nearest to the square root of a float, which is zero for a
+    float that is not above zero."""
+    sign, mantissa, field = parts(bits)
+    if sign or not mantissa:
+        return 0
+    # The float is its mantissa times four to a whole power, or twice that:
+    # so a whole number of 47 or 48 bits times four to a power, whose root
+    # is the whole part of the root of that number, a mantissa of 24 bits,
+    # or one more: where the number is beyond the square of the middle
+    # between the two, which is no whole number.
+    odd = (field - 150) % 2
+    whole = mantissa << (24 - odd)
+    root = isqrt(whole)
+    if whole > root * root + root:
+        root += 1
+    return made(root * power((field - 150 - odd) // 2 - 12 + odd))
+
+
+def adam(weight, first, second, gradient, rate, first_part, second_part, floor):
+    """One step for one weight: the weight and its two means after it. Each
+    operation is the float nearest to the exact number."""
+    assert value(floor) > 0
+    g = value(gradient)
+    more = made(value(made(g - value(first))) * value(first_part))
+    first = made(value(first) + value(more))
+    more = made(value(made(value(made(g * g)) - value(second))) * value(second_part))
+    second = made(value(second) + value(more))
+    below = made(value(root_of(second)) + value(floor))
+    change = made(value(made(value(first) / value(below))) * value(rate))
+    return made(value(weight) - value(change)), first, second
 
 
 # The checks of the model against the true values.
@@ -704,6 +740,39 @@ def check_back_rows():
         assert back == [0] * len(row), back
 
 
+def check_step():
+    """The step against the arithmetic of this machine. The sum, the product,
+    the quotient and the root of two floats in doubles, rounded to a float,
+    are the floats nearest to the exact numbers: a double has more than
+    twice the bits of a float and two more. So for floats that stay away
+    from the two limits the step is what the doubles give."""
+    def single(number):
+        return struct.unpack("<I", struct.pack("<f", number))[0]
+
+    def as_float(bits):
+        return struct.unpack("<f", struct.pack("<I", bits))[0]
+
+    for bits in (0x3F800000, 0x40000000, 0x40800000, 0x3F800001, 0x3FFFFFFF, 0x40490FDB,
+                 0x00800000, 0x00FFFFFF, 0x7F7FFFFF, 0x7EFFFFFF, 0x01000001, 0x3F000000):
+        assert root_of(bits) == single(math.sqrt(as_float(bits))), hex(bits)
+    floats = drawn_floats(250, 4 * 512, 100, 50, 0)
+    rate, first_part, second_part, floor = 0x3A83126F, 0x3DCCCCCD, 0x3D4CCCCD, 0x2B8CBCCC
+    for at in range(512):
+        w, m, v, g = (floats[at + 512 * i] for i in range(4))
+        v &= 0x7FFFFFFF
+        assert root_of(v) == single(math.sqrt(as_float(v)))
+        x, y, z, t = as_float(w), as_float(m), as_float(v), as_float(g)
+        y = as_float(single(y + as_float(single(as_float(single(t - y)) * as_float(first_part)))))
+        square = as_float(single(t * t))
+        z = as_float(single(z + as_float(single(as_float(single(square - z))
+                                                * as_float(second_part)))))
+        below = as_float(single(as_float(single(math.sqrt(z))) + as_float(floor)))
+        change = as_float(single(as_float(single(y / below)) * as_float(rate)))
+        x = as_float(single(x - change))
+        assert adam(w, m, v, g, rate, first_part, second_part, floor) == (
+            single(x), single(y), single(z)), at
+
+
 # The inputs of the tests, and what is written.
 
 def drawn_floats(number, count, low, span, zeros):
@@ -965,6 +1034,129 @@ MEANS = [
     ((1 << 62) + (1 << 38) + (1 << 15) + 1, 65536, -30),
 ]
 
+# The step. Weights with their two means and a gradient, and the four
+# numbers of a step: the rate, the parts by which the means move, and the
+# floor. The first lines step from means of nothing; then gradients of
+# nothing; a mean of squares that is below zero, whose root is nothing;
+# numbers at the two limits and what is not finite; and steps of other
+# rates and parts.
+RATE, PART, PART_SQUARES, FLOOR = 0x3A83126F, 0x3DCCCCCD, 0x3D4CCCCD, 0x2B8CBCCC
+STEPS = [(ONE_FLOAT, 0, 0, ONE_FLOAT), (ONE_FLOAT, 0, 0, ONE_FLOAT | MINUS),
+         (0, 0, 0, 0x40490FDB), (0xBF000000, 0, 0, 0x3A83126F),
+         (ONE_FLOAT, 0x3DCCCCCD, 0x3D4CCCCD, 0), (ONE_FLOAT, 0xBDCCCCCD, 0x3D4CCCCD, MINUS),
+         (ONE_FLOAT, 0, 0, 0), (0, 0, 0, 0),
+         (ONE_FLOAT, 0x3DCCCCCD, 0xBD4CCCCD, 0), (ONE_FLOAT, 0x3DCCCCCD, 0xC0000000, ONE_FLOAT),
+         (ONE_FLOAT, ONE_FLOAT, MINUS, 0),
+         (ONE_FLOAT, 0, 0, LARGEST), (ONE_FLOAT, 0, 0, LARGEST | MINUS),
+         (LARGEST, LARGEST | MINUS, 0, LARGEST | MINUS), (LARGEST, 0, LARGEST, LARGEST),
+         (ONE_FLOAT, 0, 0, 0x00800000), (ONE_FLOAT, 0x00800000, 0x00800000, 0x00800000),
+         (0x00800000, 0, 0, 0x00FFFFFF), (ONE_FLOAT, 0x007FFFFF, 0x007FFFFF, 0x007FFFFF),
+         (ONE_FLOAT, 0, 0, INFINITY), (ONE_FLOAT, NAN, INFINITY, NAN | MINUS),
+         (INFINITY | MINUS, 0, 0, ONE_FLOAT), (ONE_FLOAT, 0x20000000, 0x00800000, 0x20000001),
+         (0x3F7FFFFF, 0x3E99999A, 0x3DB851EC, 0x3F19999A)]
+STEPS = [row + (RATE, PART, PART_SQUARES, FLOOR) for row in STEPS] + [
+    (ONE_FLOAT, 0x3DCCCCCD, 0x3D4CCCCD, ONE_FLOAT, 0, PART, PART_SQUARES, FLOOR),
+    (ONE_FLOAT, 0x3DCCCCCD, 0x3D4CCCCD, ONE_FLOAT, RATE | MINUS, PART, PART_SQUARES, FLOOR),
+    (ONE_FLOAT, 0x3DCCCCCD, 0x3D4CCCCD, 0x40490FDB, RATE, ONE_FLOAT, ONE_FLOAT, FLOOR),
+    (ONE_FLOAT, 0x3DCCCCCD, 0x3D4CCCCD, 0x40490FDB, RATE, 0, 0, FLOOR),
+    (ONE_FLOAT, 0x3DCCCCCD, 0x3D4CCCCD, 0x40490FDB, RATE, PART, PART_SQUARES, LARGEST),
+    (ONE_FLOAT, 0x3DCCCCCD, 0x3D4CCCCD, 0x40490FDB, RATE, PART, PART_SQUARES, 0x00800000),
+    (ONE_FLOAT, 0, 0, 0x00800000, LARGEST, PART, PART_SQUARES, 0x00800000),
+    (ONE_FLOAT, 0x3DCCCCCD, 0x3D4CCCCD, 0x40490FDB, INFINITY, NAN, INFINITY | MINUS, INFINITY),
+    (ONE_FLOAT, 0x3DCCCCCD, 0x3D4CCCCD, 0x40490FDB, 0x3D800000, 0x3E000000, 0x3D000000,
+     0x358637BD),
+]
+
+# Drawn steps: the number under which the weights, their two means and the
+# gradients are drawn, one after another, the count of the weights, the
+# first exponent field and the span of each of the four, whether the means
+# of the squares are taken without their signs, as a step leaves them, and
+# the four numbers of the step.
+STEPPED = [
+    (181, 4096, (120, 8), (115, 10), (105, 20), (115, 10), 1, RATE, PART, PART_SQUARES, FLOOR),
+    (182, 4096, (100, 50), (100, 50), (80, 90), (100, 50), 1, 0x3D800000, 0x3E000000,
+     0x3D000000, 0x358637BD),
+    (183, 4096, (1, 254), (1, 254), (1, 254), (1, 254), 0, RATE, PART, PART_SQUARES, FLOOR),
+    (184, 4096, (0, 256), (0, 256), (0, 256), (0, 256), 0, 0xBA83126F, 0x3F7FBE77, 0x3A83126F,
+     0x00800000),
+    (185, 1, (120, 8), (115, 10), (105, 20), (115, 10), 1, RATE, PART, PART_SQUARES, FLOOR),
+]
+
+
+def stepped(number, count, weights, firsts, seconds, gradients, plain, *step):
+    """What a drawn step leaves: the weights, then the two means."""
+    arrays = [drawn_floats(number, 4 * count, 0, 256, 0)[i * count:(i + 1) * count]
+              for i in range(4)]
+    for array, (low, span) in zip(arrays, (weights, firsts, seconds, gradients)):
+        array[:] = [bits & 0x807FFFFF | (low + (bits >> 23 & 255) % span) << 23 for bits in array]
+    if plain:
+        arrays[2] = [bits & 0x7FFFFFFF for bits in arrays[2]]
+    out = [adam(w, m, v, g, *step) for w, m, v, g in zip(*arrays)]
+    return [row[i] for i in range(3) for row in out]
+
+
+# Floats for the root of the parts of float32.c: squares of whole numbers
+# and of halves; mantissas at both ends with an even exponent and an odd
+# one, at the limits too; the two whose roots lie nearest below the middle
+# between two floats; what has no root; and roots just above a middle.
+def near_roots():
+    """Floats whose root lies as little above the middle between two floats
+    as the root of a float can: the whole part of it, to the 31 or 32 bits
+    that float32.c takes, is on the middle or one above it, and something
+    is left over."""
+    found = []
+    for odd in (0, 1):
+        for above in (0, 1):
+            mantissa, count = (1 << 23) + 4099 * (2 * odd + above), 0
+            while count < 3:
+                mantissa += 1
+                root = isqrt(mantissa << (38 + odd))
+                dropped = root.bit_length() - 24
+                if root & ((1 << dropped) - 1) == (1 << (dropped - 1)) + above:
+                    found.append((128 - odd) << 23 | mantissa & 0x7FFFFF)
+                    count += 1
+    return found
+
+
+ROOTS = [0x40800000, 0x41100000, 0x3E800000, 0x40000000, 0x3F800000, 0x3F000000, 0x3F800001,
+         0x3F7FFFFF, 0x3FFFFFFF, 0x3F000001, 0x00800000, 0x00800001, 0x00FFFFFF, 0x01000000,
+         0x7F7FFFFF, 0x7EFFFFFF, 0x7F000000, 0x7E800001, 0x4B7FFFFF, 0x4A800001, 0x40490FDB,
+         0, MINUS, 0xBF800000, 0xFF7FFFFF, 0x007FFFFF] + near_roots()
+
+
+def near_quotients():
+    """Pairs of mantissas whose quotient lies as little above the middle
+    between two floats as a quotient can: the whole part of it, to the 39
+    or 40 bits that float32.c takes, is on the middle or one above it, and
+    something is left over. And such pairs with the other float one less
+    or one more, which are plainly on one side."""
+    found = []
+    for bits, above in ((39, 0), (39, 1), (40, 0), (40, 1)):
+        divisor = 0x800001 + 7919 * (bits + above)
+        while len([1 for row in found if row[2] == (bits, above)]) < 3:
+            divisor += 2
+            for mantissa in range(1 << 23, 1 << 24, 1021):
+                middle = mantissa << (bits - 24) | 1 << (bits - 25)
+                dividend = -(-(divisor * (middle + above)) >> 39)
+                whole, rest = divmod(dividend << 39, divisor)
+                if dividend < 1 << 24 and whole == middle + above and rest and (
+                        whole.bit_length() == bits and dividend >= 1 << 23):
+                    found.append((dividend, divisor, (bits, above)))
+                    break
+    return [(a, b) for a, b, _ in found]
+
+
+QUOTIENTS = ([(ONE_FLOAT, ONE_FLOAT), (0x40C00000, 0x40400000), (ONE_FLOAT, 0x40400000),
+              (0x40000000 | MINUS, 0x40400000), (ONE_FLOAT, 0x40400000 | MINUS),
+              (0xC0A00000, 0xC0E00000), (0, ONE_FLOAT), (0, LARGEST | MINUS),
+              (LARGEST, 0x00800000), (0x00800000, LARGEST), (LARGEST, LARGEST),
+              (0x00800000, 0x00800000), (0x00800000, 0x40000000), (0x00FFFFFF, 0x40000000),
+              (0x01000000, 0x40000000), (LARGEST, 0x3F000000), (LARGEST, 0x3F7FFFFF),
+              (0x3F800001, 0x3F7FFFFF), (0x3F7FFFFF, 0x3F800001), (0x7F000000, 0x3EFFFFFF)]
+             + [(0x40000000 | a & 0x7FFFFF, 0x41800000 | b & 0x7FFFFF) for a, b in near_quotients()]
+             + [(0x40000000 | (a + more) & 0x7FFFFF, 0x41800000 | b & 0x7FFFFF)
+                for a, b in near_quotients()[::3] for more in (-1, 1)])
+
 # The angles and the numbers that the parts of float32.c are swept over.
 SWEPT = 65536
 
@@ -1027,6 +1219,7 @@ def main():
     check_rows()
     check_meaning()
     check_back_rows()
+    check_step()
     out = ["""// Copyright (c) 2026 Kristian Pilatovich
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit.
@@ -1516,6 +1709,84 @@ static const struct float32_model_mean float32_model_means[] = {""")
     for total, count, exponent in MEANS:
         mean = made(Fraction(total, count) * power(exponent))
         out.append(f"    {{INT64_C({total}), {count}, {exponent + 150}, 0x{mean:08x}}},")
+    out.append("};\n")
+
+    out.append("""// The step.
+
+// One weight with its two means and its gradient, the four numbers of a
+// step, and what float32_adam() leaves of the first three.
+struct float32_step {
+    uint32_t weight;
+    uint32_t first;
+    uint32_t second;
+    uint32_t gradient;
+    uint32_t rate;
+    uint32_t first_part;
+    uint32_t second_part;
+    uint32_t floor;
+    uint32_t weight_after;
+    uint32_t first_after;
+    uint32_t second_after;
+};
+
+static const struct float32_step float32_steps[] = {""")
+    for row in STEPS:
+        after = adam(*row)
+        out.append("    {" + ", ".join(f"0x{bits:08x}" for bits in row) + ",")
+        out.append("     " + ", ".join(f"0x{bits:08x}" for bits in after) + "},")
+    out.append("};\n")
+
+    out.append("""// Drawn steps. Four times `count` floats are drawn under `number` as
+// above, with every exponent field and no zeros made: the weights, their
+// first means, their second means and the gradients, one array after
+// another. Then the field of a float is `low` plus what it was modulo
+// `span`, with the two numbers of its array. With `plain` set the second
+// means lose their signs. `after` is the digest of what float32_adam()
+// leaves: the weights, the first means, the second means.
+struct float32_stepped {
+    uint8_t number;
+    size_t count;
+    unsigned low[4];
+    unsigned span[4];
+    bool plain;
+    uint32_t rate;
+    uint32_t first_part;
+    uint32_t second_part;
+    uint32_t floor;
+    const char *after;
+};
+
+static const struct float32_stepped float32_stepped[] = {""")
+    for row in STEPPED:
+        number, count, weights, firsts, seconds, gradients, plain, *step = row
+        lows = ", ".join(str(low) for low, _ in (weights, firsts, seconds, gradients))
+        spans = ", ".join(str(span) for _, span in (weights, firsts, seconds, gradients))
+        out.append(f"    {{{number}, {count}, {{{lows}}}, {{{spans}}}, "
+                   f"{'true' if plain else 'false'},")
+        out.append("     " + ", ".join(f"0x{bits:08x}" for bits in step) + ",")
+        out.append(f'     "{digest(stepped(*row))}"}},')
+    out.append("};\n")
+
+    out.append("""// The floats nearest to the square roots of floats, and to the quotients
+// of two, for the parts of float32.c.
+struct float32_model_root {
+    uint32_t value;
+    uint32_t root;
+};
+
+static const struct float32_model_root float32_model_roots[] = {""")
+    for bits in ROOTS:
+        out.append(f"    {{0x{bits:08x}, 0x{root_of(bits):08x}}},")
+    out.append("};\n")
+    out.append("""struct float32_model_quotient {
+    uint32_t a;
+    uint32_t b;
+    uint32_t quotient;
+};
+
+static const struct float32_model_quotient float32_model_quotients[] = {""")
+    for a, b in QUOTIENTS:
+        out.append(f"    {{0x{a:08x}, 0x{b:08x}, 0x{made(value(a) / value(b)):08x}}},")
     out.append("};\n")
     out.append("#endif")
     print("\n".join(out))
