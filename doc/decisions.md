@@ -249,6 +249,45 @@ returns that result.
   that has it. Nothing of a vendor is needed to build FlowCoin, and a
   machine without a card computes the same bytes on its processor.
 
+## The model
+
+What the engine trains is a model of text: from the tokens before a place
+it says which token is likely to follow. It is built of blocks, each with
+two halves. The first half is attention, by which a place reads from the
+places before it, in heads of 64 numbers. The second half computes on
+what was read, with two matrices. What goes into either half is first
+divided by its root mean square.
+
+The choices below were measured with a small model of bytes outside the
+repository, 128 numbers wide with three blocks, by its loss on text that
+it was not trained on after 2000 steps. Two runs of one kind differ by
+up to 0.015.
+
+- Between the two matrices of a block stands the square of what is above
+  zero. A square is an exact multiplication: the function needs no table
+  and no exponential, and on a card it is a comparison and a
+  multiplication for an element. The small model learned as well with it
+  as with the gated form of three matrices that current models have,
+  1.65 either way with every product in the format and 1.58 in floats,
+  and better than with the plain forms of two that are in use, 1.68.
+- A token knows its place by a turn of the numbers that attention
+  compares, by angles of the place. No table of places is learned, so
+  the length of what a model reads is not fixed by one and can grow with
+  the model. At the 64 tokens of the small model a table did as well.
+- A number takes one term of the format wherever the engine multiplies,
+  four and a half bits. The small model came to 1.68 so, where floats
+  came to 1.61. With a second term for every number, which holds what
+  the first left over, it came to 1.61 as well, at twice the memory of
+  the weights and four times the products; a second term for the weights
+  alone, or for what they are multiplied with alone, gained 0.01. So the
+  number of terms of each place of a model is a parameter of the engine,
+  one to begin with, and whether a place gets a second is decided by
+  measurements on a larger model.
+- While a model is trained its weights are kept exactly, beside the
+  matrices of the format that are made of them for every step. A model
+  that had the matrices alone, and rounded every change of a weight into
+  them at random, did not learn at all.
+
 ## Code
 
 - The language is C23 as ISO defines it, in `.h` and `.c` files. C puts
