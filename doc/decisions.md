@@ -260,6 +260,22 @@ returns that result.
   tiles that they were trained with, every vector quantized by itself: a
   single one up to 0.02 more or less than with them, about as far as two
   runs of one kind are apart.
+- The way back of a product takes the gradient of the product twice,
+  each time rounded by numbers of its own: as it is, to multiply with the
+  weights the other way round, and the other way round, to multiply with
+  what the layer was given. A scale of the format lies along a vector, so
+  the two are two matrices. The numbers that decide the rounding are
+  named by the block, the sequence and the head, and the matrix, under
+  the key of the step: no two gradients are rounded by the same.
+- What a block computed on the way forward is computed again on the way
+  back, from the vectors that went into the block. Those are all that is
+  kept between the two ways, four bytes for a number of a place and a
+  block: about a tenth of what the way back takes from the way forward,
+  at a third more products for a step. A machine with the memory may keep
+  it all and compute the same bytes.
+- The loss of a step is the sum over its places and not their mean. The
+  gradients of two sets of sequences then add up to those of both, and
+  the rule of the step does not ask how large gradients are.
 - The code for the processor is the definition. It is portable C that
   computes in integers, and what a graphics card computes is right if it
   is what that code computes.
