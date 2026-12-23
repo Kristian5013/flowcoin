@@ -245,6 +245,20 @@ returns that result.
   with the same numbers. The way back then differentiates what the way
   forward computed. In the same model the tiles cost nothing that was
   measurable: it came to 1.68 with them and without.
+- What a layer is given is quantized in the same way on the way forward,
+  with its scales shared by tiles, and so is everything that attention
+  multiplies. The way back then multiplies with the very matrices of the
+  way forward, the other way round, and what a layer was given is kept in
+  the format and not as floats, at a seventh of the memory. A tile holds
+  sixteen places of a sequence, and the format keeps the scales of four
+  tiles close together: so a sequence is a multiple of 64 tokens, and the
+  numbers of a place depend a little on the places that share its tiles,
+  later ones among them. The model does not come to rely on that.
+  The small model, in the form that the engine has, came to 1.660 so,
+  where it came to 1.647 and 1.654 in two runs without such tiles; and
+  the model that was trained with them came to 1.647 as well when it was
+  run without them, every vector quantized by itself. What the tiles cost
+  is in the numbers of a run, not in the weights that it leaves.
 - The code for the processor is the definition. It is portable C that
   computes in integers, and what a graphics card computes is right if it
   is what that code computes.
@@ -282,7 +296,8 @@ it says which token is likely to follow. It is built of blocks, each with
 two halves. The first half is attention, by which a place reads from the
 places before it, in heads of 64 numbers. The second half computes on
 what was read, with two matrices. What goes into either half is first
-divided by its root mean square.
+divided by its root mean square, and so is what the last matrix turns
+into the scores of the tokens.
 
 The choices below were measured with a small model of bytes outside the
 repository, 128 numbers wide with three blocks, by its loss on text that
@@ -308,7 +323,10 @@ up to 0.015.
   alone, or for what they are multiplied with alone, gained 0.01. So the
   number of terms of each place of a model is a parameter of the engine,
   one to begin with, and whether a place gets a second is decided by
-  measurements on a larger model.
+  measurements on a larger model. A second term is a matrix of what the
+  first left of the numbers. A product of two places is then the products
+  of their terms, each rounded to a float as a product is, added up in a
+  fixed order.
 - While a model is trained its weights are kept exactly, beside the
   matrices of the format that are made of them for every step. A model
   that had the matrices alone, and rounded every change of a weight into
