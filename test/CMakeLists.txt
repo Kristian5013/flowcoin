@@ -1,24 +1,33 @@
 # Everything that is not the product: tests, their known answers and
-# benchmarks.
+# benchmarks. What serves all modules lies here, and each module has a
+# directory of its name, with the same names for the same things in each:
+#
+#   tests.c     what the module offers
+#   parts.c     what lies inside it, which its callers do not see
+#   vectors.h   known answers, written by vectors.py
+#   secrets.c   a program for Valgrind: no secret decides a jump
+#   faults.c    a program run by hand: what a card makes of a bad address
+#   bench.c     how fast the module is
+#   mutants.py  the defects that mutate.py puts into it for the tests to find
 
 set(test_sources
   main.c
   check.c
-  bytes_tests.c
-  card_tests.c
-  card_parts_tests.c
-  chachapoly_tests.c
-  chachapoly_parts_tests.c
-  cpu_tests.c
-  keccak_tests.c
-  mlkem_tests.c
-  mlkem_parts_tests.c
-  nvfp4_tests.c
-  nvfp4_parts_tests.c
-  slhdsa_tests.c
-  slhdsa_parts_tests.c
-  transport_tests.c
-  transport_parts_tests.c
+  bytes/tests.c
+  card/parts.c
+  card/tests.c
+  chachapoly/parts.c
+  chachapoly/tests.c
+  cpu/tests.c
+  keccak/tests.c
+  mlkem/parts.c
+  mlkem/tests.c
+  nvfp4/parts.c
+  nvfp4/tests.c
+  slhdsa/parts.c
+  slhdsa/tests.c
+  transport/parts.c
+  transport/tests.c
 )
 
 # The tests look at what a function leaves on its stack by running it on a
@@ -50,7 +59,7 @@ find_program(VALGRIND valgrind)
 check_include_file(valgrind/memcheck.h HAVE_VALGRIND_MEMCHECK)
 if(VALGRIND AND HAVE_VALGRIND_MEMCHECK AND NOT CMAKE_C_FLAGS MATCHES "-fsanitize")
   foreach(module chachapoly mlkem transport)
-    add_executable(${module}_secrets ${module}_secrets.c)
+    add_executable(${module}_secrets ${module}/secrets.c)
     target_link_libraries(${module}_secrets PRIVATE flowcoin_core)
     add_test(NAME ${module}_secrets
       COMMAND ${VALGRIND} --quiet --error-exitcode=1 $<TARGET_FILE:${module}_secrets>)
@@ -71,17 +80,17 @@ endif()
 # Every such fault goes into the log of the system, so no test asks: the
 # programs are built, and run by hand.
 foreach(module card nvfp4)
-  add_executable(${module}_faults ${module}_faults.c)
+  add_executable(${module}_faults ${module}/faults.c)
   target_link_libraries(${module}_faults PRIVATE flowcoin_core)
 endforeach()
 
 add_executable(bench_flowcoin
   bench.c
-  chachapoly_bench.c
-  keccak_bench.c
-  mlkem_bench.c
-  nvfp4_bench.c
-  slhdsa_bench.c
-  transport_bench.c
+  chachapoly/bench.c
+  keccak/bench.c
+  mlkem/bench.c
+  nvfp4/bench.c
+  slhdsa/bench.c
+  transport/bench.c
 )
 target_link_libraries(bench_flowcoin PRIVATE flowcoin_core)

@@ -2,9 +2,9 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit.
 
-#include "check.h"
-#include "cpu.h"
-#include "suites.h"
+#include "base/cpu.h"
+#include "test/check.h"
+#include "test/suites.h"
 
 #include <stdio.h>
 #include <string.h>

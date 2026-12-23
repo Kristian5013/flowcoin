@@ -52,9 +52,10 @@ if(FLOWCOIN_GENERIC)
   add_compile_definitions(CPU_GENERIC)
 endif()
 
-# The code lies flat in this directory, one file per subsystem. Sources are
-# listed one by one, so a file is never built by accident or left out
-# without notice.
+# The code lies in a directory for each part of the system: base, which
+# every other part stands on, crypto, net, and engine, which trains the
+# model and runs it. Sources are listed one by one, so a file is never built
+# by accident or left out without notice.
 #
 # No file is compiled for an instruction set beyond the baseline of the
 # target. Code that needs more says so function by function, in the source,
@@ -64,26 +65,26 @@ endif()
 # one thing, a graphics card, through the library of the card's driver,
 # which is opened while the program runs where there is one.
 set(core_sources
-  card.c
-  chachapoly.c
-  cpu.c
-  keccak.c
-  mlkem.c
-  nvfp4.c
-  slhdsa.c
-  transport.c
+  base/cpu.c
+  crypto/chachapoly.c
+  crypto/keccak.c
+  crypto/mlkem.c
+  crypto/slhdsa.c
+  engine/card.c
+  engine/nvfp4.c
+  net/transport.c
 )
 
-# A header is found next to the file that includes it. Code in other
-# directories reaches the headers through -iquote, which serves
-# #include "..." only, so a header here never stands in for a system header
-# of the same name.
+# A file is included by its path from this directory, wherever the file
+# that includes it lies. The paths are followed through -iquote, which
+# serves #include "..." only, so a header here never stands in for a system
+# header of the same name.
 set(core_headers "-iquote${PROJECT_SOURCE_DIR}")
 
 # What opens a library while the program runs is a library itself on some
 # systems.
 add_library(flowcoin_core STATIC ${core_sources})
-target_compile_options(flowcoin_core INTERFACE ${core_headers})
+target_compile_options(flowcoin_core PUBLIC ${core_headers})
 target_link_libraries(flowcoin_core PUBLIC ${CMAKE_DL_LIBS})
 
 # The core again, as a single translation unit. It may later be released in

@@ -7,10 +7,10 @@
 // pages of memory that the process may not touch.
 #define _POSIX_C_SOURCE 200809L
 
-#include "check.h"
+#include "test/check.h"
 
-#include "card.h"
-#include "cpu.h"
+#include "base/cpu.h"
+#include "engine/card.h"
 
 #include <assert.h>
 #include <fcntl.h>

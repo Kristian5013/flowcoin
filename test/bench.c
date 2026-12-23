@@ -2,8 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit.
 
-#include "bench.h"
-#include "cpu.h"
+#include "base/cpu.h"
+#include "test/bench.h"
 
 #include <stdio.h>
 #include <stdlib.h>

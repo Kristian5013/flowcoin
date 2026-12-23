@@ -18,12 +18,12 @@
 // Usage: differ [SEED [ML-KEM-CASES [SLH-DSA-CASES [SYMMETRIC-CASES
 //               [TRANSPORT-CASES]]]]]
 
-#include "bytes.h"
-#include "chachapoly.h"
-#include "keccak.h"
-#include "mlkem.h"
-#include "slhdsa.h"
-#include "transport.h"
+#include "base/bytes.h"
+#include "crypto/chachapoly.h"
+#include "crypto/keccak.h"
+#include "crypto/mlkem.h"
+#include "crypto/slhdsa.h"
+#include "net/transport.h"
 
 #include <assert.h>
 #include <openssl/core_names.h>

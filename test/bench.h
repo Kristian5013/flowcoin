@@ -5,7 +5,7 @@
 #ifndef TEST_BENCH_H
 #define TEST_BENCH_H
 
-#include "card.h"
+#include "engine/card.h"
 
 #include <stddef.h>
 

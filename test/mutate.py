@@ -12,23 +12,25 @@ mutant that still passes is a defect the tests cannot see, unless the
 change makes no difference to a caller. Those mutants are named where the
 mutants are defined, each with the reason, and are expected to pass.
 
-The mutants of a module are defined in MODULE_mutants.py, next to this
-file. A mutant goes through the stages that its definition names until one
-of them fails: the tests as released, with the sanitizers, in a generic
-build, and on processors that Intel SDE emulates.
+The mutants of a module are defined in MODULE/mutants.py, and those of its
+code for graphics cards, where they are run apart, in MODULE/card_mutants.py.
+A mutant goes through the stages that its definition names until one of them
+fails: the tests as released, with the sanitizers, in a generic build, and on
+processors that Intel SDE emulates.
 
 Usage: mutate.py MODULE [--sde SDE64] [--work DIRECTORY] [--jobs N]
                  [--list] [--all] [PART...]
 
   MODULE  keccak, cpu, card, slhdsa, mlkem, chachapoly, transport, nvfp4
-          or nvfp4_card
+          or nvfp4/card
   --sde   the sde64 program of Intel SDE; without it the stages on emulated
           processors are left out, and the mutants that only they catch pass
   --work  where the mutants are built (default: build/mutants/MODULE)
   --jobs  how many mutants are built and run at a time
   --list  prints the mutants and runs nothing
   --all   prints the verdict on every mutant, not only on those that pass
-  PART    only the mutants whose name contains one of these
+  PART    only the mutants whose name, or the file that they change,
+          contains one of these
 
 The exit status is 0 if every mutant that passes was expected to.
 """
@@ -46,6 +48,9 @@ import time
 
 TEST = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TEST)
+
+# What the code and its tests lie in, with the directories in each.
+TOPS = ["base", "crypto", "engine", "net", "test"]
 
 # The builds of the presets (CMakePresets.json), without their warnings: a
 # mutant is not asked to be clean. The last is no preset: a build that is
@@ -432,11 +437,13 @@ def copy_tree():
     """Copies the sources to where the mutants are made from, so that the
     run sees one state of the tree whatever happens to it meanwhile."""
     shutil.rmtree(base(), ignore_errors=True)
-    os.makedirs(base("test"))
-    for directory in ("", "test"):
-        for name in os.listdir(os.path.join(REPO, directory)):
-            if name.endswith((".c", ".h")):
-                shutil.copy(os.path.join(REPO, directory, name), base(directory, name))
+    for top in TOPS:
+        for directory, _, names in os.walk(os.path.join(REPO, top)):
+            copy = base(os.path.relpath(directory, REPO))
+            os.makedirs(copy)
+            for name in names:
+                if name.endswith((".c", ".h")):
+                    shutil.copy(os.path.join(directory, name), copy)
     with open(base("test", "no_dump.c"), "w", encoding="utf-8") as file:
         file.write(NO_DUMP)
 
@@ -510,7 +517,7 @@ def execute(directory, stage, suites, sde, timeout):
     summary = lines[-1] if lines else ""
     if "checks," in summary:
         failed = next((line for line in lines if "check failed" in line), "")
-        where = re.search(r"(\w+\.c:\d+)", failed)
+        where = re.search(r"([\w/]+\.c:\d+)", failed)
         return "%s (%s)" % (summary, where.group(1) if where else "?")
     reason = next((line for line in lines if "ERROR" in line or "runtime error" in line
                    or "Assertion" in line or "llegal" in line), summary)
@@ -535,11 +542,12 @@ def main():
     parser.add_argument("parts", nargs="*")
     arguments = parser.parse_args()
 
+    module, _, part = arguments.module.partition("/")
     work = os.path.abspath(arguments.work or os.path.join(REPO, "build", "mutants",
-                                                          arguments.module))
+                                                          arguments.module.replace("/", "_")))
     sde = os.path.abspath(arguments.sde) if arguments.sde else None
     copy_tree()
-    importlib.import_module(arguments.module + "_mutants")
+    importlib.import_module("%s.%s" % (module, part + "_mutants" if part else "mutants"))
 
     seen = {}
     for mutant in mutants:
@@ -551,10 +559,11 @@ def main():
             mutant.name += " #%d" % numbered[mutant.name]
 
     selected = [mutant for mutant in mutants
-                if not arguments.parts or any(part in mutant.name for part in arguments.parts)]
+                if not arguments.parts or any(part in mutant.name or part in mutant.path
+                                              for part in arguments.parts)]
     if arguments.list:
         for mutant in selected:
-            print("%-9s %s" % (mutant.path, mutant.name))
+            print("%-22s %s" % (mutant.path, mutant.name))
         print(len(selected), "mutants")
         return 0
 
@@ -618,8 +627,8 @@ def main():
             return "INVALID: no change"
         # The tree, with the one file that differs.
         shutil.rmtree(directory, ignore_errors=True)
-        os.makedirs(os.path.join(directory, "test"))
         for path in users:
+            os.makedirs(os.path.join(directory, os.path.dirname(path)), exist_ok=True)
             if path != mutant.path:
                 os.symlink(base(path), os.path.join(directory, path))
         with open(os.path.join(directory, mutant.path), "w", encoding="utf-8") as file:
@@ -675,7 +684,7 @@ def main():
             counts["wrong"] += 1
             shown = True
         if shown:
-            print("%-9s %-92s %s" % (mutant.path, mutant.name, verdict))
+            print("%-22s %-92s %s" % (mutant.path, mutant.name, verdict))
     print("%d mutants: %d killed by the tests, %d rejected by the compiler, "
           "%d pass as expected, %d not as expected"
           % (len(selected), counts["killed"], counts["rejected"], counts["equivalent"],
