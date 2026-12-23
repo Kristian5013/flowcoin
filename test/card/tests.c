@@ -4,6 +4,7 @@
 
 #include "engine/card.h"
 
+#include "engine/vulkan/spirv.h"
 #include "test/check.h"
 #include "test/suites.h"
 

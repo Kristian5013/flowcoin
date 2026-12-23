@@ -2,13 +2,13 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit.
 
-// Tests of the parts of card.c. What it asks of a driver, in which order,
-// and what it makes of each answer does not show on a card whose driver
-// works: there every answer is a good one. So this file is card.c with
-// tests after it, and the drivers are two that the tests write themselves,
-// one for each kind of card: they note every call, look at what it is
-// given, and answer as a test tells them to. No card is needed for that,
-// and none is used.
+// Tests of the parts of card.c and of its back ends. What they ask of a
+// driver, in which order, and what they make of each answer does not show
+// on a card whose driver works: there every answer is a good one. So this
+// file is card.c and the two back ends with tests after them, and the
+// drivers are two that the tests write themselves, one for each kind of
+// card: they note every call, look at what it is given, and answer as a
+// test tells them to. No card is needed for that, and none is used.
 //
 // Nor is a library of the machine: where card.c opens the libraries of the
 // drivers and finds their functions, it does so here through the two
@@ -22,8 +22,8 @@ static void *library_function(void *library, const char *name);
 #define dlsym library_function
 #endif
 
-// The functions that card.c offers are renamed here, to leave the names to
-// the core that the other tests call.
+// The names that these files offer each other and the rest of the library
+// are renamed here, to leave them to the core that the other tests call.
 #define card_limit card_parts_limit
 #define card_count card_parts_count
 #define card_open card_parts_open
@@ -35,6 +35,10 @@ static void *library_function(void *library, const char *name);
 #define card_read card_parts_read
 #define card_run card_parts_run
 #define card_wait card_parts_wait
+#define card_cuda_backend card_parts_cuda_backend
+#define card_vulkan_backend card_parts_vulkan_backend
+#define card_module_take card_parts_module_take
+#define card_module_give card_parts_module_give
 #define card_words card_parts_words
 #define card_code_number card_parts_code_number
 #define card_code_do card_parts_code_do
@@ -58,6 +62,9 @@ static void *library_function(void *library, const char *name);
 #define card_code_end card_parts_code_end
 
 #include "engine/card.c"
+#include "engine/cuda/driver.c"
+#include "engine/vulkan/driver.c"
+#include "engine/vulkan/spirv.c"
 
 // Where the tests know that card.c reaches the libraries, it does: the
 // tests of how it starts the drivers are not left out there.
@@ -511,9 +518,9 @@ static int fake_launch(void *function, unsigned grid_x, unsigned grid_y, unsigne
 }
 
 // The driver of the SPIR-V kind. Every number of Vulkan is written here as
-// the number that it is, and every member of a structure that card.c does
-// not declare member by member is read and written at the place that
-// Vulkan gives it: the tests are to tell if card.c has one of them wrong.
+// the number that it is, and every member of a structure that vulkan/api.h
+// does not declare member by member is read and written at the place that
+// Vulkan gives it: the tests are to tell if the code has one of them wrong.
 
 // A device of the driver.
 struct physical {
@@ -1425,7 +1432,8 @@ static void vk_dispatch(void *commands, uint32_t first_x, uint32_t first_y, uint
     command->count[2] = count_z;
 }
 
-// The functions of the two drivers of the tests, as card.c calls them.
+// The functions of the two drivers of the tests, as the back ends call
+// them.
 static const struct card_cuda cuda_driver = {
     .init = fake_init,
     .device_count = fake_device_count,
@@ -1498,8 +1506,8 @@ static const struct card_vulkan vulkan_driver = {
 // or lacks them, and a library has the functions of its driver under the
 // names that CUDA and Vulkan have for them. The names are written out here
 // once more, each with the place of its function among those above: a
-// function that card.c asked for under the name of another would be found
-// in the wrong place.
+// function that was asked for under the name of another would be found in
+// the wrong place.
 struct exported {
     const char *name;
     size_t at;
@@ -1688,21 +1696,21 @@ static void start(void)
     physical_good(&vulkan.physicals[0], 0xa1);
     physical_good(&vulkan.physicals[1], 0xa2);
     memset(staged, 0x5c, sizeof staged);
-    card_devices[0] = (struct card_device){.kind = CARD_PTX, .number = 21};
-    card_devices[1] = (struct card_device){.kind = CARD_PTX, .number = 22};
-    memset(card_devices[0].id, 21, sizeof card_devices[0].id);
-    memset(card_devices[1].id, 22, sizeof card_devices[1].id);
-    card_devices[2] = (struct card_device){
+    card_list.devices[0] = (struct card_device){.kind = CARD_PTX, .number = 21};
+    card_list.devices[1] = (struct card_device){.kind = CARD_PTX, .number = 22};
+    memset(card_list.devices[0].id, 21, sizeof card_list.devices[0].id);
+    memset(card_list.devices[1].id, 22, sizeof card_list.devices[1].id);
+    card_list.devices[2] = (struct card_device){
         .kind = CARD_SPIRV,
         .physical = &vulkan.physicals[0],
         .family = 2,
     };
-    card_devices[3] = (struct card_device){
+    card_list.devices[3] = (struct card_device){
         .kind = CARD_SPIRV,
         .physical = &vulkan.physicals[1],
         .family = 2,
     };
-    card_devices_count = 4;
+    card_list.count = 4;
 }
 
 // Makes a call fail.
@@ -1975,7 +1983,7 @@ static void check_module(const uint32_t *words, size_t count, const char *hex)
 
 // The module of an entry that does nothing, in blocks of seven threads.
 // Khronos' validator takes it as one for Vulkan 1.3, and its disassembler
-// reads it as what card.c says an entry declares.
+// reads it as what vulkan/spirv.c says an entry declares.
 static const uint32_t module_none[] = {
     0x07230203, 0x00010600, 0x00000000, 0x0000001d, 0x00000000, 0x00020011, 0x00000001, 0x00020011,
     0x0000000b, 0x00020011, 0x000014e3, 0x00020011, 0x00001783, 0x00020011, 0x00001782, 0x0006000b,
@@ -2013,9 +2021,9 @@ static const uint32_t module_none[] = {
     0x0000001c, 0x000100fd, 0x00010038,
 };
 
-// The modules of three other entries were taken by the same validator,
-// and what they are made of runs on the cards in tests.c. Here they
-// are known by their digests: an instruction that changes is to be seen.
+// The modules of three other entries were taken by the same validator, and
+// what they are made of runs on the cards in tests.c. Here they are known
+// by their digests: an instruction that changes is to be seen.
 static const char module_three[] =
     "76d578e3ce58d5fce4032eb44d5a9d3dd4a17c8a7ebac43e95e553dc3a1c2b1d";
 static const char module_every[] =
@@ -2053,7 +2061,7 @@ static void test_text(void)
 // The entries in SPIR-V, word for word.
 static void test_built(void)
 {
-    struct card_code *const code = card_code_take();
+    struct card_code *const code = &card_code_built;
 
     // An entry begins from whatever the one before left.
     memset(code, 0xa5, sizeof *code);
@@ -2128,7 +2136,6 @@ static void test_built(void)
                   card_code_number(code, CARD_WORD, near) == word_near);
         }
     }
-    card_code_give();
 }
 
 // What the functions that build an entry refuse: each case is a use that
@@ -2375,8 +2382,7 @@ static void machine(void)
     libraries.vulkan = true;
     memset(&card_cuda, 0, sizeof card_cuda);
     memset(&card_vulkan, 0, sizeof card_vulkan);
-    memset(card_devices, 0, sizeof card_devices);
-    card_devices_count = 0;
+    memset(&card_list, 0, sizeof card_list);
 }
 
 // What a start comes to: the libraries that were asked for, the calls of
@@ -2403,19 +2409,20 @@ static bool started_as(const struct started *as)
         printf("the libraries were %s and not %s\n", libraries.asked, as->asked);
     }
     same &= logged(as->calls, nullptr);
-    same &= card_devices_count == as->ptx + as->built_count &&
-            card_count() == card_devices_count;
+    same &= card_list.count == as->ptx + as->built_count && card_count() == card_list.count;
     for (size_t i = 0; i < as->ptx && same; i++) {
-        same &= card_devices[i].kind == CARD_PTX && card_devices[i].number == 100 + (int)i &&
-                all_bytes(card_devices[i].id, 16, (uint8_t)(100 + i));
+        const struct card_device *const device = &card_list.devices[i];
+
+        same &= device->kind == CARD_PTX && device->number == 100 + (int)i &&
+                all_bytes(device->id, 16, (uint8_t)(100 + i));
     }
     for (size_t i = 0; i < as->built_count && same; i++) {
-        const struct card_device *const device = &card_devices[as->ptx + i];
+        const struct card_device *const device = &card_list.devices[as->ptx + i];
 
         same &= device->kind == CARD_SPIRV && device->family == 2 &&
                 device->physical == &vulkan.physicals[as->built[i]];
     }
-    // Each function lies where card.c calls it.
+    // Each function lies where its back end calls it.
     same &= (memcmp(&card_cuda, &cuda_driver, sizeof card_cuda) == 0) == as->cuda;
     same &= (memcmp(&card_vulkan, &vulkan_driver, sizeof card_vulkan) == 0) == as->vulkan;
     return same;
@@ -2480,7 +2487,7 @@ static void test_started(void)
     }
     // A later count starts nothing.
     machine();
-    card_devices_count = 5;
+    card_list.count = 5;
     CHECK(card_count() == 5 && logged("", nullptr) && libraries.asked_count == 0);
 
     for (size_t c = 0; c < COUNT(cases); c++) {
@@ -2517,14 +2524,14 @@ static bool lists(const char *calls, const size_t *places, size_t count)
 {
     bool same = true;
 
-    card_devices_count = 0;
-    card_cuda_list();
-    same &= logged(calls, nullptr) && card_devices_count == count && card_count() == count;
+    card_list.count = 0;
+    card_cuda_list(&card_list, false);
+    same &= logged(calls, nullptr) && card_list.count == count && card_count() == count;
     for (size_t i = 0; i < count && same; i++) {
         const int number = 100 + (int)places[i];
 
-        same &= card_devices[i].kind == CARD_PTX && card_devices[i].number == number &&
-                all_bytes(card_devices[i].id, 16, (uint8_t)number);
+        same &= card_list.devices[i].kind == CARD_PTX && card_list.devices[i].number == number &&
+                all_bytes(card_list.devices[i].id, 16, (uint8_t)number);
     }
     return same;
 }
@@ -2592,12 +2599,12 @@ static bool lists_built(bool software, const char *calls, size_t before, const s
 {
     bool same = true;
 
-    card_devices_count = before;
-    card_vulkan_list(software);
-    same &= logged(calls, nullptr) && card_devices_count == before + count &&
+    card_list.count = before;
+    card_vulkan_list(&card_list, software);
+    same &= logged(calls, nullptr) && card_list.count == before + count &&
             card_count() == before + count;
     for (size_t i = 0; i < count && same; i++) {
-        const struct card_device *const device = &card_devices[before + i];
+        const struct card_device *const device = &card_list.devices[before + i];
 
         same &= device->kind == CARD_SPIRV && device->physical == &vulkan.physicals[places[i]] &&
                 device->family == families[i];
@@ -2772,10 +2779,10 @@ static void test_listed_built(void)
         // The cards before it are two of the PTX kind and one of this
         // kind, which is known by the same bytes as the device. So is what
         // lies behind them, as a card of the PTX kind that is not listed.
-        card_devices[2] = (struct card_device){.kind = CARD_SPIRV};
-        memcpy(card_devices[2].id, of->id, sizeof of->id);
-        card_devices[3] = (struct card_device){.kind = CARD_PTX};
-        memcpy(card_devices[3].id, of->id, sizeof of->id);
+        card_list.devices[2] = (struct card_device){.kind = CARD_SPIRV};
+        memcpy(card_list.devices[2].id, of->id, sizeof of->id);
+        card_list.devices[3] = (struct card_device){.kind = CARD_PTX};
+        memcpy(card_list.devices[3].id, of->id, sizeof of->id);
         if (!lists_built(software, cases[c].calls, 3, places, &family, cases[c].listed ? 1 : 0)) {
             printf("case %d of the devices\n", cases[c].what);
             CHECK(false);

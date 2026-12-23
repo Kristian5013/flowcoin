@@ -2,8 +2,8 @@
 # Distributed under the MIT software license, see the accompanying
 # file LICENSE or https://opensource.org/license/mit.
 
-"""The mutants of the graphics cards for mutate.py: card.c and the numbers
-of card.h, changed mechanically.
+"""The mutants of the graphics cards for mutate.py: card.c, its back ends
+and the numbers of their headers, changed mechanically.
 
 They are caught by the tests that put drivers of their own under the code,
 and libraries of their own where it looks for the drivers of the machine:
@@ -17,17 +17,6 @@ import mutate
 # The code is the same for every processor.
 STAGES = [mutate.RELEASE, mutate.SANITIZERS]
 SUITES = "card"
-PATH = "engine/card.c"
-
-# The parts of card.c, each from its first line to that of the next. In
-# the first the drivers are declared, and no name is put for another there:
-# a declaration says the same under any names of its parameters.
-DECLARED = "static struct card_vulkan card_vulkan;"
-BUILDER = "// An entry in SPIR-V while it is built."
-SHARED = "// Notes what a driver answered"
-SPIRV = "// The cards of the SPIR-V kind."
-LISTED = "struct card_name {"
-OFFERED = "size_t card_count(void)"
 
 
 def pairs(*names):
@@ -39,9 +28,8 @@ def pairs(*names):
     return swaps
 
 
-# One name put for another of its kind, in each part.
-NAMES_KINDS = pairs(("CARD_PTX", "CARD_SPIRV"))
-
+# One name put for another of its kind, in each file. In the headers none
+# is: a declaration says the same under any names of its parameters.
 NAMES_BUILDER = pairs(
     ("CARD_WORD", "CARD_WIDE"),
     ("CARD_CODE_NOTES", "CARD_CODE_TYPES"),
@@ -87,22 +75,28 @@ NAMES_BUILDER.update({
     "condition": ["place"],
 })
 
-NAMES_SHARED = pairs(
+NAMES_CUDA = pairs(
     ("card_cuda_enter", "card_cuda_leave"),
     ("module", "function"),
     ("blocks", "threads"),
     ("context", "current"),
     ("offset", "bytes"),
+    ("CARD_CUDA_GENERATION", "CARD_CUDA_REVISION"),
+    ("CARD_GENERATION", "CARD_REVISION"),
+    ("generation", "revision"),
     ("true", "false"),
 )
-NAMES_SHARED.update({
+NAMES_CUDA.update({
     "program": ["name"],
     "address": ["bytes"],
     "count": ["parameters"],
     "CARD_THREADS": ["CARD_PARAMETERS"],
+    "CARD_PTX": ["CARD_SPIRV"],
+    "CARD_DEVICES": ["CARD_ID_BYTES"],
+    "ordinal": ["devices"],
 })
 
-NAMES_SPIRV = pairs(
+NAMES_VULKAN = pairs(
     ("CARD_VULKAN_USAGE_TRANSFER_SRC", "CARD_VULKAN_USAGE_TRANSFER_DST"),
     ("CARD_VULKAN_USAGE_STORAGE_BUFFER", "CARD_VULKAN_USAGE_SHADER_DEVICE_ADDRESS"),
     ("CARD_VULKAN_MEMORY_HOST_VISIBLE", "CARD_VULKAN_MEMORY_HOST_CACHED"),
@@ -112,7 +106,7 @@ NAMES_SPIRV = pairs(
     ("CARD_VULKAN_STAGE_COMPUTE_SHADER", "CARD_VULKAN_STAGE_TRANSFER"),
     ("CARD_VULKAN_AT_MAX_COMPUTE_WORK_GROUP_INVOCATIONS",
      "CARD_VULKAN_AT_MAX_COMPUTE_WORK_GROUP_SIZE"),
-    ("CARD_VULKAN_AT_VENDOR_ID", "CARD_VULKAN_AT_DEVICE_TYPE"),
+    ("CARD_VULKAN_AT_API_VERSION", "CARD_VULKAN_AT_DEVICE_TYPE"),
     ("CARD_VULKAN_TYPE_VULKAN_1_2_FEATURES", "CARD_VULKAN_TYPE_VULKAN_1_3_FEATURES"),
     ("CARD_VULKAN_TYPE_FEATURES_2", "CARD_VULKAN_TYPE_PROPERTIES_2"),
     ("CARD_VULKAN_SHADER_INT64", "CARD_VULKAN_BUFFER_DEVICE_ADDRESS"),
@@ -129,14 +123,22 @@ NAMES_SPIRV = pairs(
     ("products", "addresses"),
     ("done", "some"),
     ("from", "to"),
+    ("version", "kind"),
+    ("properties", "more"),
     ("true", "false"),
 )
-NAMES_SPIRV.update({
+NAMES_VULKAN.update({
     "CARD_VULKAN_SHADER_INTEGER_DOT_PRODUCT": ["CARD_VULKAN_SHADER_INT64"],
     "CARD_VULKAN_MEMORY_DEVICE_LOCAL": ["CARD_VULKAN_MEMORY_HOST_VISIBLE"],
     "CARD_VULKAN_MEMORY_PROTECTED": ["CARD_VULKAN_MEMORY_DEVICE_LOCAL"],
     "CARD_VULKAN_SHADER_STAGE_COMPUTE": ["CARD_VULKAN_STAGE_COMPUTE_SHADER"],
+    "CARD_VULKAN_AT_VENDOR_ID": ["CARD_VULKAN_AT_DEVICE_TYPE"],
     "CARD_VULKAN_AT_DEVICE_NAME": ["CARD_VULKAN_AT_DEVICE_TYPE"],
+    "CARD_VULKAN_TYPE_ID_PROPERTIES": ["CARD_VULKAN_TYPE_PROPERTIES_2"],
+    "CARD_PTX": ["CARD_SPIRV"],
+    "CARD_SPIRV": ["CARD_PTX"],
+    "CARD_DEVICES": ["CARD_VULKAN_FAMILIES"],
+    "step": ["version"],
     "CARD_VULKAN_AT_NON_COHERENT_ATOM_SIZE": ["CARD_VULKAN_AT_MAX_COMPUTE_WORK_GROUP_SIZE"],
     "CARD_THREADS": ["CARD_VULKAN_THREADS_LEAST"],
     "CARD_STAGING": ["CARD_VULKAN_ROW"],
@@ -146,56 +148,27 @@ NAMES_SPIRV.update({
     "piece_most": ["bytes"],
     "room": ["bytes"],
     "which": ["pieces_count"],
-    "count": ["threads"],
+    "count": ["threads", "software"],
     "made": ["module"],
 })
 
-NAMES_LISTED = pairs(
-    ("CARD_CUDA", "CARD_VULKAN"),
-    ("CARD_CUDA_GENERATION", "CARD_CUDA_REVISION"),
-    ("CARD_GENERATION", "CARD_REVISION"),
-    ("generation", "revision"),
-    ("card_cuda_names", "card_vulkan_names"),
+NAMES_CARD = pairs(
     ("CARD_PTX", "CARD_SPIRV"),
-    ("CARD_VULKAN_AT_API_VERSION", "CARD_VULKAN_AT_DEVICE_TYPE"),
-    ("CARD_VULKAN_AT_MAX_COMPUTE_WORK_GROUP_INVOCATIONS",
-     "CARD_VULKAN_AT_MAX_COMPUTE_WORK_GROUP_SIZE"),
-    ("CARD_VULKAN_TYPE_VULKAN_1_2_FEATURES", "CARD_VULKAN_TYPE_VULKAN_1_3_FEATURES"),
-    ("CARD_VULKAN_TYPE_FEATURES_2", "CARD_VULKAN_TYPE_PROPERTIES_2"),
-    ("CARD_VULKAN_SHADER_INT64", "CARD_VULKAN_BUFFER_DEVICE_ADDRESS"),
-    ("version", "kind"),
-    ("most", "along"),
-    ("products", "addresses"),
-    ("properties", "more"),
-    ("true", "false"),
-)
-NAMES_LISTED.update({
-    "CARD_VULKAN_SHADER_INTEGER_DOT_PRODUCT": ["CARD_VULKAN_SHADER_INT64"],
-    "CARD_VULKAN_AT_NON_COHERENT_ATOM_SIZE": ["CARD_VULKAN_AT_MAX_COMPUTE_WORK_GROUP_SIZE"],
-    "CARD_VULKAN_TYPE_ID_PROPERTIES": ["CARD_VULKAN_TYPE_PROPERTIES_2"],
-    "CARD_SOFTWARE": ["CARD_SPIRV"],
-    "CARD_DEVICES": ["CARD_VULKAN_FAMILIES"],
-    "features": ["addresses"],
-    "ordinal": ["devices"],
-    "count": ["card_devices_count"],
-    "step": ["version"],
-})
-
-NAMES_OFFERED = pairs(
-    ("CARD_PTX", "CARD_SPIRV"),
+    ("card_cuda_backend", "card_vulkan_backend"),
     ("CARD_BLOCKS", "CARD_THREADS"),
     ("blocks", "threads"),
     ("at", "bytes"),
     ("true", "false"),
 )
-NAMES_OFFERED.update({
+NAMES_CARD.update({
+    "CARD_SOFTWARE": ["CARD_SPIRV"],
     "CARD_PARAMETERS": ["CARD_RUNS"],
     "address": ["bytes"],
     "count": ["threads"],
 })
 
-# The mutants that change nothing, and why, part by part. First the
-# reasons that several of them share.
+# The mutants that change nothing, and why, file by file. First the reasons
+# that several of them share.
 NO_BIT = "the two have no bit in common, and either operation joins such alike"
 BY_ZERO = "a shift by no bits is none in either direction"
 LONGER = "the array is longer by what nothing reads or writes"
@@ -208,9 +181,8 @@ FRONT = ("each part before the function keeps within its room, and of the room t
 LOCKED = ("the lock is made when an entry is first built, and no test has a way to make the"
           " C library refuse it")
 POPPED = "the context that the driver takes off the thread is the one that it has just made"
-NAMED = "a name of either driver is as long as one of the other"
 
-EQUIVALENT_DECLARED = [
+EQUIVALENT_VULKAN_API = [
     ("CARD_VULKAN_PROPERTIES_BYTES = 824,", "824 -> 823",
      "the bytes are aligned to eight, so the structure is as long without the last of them,"
      " which nothing reads"),
@@ -223,10 +195,6 @@ EQUIVALENT_DECLARED = [
     ("CARD_VULKAN_MEMORY_DEVICE_LOCAL = 1u << 0,", "<< -> >>", BY_ZERO),
     ("CARD_VULKAN_USAGE_TRANSFER_SRC = 1u << 0,", "<< -> >>", BY_ZERO),
     ("CARD_VULKAN_COMMANDS_ONE_TIME_SUBMIT = 1u << 0,", "<< -> >>", BY_ZERO),
-]
-
-EQUIVALENT_KINDS = [
-    ("static atomic_uint card_kinds = CARD_PTX | CARD_SPIRV;", "| -> ^", NO_BIT),
 ]
 
 EQUIVALENT_BUILDER = [
@@ -278,17 +246,19 @@ EQUIVALENT_BUILDER = [
      "with the C library that the tests run on, a lock of zeros is one that has been made"),
     ("assert(taken == thrd_success);", "removed", LOCKED),
     ("assert(given == thrd_success);", "removed", LOCKED),
+    ("memcpy(words, module.words, module.count * sizeof module.words[0]);", "0 -> 1", SAME_SIZE),
 ]
 
-EQUIVALENT_SHARED = [
+EQUIVALENT_CUDA = [
     ("if (card_cuda.context_pop(&current) != 0) {", "current -> context", POPPED,
      "card_cuda_open"),
     ("card->context = context;", "context -> current #2", POPPED, "card_cuda_open"),
     ("for (size_t i = 0; i < count; i++) {", "count -> parameters",
      "the assert before the loop has the two equal", "card_cuda_prepare"),
+    (".names_count = sizeof card_cuda_names / sizeof card_cuda_names[0],", "0 -> 1", SAME_SIZE),
 ]
 
-EQUIVALENT_SPIRV = [
+EQUIVALENT_VULKAN = [
     ("(memory->types[i].flags & (wanted | CARD_VULKAN_MEMORY_PROTECTED)) == wanted) {",
      "| -> ^", "nothing asks for memory that is kept from the processor's side of the driver"),
     ("CARD_VULKAN_USAGE_TRANSFER_SRC | CARD_VULKAN_USAGE_TRANSFER_DST", "| -> ^", NO_BIT),
@@ -311,43 +281,29 @@ EQUIVALENT_SPIRV = [
      "a part that is copied has a byte at least, so one that begins where a piece ends fails"
      " the condition after this one"),
     ("const size_t some = bytes - done < room ? bytes - done : room;", "< -> <=", EQUAL),
-    ("info.bytes = card_code_build(code, program, name, threads) * sizeof code->words[0];",
-     "0 -> 1", SAME_SIZE),
-]
-
-EQUIVALENT_LISTED = [
-    ("void *const library = dlopen(CARD_CUDA, RTLD_NOW | RTLD_LOCAL);", "| -> ^", NO_BIT),
-    ("void *const library = dlopen(CARD_VULKAN, RTLD_NOW | RTLD_LOCAL);", "| -> ^", NO_BIT),
-    ("card_bind(library, card_cuda_names, sizeof card_cuda_names / sizeof card_cuda_names[0],",
-     "0 -> 1", SAME_SIZE),
-    ("card_bind(library, card_cuda_names, sizeof card_cuda_names / sizeof card_cuda_names[0],",
-     "card_cuda_names -> card_vulkan_names #3", NAMED),
-    ("sizeof card_vulkan_names / sizeof card_vulkan_names[0], &card_vulkan)) {", "0 -> 1",
+    (".bytes = module.count * sizeof module.words[0],", "0 -> 1", SAME_SIZE),
+    (".names_count = sizeof card_vulkan_names / sizeof card_vulkan_names[0],", "0 -> 1",
      SAME_SIZE),
-    ("sizeof card_vulkan_names / sizeof card_vulkan_names[0], &card_vulkan)) {",
-     "card_vulkan_names -> card_cuda_names #2", NAMED),
 ]
 
-EQUIVALENT_OFFERED = [
+EQUIVALENT_CARD = [
+    ("static atomic_uint card_kinds = CARD_PTX | CARD_SPIRV;", "| -> ^", NO_BIT),
+    ("void *const library = dlopen(backend->library, RTLD_NOW | RTLD_LOCAL);", "| -> ^", NO_BIT),
     ("*card = (struct card){0};", "0 -> 1",
      "a card begins with its name, whose first byte whatever opens the card writes, and a"
      " card that does not open is cleared once more", "bool card_open", 1),
-    ("memcpy(words, code->words, count * sizeof code->words[0]);", "0 -> 1", SAME_SIZE),
 ]
 
 EQUIVALENT_HEADER = [
     ("CARD_PTX = 1u << 0,", "<< -> >>", BY_ZERO),
 ]
 
-mutate.mechanical(PATH, STAGES, SUITES, {}, EQUIVALENT_DECLARED, end=DECLARED)
-mutate.mechanical(PATH, STAGES, SUITES, NAMES_KINDS, EQUIVALENT_KINDS, begin=DECLARED,
-                  end=BUILDER)
-mutate.mechanical(PATH, STAGES, SUITES, NAMES_BUILDER, EQUIVALENT_BUILDER, begin=BUILDER,
-                  end=SHARED)
-mutate.mechanical(PATH, STAGES, SUITES, NAMES_SHARED, EQUIVALENT_SHARED, begin=SHARED,
-                  end=SPIRV)
-mutate.mechanical(PATH, STAGES, SUITES, NAMES_SPIRV, EQUIVALENT_SPIRV, begin=SPIRV, end=LISTED)
-mutate.mechanical(PATH, STAGES, SUITES, NAMES_LISTED, EQUIVALENT_LISTED, begin=LISTED,
-                  end=OFFERED)
-mutate.mechanical(PATH, STAGES, SUITES, NAMES_OFFERED, EQUIVALENT_OFFERED, begin=OFFERED)
+mutate.mechanical("engine/card.c", STAGES, SUITES, NAMES_CARD, EQUIVALENT_CARD)
 mutate.mechanical("engine/card.h", STAGES, SUITES, {}, EQUIVALENT_HEADER)
+mutate.mechanical("engine/card_backend.h", STAGES, SUITES, {}, [])
+mutate.mechanical("engine/cuda/api.h", STAGES, SUITES, {}, [])
+mutate.mechanical("engine/cuda/driver.c", STAGES, SUITES, NAMES_CUDA, EQUIVALENT_CUDA)
+mutate.mechanical("engine/vulkan/api.h", STAGES, SUITES, {}, EQUIVALENT_VULKAN_API)
+mutate.mechanical("engine/vulkan/driver.c", STAGES, SUITES, NAMES_VULKAN, EQUIVALENT_VULKAN)
+mutate.mechanical("engine/vulkan/spirv.c", STAGES, SUITES, NAMES_BUILDER, EQUIVALENT_BUILDER)
+mutate.mechanical("engine/vulkan/spirv.h", STAGES, SUITES, {}, [])

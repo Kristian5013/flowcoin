@@ -5,6 +5,7 @@
 #include "engine/nvfp4.h"
 
 #include "base/cpu.h"
+#include "engine/vulkan/spirv.h"
 
 #include <assert.h>
 #include <stdbit.h>
