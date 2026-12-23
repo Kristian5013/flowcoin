@@ -16,9 +16,20 @@ floats.
 Usage: vectors.py > vectors.h
 """
 
+import os
 import struct
+import sys
 from fractions import Fraction
+from functools import cache
 from hashlib import shake_256
+
+# The key stream of ChaCha20 from the model of its own tests, which checks
+# itself against the vectors of RFC 8439. Importing it is not to leave its
+# compiled form in the tree.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+from chachapoly.vectors import chacha20_block  # noqa: E402
 
 BLOCK = 16
 GROUP = 64
@@ -82,6 +93,13 @@ def float_bits(value):
     return (value < 0) << 31 | (exponent + 127) << 23 | (count - (1 << 23))
 
 
+def float_below(value):
+    """The bits of the largest float that is at most a number, which is not
+    below zero."""
+    bits = float_bits(value)
+    return bits - 1 if float_value(bits) > value else bits
+
+
 def nearest(target, values):
     """The index of the value nearest to the target, the even one of two."""
     return min(range(len(values)), key=lambda i: (abs(values[i] - target), i % 2))
@@ -117,38 +135,160 @@ class Matrix:
             return False
         if max(self.scales, default=0) > SCALE_MAX:
             return False
-        for at in range(0, len(self.scales), GROUP // BLOCK):
-            exponents = [scale_exponent(byte) for byte in self.scales[at:at + GROUP // BLOCK]
-                         if byte != 0]
-            if exponents and max(exponents) - min(exponents) > 1:
+        return all(together(self.scales[at:at + GROUP // BLOCK])
+                   for at in range(0, len(self.scales), GROUP // BLOCK))
+
+    def scale(self, row, block):
+        return self.scales[row * (self.length // BLOCK) + block]
+
+    def transposable(self):
+        """What nvfp4_transposable is to return."""
+        if not self.valid() or self.rows % GROUP != 0 or self.rows > LENGTH_MAX:
+            return False
+        blocks = self.length // BLOCK
+        for row in range(self.rows):
+            first = row - row % BLOCK
+            if any(self.scale(row, block) != self.scale(first, block) for block in range(blocks)):
                 return False
-        return True
+        return all(together([self.scale(row + BLOCK * part, block)
+                             for part in range(GROUP // BLOCK)])
+                   for row in range(0, self.rows, GROUP) for block in range(blocks))
+
+    def transposed(self):
+        """The matrix that nvfp4_transpose is to write: the element i of
+        vector j as the element j of vector i, under the scale that it has."""
+        assert self.transposable()
+        codes = [self.code(j * self.length + i) for i in range(self.length)
+                 for j in range(self.rows)]
+        scales = [self.scale(BLOCK * block, i // BLOCK) for i in range(self.length)
+                  for block in range(self.rows // BLOCK)]
+        result = Matrix(self.length, self.rows, self.exponent, scales, packed(codes))
+        # The same values, which is what the words promise.
+        mine, theirs = self.values(), result.values()
+        assert all(theirs[i * self.rows + j] == mine[j * self.length + i]
+                   for i in range(self.length) for j in range(self.rows))
+        return result
+
+
+def together(scales):
+    """Whether scales lie as close together as those of a group."""
+    exponents = [scale_exponent(byte) for byte in scales if byte != 0]
+    return not exponents or max(exponents) - min(exponents) <= 1
+
+
+def gathered(scales):
+    """Scales brought together: one too far below the largest is raised to
+    the smallest that is not."""
+    highest = max((scale_exponent(byte) for byte in scales if byte != 0), default=1)
+    return [(highest - 1) << 3 if byte != 0 and scale_exponent(byte) < highest - 1 else byte
+            for byte in scales]
+
+
+def packed(codes):
+    return [codes[i] | codes[i + 1] << 4 for i in range(0, len(codes), 2)]
+
+
+def exponent_of(numbers):
+    """The exponent of a matrix of the given numbers."""
+    largest = max((abs(number) for number in numbers), default=Fraction(0))
+    return next((e for e in range(EXPONENT_MIN, EXPONENT_MAX)
+                 if 6 * 448 * power(e) >= largest), EXPONENT_MAX)
+
+
+def signed(code, bits):
+    return code | 8 if code != 0 and bits >> 31 else code
 
 
 def quantize(floats, rows, length):
     """The matrix that nvfp4_quantize is to write for floats given by their bits."""
     assert len(floats) == rows * length
     numbers = [float_value(bits) for bits in floats]
-    largest = max((abs(number) for number in numbers), default=Fraction(0))
-    exponent = next((e for e in range(EXPONENT_MIN, EXPONENT_MAX)
-                     if 6 * 448 * power(e) >= largest), EXPONENT_MAX)
+    exponent = exponent_of(numbers)
     scales, codes = [], []
     for at in range(0, len(numbers), GROUP):
         group = []
         for block in range(at, at + GROUP, BLOCK):
             sixth = max(abs(number) for number in numbers[block:block + BLOCK]) / 6
             group.append(nearest(sixth / power(exponent), SCALES))
-        highest = max((scale_exponent(byte) for byte in group if byte != 0), default=1)
-        group = [(highest - 1) << 3 if byte != 0 and scale_exponent(byte) < highest - 1 else byte
-                 for byte in group]
+        group = gathered(group)
         scales += group
         for i in range(at, at + GROUP):
             unit = SCALES[group[(i - at) // BLOCK]] * power(exponent)
             code = nearest(abs(numbers[i]) / unit, ELEMENTS) if unit != 0 else 0
-            codes.append(code | 8 if code != 0 and floats[i] >> 31 else code)
-    elements = [codes[i] | codes[i + 1] << 4 for i in range(0, len(codes), 2)]
-    matrix = Matrix(rows, length, exponent, scales, elements)
+            codes.append(signed(code, floats[i]))
+    matrix = Matrix(rows, length, exponent, scales, packed(codes))
     assert matrix.valid()
+    return matrix
+
+
+@cache
+def drawn_r(key, number, row, length):
+    """The numbers r of the elements of a vector for nvfp4_quantize_random."""
+    nonce = number.to_bytes(8, "little") + row.to_bytes(4, "little")
+    data = b"".join(chacha20_block(key, block, nonce) for block in range(length // 16))
+    return [int.from_bytes(data[4 * i:4 * i + 4], "little") >> 8 for i in range(length)]
+
+
+def quantize_random(floats, rows, length, key, number):
+    """The matrix that nvfp4_quantize_random is to write."""
+    assert len(floats) == rows * length and rows <= 1 << 32
+    numbers = [float_value(bits) for bits in floats]
+    exponent = exponent_of(numbers)
+    scales, codes = [], []
+    for row in range(rows):
+        r = drawn_r(key, number, row, length)
+        for at in range(0, length, GROUP):
+            first = row * length + at
+            group = []
+            for block in range(first, first + GROUP, BLOCK):
+                sixth = max(abs(x) for x in numbers[block:block + BLOCK]) / 6 / power(exponent)
+                group.append(next((byte for byte in range(SCALE_MAX + 1)
+                                   if SCALES[byte] >= sixth), SCALE_MAX))
+            group = gathered(group)
+            scales += group
+            for i in range(GROUP):
+                unit = SCALES[group[i // BLOCK]] * power(exponent)
+                code = 0
+                if unit != 0:
+                    magnitude = abs(numbers[first + i]) / unit
+                    if magnitude >= 6:
+                        code = 7
+                    else:
+                        low = max(c for c in range(8) if ELEMENTS[c] <= magnitude)
+                        way = (magnitude - ELEMENTS[low]) / (ELEMENTS[low + 1] - ELEMENTS[low])
+                        code = low + 1 if Fraction(r[at + i], 1 << 24) < way else low
+                codes.append(signed(code, floats[first + i]))
+    matrix = Matrix(rows, length, exponent, scales, packed(codes))
+    assert matrix.valid()
+    return matrix
+
+
+def quantize_transposable(floats, rows, length):
+    """The matrix that nvfp4_quantize_transposable is to write."""
+    assert len(floats) == rows * length and rows % GROUP == 0 and rows <= LENGTH_MAX
+    numbers = [float_value(bits) for bits in floats]
+    exponent = exponent_of(numbers)
+    scales = [0] * (rows * length // BLOCK)
+    codes = [0] * (rows * length)
+    for row in range(0, rows, GROUP):
+        for at in range(0, length, GROUP):
+            sixteen = []
+            for first in range(row, row + GROUP, BLOCK):
+                for block in range(at, at + GROUP, BLOCK):
+                    sixth = max(abs(numbers[i * length + j]) for i in range(first, first + BLOCK)
+                                for j in range(block, block + BLOCK)) / 6
+                    sixteen.append(nearest(sixth / power(exponent), SCALES))
+            sixteen = gathered(sixteen)
+            for i in range(row, row + GROUP):
+                for j in range(at, at + GROUP):
+                    byte = sixteen[GROUP // BLOCK * ((i - row) // BLOCK) + (j - at) // BLOCK]
+                    unit = SCALES[byte] * power(exponent)
+                    here = i * length + j
+                    code = nearest(abs(numbers[here]) / unit, ELEMENTS) if unit != 0 else 0
+                    scales[i * (length // BLOCK) + j // BLOCK] = byte
+                    codes[here] = signed(code, floats[here])
+    matrix = Matrix(rows, length, exponent, scales, packed(codes))
+    assert matrix.transposable()
     return matrix
 
 
@@ -412,6 +552,231 @@ DRAWN = [
     (8, 2, 64, 0, 1, 128),
 ]
 
+# Random rounding.
+
+# The key of the cases that name no other, another one, and a number whose
+# bytes all differ.
+KEY = bytes(range(32))
+KEYS = [KEY, bytes(255 - i for i in range(32))]
+NUMBER = 0x0807060504030201
+
+# The floats of a group that are not the first of a block.
+OTHERS = GROUP - GROUP // BLOCK
+
+
+def on_line(unit, low, r, side):
+    """The bits of a float at the line that r draws between the values `low`
+    and `low + 1` of an element, where `unit` is the scale times 2^exponent:
+    the largest float that is not beyond the line, which is taken down, and
+    with `side` the float above it."""
+    line = unit * (ELEMENTS[low] + (ELEMENTS[low + 1] - ELEMENTS[low]) * Fraction(r, 1 << 24))
+    return float_below(line) + side
+
+
+def lined_group(unit, r, at):
+    """A group that begins at place `at` of a vector whose numbers are r.
+    Each of its four blocks begins with six times a scale, which is `unit`
+    with the exponent of the matrix. Of the other sixty floats of the
+    group, in their order, float k below 56 lies at the line of its place
+    between the values k % 28 // 4 and the next: it is the largest float
+    that is not beyond the line if k % 4 is below two and the float above
+    that one if not, and its sign is set if k is odd. The last four are
+    zeros."""
+    others = []
+    for k in range(OTHERS):
+        place = at + BLOCK * (k // (BLOCK - 1)) + 1 + k % (BLOCK - 1)
+        bits = on_line(unit, k % 28 // 4, r[place], k % 4 // 2) if k < 56 else 0
+        others.append((k % 2) << 31 | bits if k < 56 else 0)
+    floats = []
+    for block in range(GROUP // BLOCK):
+        floats += [bits_of(6 * unit)] + others[(BLOCK - 1) * block:(BLOCK - 1) * (block + 1)]
+    return floats
+
+
+def swept_random_scales(exponent):
+    """A group for every scale that is not zero. Each of its first three
+    blocks begins with a float and holds zeros after it: six times the scale
+    is the float of the second block, the float below it that of the first
+    and the float above it that of the third. Under the largest scale the
+    third block holds zeros: the float above would be beyond the exponent of
+    the matrix. The fourth block holds zeros."""
+    floats = pin(exponent)
+    for byte in range(1, SCALE_MAX + 1):
+        line = bits_of(6 * SCALES[byte] * power(exponent))
+        for near in (-1, 0, 1):
+            above = near == 1 and byte == SCALE_MAX
+            floats += [0 if above else line + near] + [0] * (BLOCK - 1)
+        floats += [0] * BLOCK
+    return floats
+
+
+def swept_random_elements(exponent):
+    """A group for every scale that is not zero, as lined_group() makes it
+    with the numbers of the first vector under KEY and NUMBER."""
+    r = drawn_r(KEY, NUMBER, 0, GROUP * (1 + SCALE_MAX))
+    floats = pin(exponent)
+    for byte in range(1, SCALE_MAX + 1):
+        floats += lined_group(SCALES[byte] * power(exponent), r, len(floats))
+    return floats
+
+
+RANDOM_SWEEPS = [swept_random_scales, swept_random_elements]
+
+# Numbers under which an element of the first vector draws the r that is
+# named, under KEY, and the place of that element. They were searched for,
+# and the model checks them.
+R_ZERO = [(337050, 44), (939789, 48), (1063262, 58)]
+R_ONE = (275490, 58)
+R_MOST = (1070156, 0)
+
+
+def beside(place, largest, bits):
+    """A group of zeros but for one float at a place, and for the largest of
+    the block of that place, which is its first float or its second."""
+    floats = [0] * GROUP
+    first = place - place % BLOCK
+    floats[first + 1 if place == first else first] = bits_of(largest)
+    floats[place] = bits
+    return floats
+
+
+def random_cases():
+    """Floats placed by hand for nvfp4_quantize_random: name, key, number,
+    vectors, length and floats."""
+    cases = []
+    top = 6 * 448
+
+    # Under a scale whose half is a power of two, 128, so that many of the
+    # lines are floats, and under the largest scale. Six times either scale
+    # gives the matrix the exponent zero.
+    r = drawn_r(KEY, NUMBER, 0, GROUP)
+    cases.append(("the lines between the values, under a scale that is a power of two",
+                  KEY, NUMBER, 1, GROUP, lined_group(Fraction(256), r, 0)))
+    cases.append(("the lines between the values, under the largest scale",
+                  KEY, NUMBER, 1, GROUP, lined_group(Fraction(448), r, 0)))
+
+    # A block whose floats suit a scale five exponents below that of the
+    # block before it: it is raised to the scale 128, half of which is 64,
+    # the first value above zero. Its floats lie on the lines of their
+    # places between zero and that value, which are floats, and right above
+    # them. After it a block of zeros, and a block of one float that is far
+    # below everything.
+    floats = [bits_of(top)] + [0] * (BLOCK - 1)
+    floats += [(k % 4 // 2) << 31 | on_line(Fraction(128), 0, r[BLOCK + k], k % 2)
+               for k in range(BLOCK)]
+    floats += [0] * BLOCK + [0] * 5 + [bits_of(power(-100))] + [0] * 10
+    cases.append(("blocks that are raised", KEY, NUMBER, 1, GROUP, floats))
+
+    # An r of zero is less than any way at all: whatever lies above a value
+    # goes to the next one, and the least float that there is becomes half
+    # of the largest scale. What is a value stays one, a zero among them.
+    for number, place in R_ZERO:
+        assert drawn_r(KEY, number, 0, GROUP)[place] == 0
+    number, place = R_ZERO[0]
+    cases.append(("r is zero: the least float goes up", KEY, number, 1, GROUP,
+                  beside(place, top, 0x00000001)))
+    cases.append(("r is zero: the float above a value goes up", KEY, number, 1, GROUP,
+                  beside(place, top, bits_of(2 * 448) + 1)))
+    number, place = R_ZERO[1]
+    cases.append(("r is zero: a zero stays", KEY, number, 1, GROUP,
+                  beside(place, top, 0x80000000)))
+    number, place = R_ZERO[2]
+    cases.append(("r is zero: a value stays", KEY, number, 1, GROUP,
+                  beside(place, top, 1 << 31 | bits_of(2 * 448))))
+
+    # An r of one: the line is the 2^24th part of the way, 2^-17 between
+    # zero and 128. The float on it stays, the float above it goes up.
+    number, place = R_ONE
+    assert drawn_r(KEY, number, 0, GROUP)[place] == 1
+    cases.append(("r is one: the float on the line stays", KEY, number, 1, GROUP,
+                  beside(place, 6 * 256, bits_of(power(-17)))))
+    cases.append(("r is one: the float above the line goes up", KEY, number, 1, GROUP,
+                  beside(place, 6 * 256, bits_of(power(-17)) + 1)))
+
+    # The largest r: no float below a value goes up to it. The float below
+    # 128 is 1 - 2^-24 of the way to it, which is r / 2^24 and no more.
+    number, place = R_MOST
+    assert drawn_r(KEY, number, 0, GROUP)[place] == (1 << 24) - 1
+    cases.append(("r is the largest: the float below a value stays below", KEY, number, 1,
+                  GROUP, beside(place, 6 * 256, bits_of(128) - 1)))
+
+    # The floats of nvfp4_quantize() at the limits of the format and beyond
+    # them, and its zeros.
+    for name, rows, length, floats in made_cases()[2:]:
+        cases.append((name, KEY, NUMBER, rows, length, floats))
+    return cases
+
+
+# Drawn floats for random rounding: the number of the floats, vectors,
+# length and the three parameters of drawn_floats, then the place of the key
+# in KEYS and the number. Among them more vectors than a byte counts, a
+# length that takes the key stream in pieces with a rest, and the longest
+# vector, most of it zeros.
+RANDOM_DRAWN = [
+    (1, 1, 64, 124, 4, 0, 0, 0),
+    (2, 3, 128, 121, 8, 16, 0, 1),
+    (3, 2, 256, 100, 50, 32, 1, NUMBER),
+    (4, 5, 192, 60, 16, 8, 0, (1 << 64) - 1),
+    (5, 2, 192, 160, 24, 8, 1, 1 << 63),
+    (6, 4, 128, 0, 255, 4, 0, NUMBER),
+    (7, 1, 4096, 110, 30, 100, 1, 0x0102030405060708),
+    (8, 2, 64, 0, 1, 128, 0, 2),
+    (9, 300, 64, 118, 12, 8, 0, 3),
+    (10, 3, 2112, 110, 40, 16, 1, 4),
+    (11, 1, LENGTH_MAX, 100, 40, 250, 0, 5),
+]
+
+
+# Transposable matrices.
+
+def placed(rows, length, places):
+    """The floats of a matrix that is zero but at the given places: vector,
+    element and bits of each."""
+    floats = [0] * (rows * length)
+    for row, column, bits in places:
+        floats[row * length + column] = bits
+    return floats
+
+
+def placed_cases():
+    """Floats placed by hand for nvfp4_quantize_transposable: name, vectors,
+    length and the places that are not zero."""
+    top = bits_of(6 * 448)
+    cases = [("one float, which gives sixteen vectors a scale", 64, 64, [(21, 37, top)])]
+
+    # The largest float of sixteen blocks below each other lies in one
+    # vector, on the middle between two scales, and floats of other vectors
+    # lie on the middles between the elements under the scale that it gets,
+    # which is 128: the middle between the scales 128 and 144 goes to the
+    # even byte. In another sixteen vectors the middle between 240 and 256.
+    places = [(0, 0, top), (31, 79, bits_of(6 * 136)), (48, 127, bits_of(6 * 248))]
+    places += [(16 + i, 64 + i, (i % 2) << 31 | bits_of(32 * quarter))
+               for i, quarter in enumerate(QUARTERS)]
+    cases.append(("middles, in other vectors than the largest float of the blocks", 64, 128,
+                  places))
+
+    # Floats that suit the scale 2.25. In the 64 vectors that hold the
+    # largest scale they are raised to 128, of which 32 is the middle below
+    # the first value; in the next 64 vectors nothing raises them.
+    low = bits_of(Fraction(27, 2))
+    cases.append(("blocks that are raised by the scales of other vectors", 128, 64,
+                  [(0, 0, top), (50, 60, low), (51, 61, bits_of(32)), (52, 62, bits_of(33)),
+                   (70, 5, low), (79, 15, 1 << 31 | bits_of(9))]))
+    return cases
+
+
+# Drawn floats for transposable matrices: number, vectors, length and the
+# three parameters of drawn_floats.
+TRANSPOSABLE_DRAWN = [
+    (21, 64, 64, 124, 4, 0),
+    (22, 64, 192, 121, 8, 16),
+    (23, 128, 64, 100, 50, 32),
+    (24, 192, 128, 60, 16, 8),
+    (25, 64, 128, 0, 255, 4),
+    (26, 128, 256, 160, 24, 8),
+    (27, 64, 1024, 110, 30, 100),
+]
+
 # Drawn matrices: number, vectors, length.
 MATRICES = [
     (1, 1, 64),
@@ -612,6 +977,174 @@ static const struct nvfp4_swept nvfp4_swept[] = {""")
 static const char nvfp4_swept_exponents[] =
     "{digest(swept_exponents())}";
 """)
+
+    out.append("""// Random rounding. Floats that were placed by hand, by their bits, for
+// nvfp4_quantize_random() under a key, which is given in hex, and a number,
+// and the matrix that they are to become.
+struct nvfp4_random_made {
+    const char *name;
+    const char *key;
+    uint64_t number;
+    size_t rows;
+    size_t length;
+    const uint32_t *floats;
+    int exponent;
+    const char *scales;
+    const char *elements;
+};
+""")
+    shared = {tuple(floats): index for index, (name, rows, length, floats) in enumerate(made)}
+    lines = []
+    for index, (name, key, number, rows, length, floats) in enumerate(random_cases()):
+        array = f"nvfp4_random_floats_{index}"
+        if tuple(floats) in shared:
+            array = f"nvfp4_made_floats_{shared[tuple(floats)]}"
+        else:
+            out.append(f"static const uint32_t {array}[] = {{")
+            for i in range(0, len(floats), 8):
+                out.append("    " + " ".join(f"0x{bits:08x}," for bits in floats[i:i + 8]))
+            out.append("};\n")
+        matrix = quantize_random(floats, rows, length, key, number)
+        lines.append(f'    {{"{name}",')
+        lines.append(f'     "{key.hex()}",')
+        lines.append(f"     UINT64_C({number}), {rows}, {length}, {array}, {matrix.exponent},")
+        lines.append(hex_lines(matrix.scales, "     ") + ",")
+        lines.append(hex_lines(matrix.elements, "     ") + "},")
+    out.append("static const struct nvfp4_random_made nvfp4_random_made[] = {")
+    out += lines
+    out.append("};\n")
+
+    out.append("""// Floats that the test draws as for nvfp4_drawn, from the byte `floats`, for
+// nvfp4_quantize_random() under a key and a number.
+struct nvfp4_random_drawn {
+    uint8_t floats;
+    size_t rows;
+    size_t length;
+    uint8_t low;
+    uint8_t span;
+    uint8_t zeros;
+    const char *key;
+    uint64_t number;
+    int exponent;
+    const char *scales;
+    const char *elements;
+};
+
+static const struct nvfp4_random_drawn nvfp4_random_drawn[] = {""")
+    for floats, rows, length, low, span, zeros, key, number in RANDOM_DRAWN:
+        matrix = quantize_random(drawn_floats(floats, rows * length, low, span, zeros), rows,
+                                 length, KEYS[key], number)
+        out.append(f"    {{{floats}, {rows}, {length}, {low}, {span}, {zeros},")
+        out.append(f'     "{KEYS[key].hex()}",')
+        out.append(f"     UINT64_C({number}), {matrix.exponent},")
+        out.append(f'     "{digest(matrix.scales)}",')
+        out.append(f'     "{digest(matrix.elements)}"}},')
+    out.append("};\n")
+
+    out.append(f"""// Floats on the lines that random rounding draws, in a matrix of one vector
+// whose first group holds the largest value of the format at an exponent and
+// zeros, as above. The numbers r of its elements are those that nvfp4.h
+// gives the first vector under the key of the bytes 0 to 31 and the number
+// 0x{NUMBER:016x}. The groups after the first are of one of two kinds:
+//
+// At scales: a group for every scale from the byte 1 on. Each of its first
+// three blocks begins with a float and holds zeros after it: six times the
+// scale is the float of the second block, the float below it that of the
+// first and the float above it that of the third. Under the largest scale
+// the third block holds zeros: the float above would be beyond the exponent
+// of the matrix. The fourth block holds zeros.
+//
+// At elements: a group for every scale from the byte 1 on. Each of its four
+// blocks begins with six times the scale. Of the other sixty floats of the
+// group, in their order, the last four are zeros, and float k of the first
+// 56 lies at the line that the r of its place draws between two values that
+// follow each other, the lower of them the value k % 28 / 4 of the eight:
+// the line is the lower value and r / 2^24 of the way to the upper one. The
+// float is the largest that is not beyond the line if k % 4 is below two,
+// and the float above that one if not, and its sign is set if k is odd.
+//
+// The scales and the elements of the two matrices are given by their
+// SHAKE256 of 32 bytes. They are the same at every exponent that a matrix
+// has, and the test makes the matrices at each.
+static const struct nvfp4_swept nvfp4_random_swept[] = {{""")
+    for sweep in RANDOM_SWEEPS:
+        digests = set()
+        for exponent in SWEPT:
+            floats = sweep(exponent)
+            matrix = quantize_random(floats, 1, len(floats), KEY, NUMBER)
+            assert matrix.exponent == exponent
+            digests.add((digest(matrix.scales), digest(matrix.elements)))
+        assert len(digests) == 1
+        out.append('    {"%s",\n     "%s"},' % digests.pop())
+    out.append("};\n")
+
+    out.append("""// Transposable matrices. Floats that were placed by hand for
+// nvfp4_quantize_transposable(): a matrix of zeros but for the floats at the
+// given places, each a vector, an element of it and the bits. The scales
+// and the elements that they are to become are given by their SHAKE256 of
+// 32 bytes.
+struct nvfp4_placed {
+    size_t row;
+    size_t column;
+    uint32_t bits;
+};
+
+struct nvfp4_transposable_made {
+    const char *name;
+    size_t rows;
+    size_t length;
+    const struct nvfp4_placed *places;
+    size_t count;
+    int exponent;
+    const char *scales;
+    const char *elements;
+};
+""")
+    lines = []
+    for index, (name, rows, length, places) in enumerate(placed_cases()):
+        out.append(f"static const struct nvfp4_placed nvfp4_placed_{index}[] = {{")
+        for i in range(0, len(places), 4):
+            out.append("    " + " ".join(f"{{{row}, {column}, 0x{bits:08x}}},"
+                                         for row, column, bits in places[i:i + 4]))
+        out.append("};\n")
+        matrix = quantize_transposable(placed(rows, length, places), rows, length)
+        lines.append(f'    {{"{name}",')
+        lines.append(f"     {rows}, {length}, nvfp4_placed_{index}, {len(places)}, "
+                     f"{matrix.exponent},")
+        lines.append(f'     "{digest(matrix.scales)}",')
+        lines.append(f'     "{digest(matrix.elements)}"}},')
+    out.append("static const struct nvfp4_transposable_made nvfp4_transposable_made[] = {")
+    out += lines
+    out.append("};\n")
+
+    out.append("""// Floats that the test draws as for nvfp4_drawn, for
+// nvfp4_quantize_transposable(): what they become, and what nvfp4_transpose()
+// makes of that, each by the SHAKE256 of 32 bytes of its scales and of its
+// elements.
+struct nvfp4_transposable_drawn {
+    uint8_t number;
+    size_t rows;
+    size_t length;
+    uint8_t low;
+    uint8_t span;
+    uint8_t zeros;
+    int exponent;
+    const char *scales;
+    const char *elements;
+    const char *transpose_scales;
+    const char *transpose_elements;
+};
+
+static const struct nvfp4_transposable_drawn nvfp4_transposable_drawn[] = {""")
+    for number, rows, length, low, span, zeros in TRANSPOSABLE_DRAWN:
+        matrix = quantize_transposable(drawn_floats(number, rows * length, low, span, zeros),
+                                       rows, length)
+        transpose = matrix.transposed()
+        out.append(f"    {{{number}, {rows}, {length}, {low}, {span}, {zeros}, {matrix.exponent},")
+        for data in (matrix.scales, matrix.elements, transpose.scales, transpose.elements):
+            end = "}," if data is transpose.elements else ","
+            out.append(f'     "{digest(data)}"{end}')
+    out.append("};\n")
 
     out.append("""// Matrices that the test draws as the script did, from SHAKE256 over
 // "FlowCoin nvfp4 test matrix" and the byte `number`. The first byte b gives

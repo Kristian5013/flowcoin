@@ -10,6 +10,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 // What nvfp4.c and nvfp4_card.c share with the back ends of the module: the
 // parts of the format that every back end needs, and what each of them
@@ -69,7 +70,8 @@ enum : int { NVFP4_SUM_EXPONENT = -20 };
 }
 
 // The scale of a block whose largest magnitude is given, in a matrix of
-// the given exponent: the one nearest to a sixth of the magnitude.
+// the given exponent: the one nearest to a sixth of the magnitude, or with
+// `above` the smallest that is no less than the sixth.
 //
 // The scales with one exponent are the numbers 8 to 15 times a power of
 // two, and those with the next exponent go on from 16 times that power. So
@@ -79,7 +81,8 @@ enum : int { NVFP4_SUM_EXPONENT = -20 };
 // the next exponent as well, so the even number gives the even byte. The
 // scales with the two lowest exponents are the numbers 0 to 15 times one
 // power of two.
-[[gnu::always_inline]] static inline uint8_t nvfp4_scale(uint32_t largest, int exponent)
+[[gnu::always_inline]] static inline uint8_t nvfp4_scale(uint32_t largest, int exponent,
+                                                         bool above)
 {
     const int field = (int)(largest >> 23);
     const uint32_t mantissa = (largest & 0x7fffff) | 0x800000;
@@ -98,11 +101,12 @@ enum : int { NVFP4_SUM_EXPONENT = -20 };
     // A sixth of the magnitude over that power of two is mantissa / (3 *
     // 2^shift), and the shift is 18 or 19 unless the scale exponent was
     // raised to the lowest. Then the shift is larger: from 24 on the
-    // quotient is below a half, and the scale is zero.
+    // quotient is below a half, and the scale is zero, or the smallest
+    // there is if it is to be above a magnitude that is not zero.
     const int shift = scale_exponent + exponent - field + 141;
 
     if (shift > 23) {
-        return 0;
+        return above && largest != 0 ? 1 : 0;
     }
     const uint32_t whole = mantissa >> shift;
     const uint32_t floor = whole / 3;
@@ -111,30 +115,30 @@ enum : int { NVFP4_SUM_EXPONENT = -20 };
     const uint32_t half = UINT32_C(3) << (shift - 1);
     // Up from more than half of the divisor, and from half of it to an
     // even number: written without a jump, which a processor could not
-    // foresee.
-    const uint32_t number = floor + (rest + floor % 2 > half ? 1 : 0);
+    // foresee. Or up from anything that is left.
+    const uint32_t number = floor + ((above ? rest != 0 : rest + floor % 2 > half) ? 1 : 0);
     const uint32_t byte = (uint32_t)(scale_exponent - 1) * 8 + number;
 
     // A magnitude beyond the largest scale gets the largest.
     return byte > NVFP4_SCALE_MAX ? NVFP4_SCALE_MAX : (uint8_t)byte;
 }
 
-// Brings the scales of a group together: a scale more than an exponent
-// below the largest of the group becomes the smallest with the exponent
-// below it, the mantissa bits zero.
-[[gnu::always_inline]] static inline void nvfp4_gather(
-    uint8_t scales[static NVFP4_GROUP / NVFP4_BLOCK])
+// Brings scales together, the four of a group or the sixteen that 64
+// vectors have for one: a scale more than an exponent below the largest of
+// them becomes the smallest with the exponent below it, the mantissa bits
+// zero.
+[[gnu::always_inline]] static inline void nvfp4_gather(uint8_t *scales, size_t count)
 {
     int highest = 1;
 
-    // The highest exponent of the group. A scale of zero comes with the
+    // The highest exponent among them. A scale of zero comes with the
     // lowest, which is above none.
-    for (size_t block = 0; block < NVFP4_GROUP / NVFP4_BLOCK; block++) {
+    for (size_t block = 0; block < count; block++) {
         const int exponent = nvfp4_scale_exponent(scales[block]);
 
         highest = exponent > highest ? exponent : highest;
     }
-    for (size_t block = 0; block < NVFP4_GROUP / NVFP4_BLOCK; block++) {
+    for (size_t block = 0; block < count; block++) {
         if (scales[block] != 0 && nvfp4_scale_exponent(scales[block]) < highest - 1) {
             scales[block] = (uint8_t)((highest - 1) << 3);
         }
@@ -187,6 +191,25 @@ struct nvfp4_limits {
     };
 }
 
+enum : size_t {
+    // The sixteens of vectors in the 64 whose scales lie together in a
+    // transposable matrix, and the scales that they have for one group.
+    NVFP4_SIXTEENS = NVFP4_GROUP / NVFP4_BLOCK,
+    NVFP4_SQUARE = NVFP4_SIXTEENS * (NVFP4_GROUP / NVFP4_BLOCK),
+};
+
+// The scales of 64 vectors for one group go to each of the vectors, which
+// take those of their sixteen.
+[[gnu::always_inline]] static inline void nvfp4_spread(struct nvfp4 *matrix, size_t row,
+                                                       size_t at,
+                                                       const uint8_t scales[static NVFP4_SQUARE])
+{
+    for (size_t i = 0; i < NVFP4_GROUP; i++) {
+        memcpy(matrix->scales + nvfp4_scales_bytes(row + i, matrix->length) + at / NVFP4_BLOCK,
+               scales + NVFP4_GROUP / NVFP4_BLOCK * (i / NVFP4_BLOCK), NVFP4_GROUP / NVFP4_BLOCK);
+    }
+}
+
 // The vectors of each matrix that are multiplied with each other at a time:
 // the sums of a tile are complete before the next is begun, so a product
 // needs no memory but the stack.
@@ -199,6 +222,8 @@ struct nvfp4_backend {
     bool (*scales_valid)(const uint8_t *scales, size_t groups);
     // nvfp4_quantize(), once it has looked at the sizes.
     void (*quantize)(struct nvfp4 *matrix, const float *values);
+    // nvfp4_quantize_transposable(), likewise.
+    void (*quantize_transposable)(struct nvfp4 *matrix, const float *values);
     // Adds to the sums of a tile what the vectors from a_row and from
     // b_row on contribute: sums[NVFP4_TILE * i + j] is that of vector
     // a_row + i with vector b_row + j.

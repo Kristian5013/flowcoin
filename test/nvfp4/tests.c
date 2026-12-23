@@ -6,6 +6,7 @@
 
 #include "base/bytes.h"
 #include "base/cpu.h"
+#include "crypto/chachapoly.h"
 #include "crypto/keccak.h"
 #include "test/check.h"
 #include "test/nvfp4/vectors.h"
@@ -13,6 +14,7 @@
 
 #include <assert.h>
 #include <limits.h>
+#include <stdbit.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +22,7 @@
 // The numbers of the format.
 static_assert(NVFP4_BLOCK == 16 && NVFP4_GROUP == 64 && NVFP4_LENGTH_MAX == 524288);
 static_assert(NVFP4_EXPONENT_MIN == -48 && NVFP4_EXPONENT_MAX == 40 && NVFP4_SCALE_MAX == 126);
+static_assert(NVFP4_KEY_BYTES == 32);
 
 enum : size_t {
     // The elements of the largest matrix of the tests: two of the longest
@@ -31,8 +34,11 @@ enum : size_t {
     // that hold UNWRITTEN before the call, and an array of floats or of
     // integers by as many of those, each of them UNWRITTEN in every byte.
     GUARD = 64,
-    // The bytes that a matrix or a list of floats is drawn from.
-    STREAM_MAX = 1 + 5 * (ELEMENTS_MAX / NVFP4_GROUP) + ELEMENTS_MAX / 2,
+    // The bytes that a matrix or a list of floats is drawn from: five for
+    // each float of the longest vector.
+    STREAM_MAX = 5 * NVFP4_LENGTH_MAX,
+    // The most floats of a matrix that is set against its transpose.
+    TURNED_MAX = 65536,
     DIGEST_LEN = 32,
 };
 
@@ -49,6 +55,7 @@ struct slot {
 
 static struct slot first;
 static struct slot second;
+static struct slot third;
 // At a multiple of the size of any vector register, so that the float
 // after the first is at none.
 static alignas(64) float floats[ELEMENTS_MAX + GUARD];
@@ -56,6 +63,10 @@ static int64_t sums[ROWS_MAX * ROWS_MAX + GUARD];
 static int64_t sums_again[ROWS_MAX * ROWS_MAX + GUARD];
 static float product[ROWS_MAX * ROWS_MAX + GUARD];
 static uint8_t stream[STREAM_MAX];
+static float values_of[TURNED_MAX];
+static float values_across[TURNED_MAX];
+
+static_assert(STREAM_MAX >= 1 + 5 * (ELEMENTS_MAX / NVFP4_GROUP) + ELEMENTS_MAX / 2);
 
 static float float_of(uint32_t bits)
 {
@@ -110,6 +121,41 @@ static struct nvfp4 *quantize_checked(struct slot *slot, size_t rows, size_t len
     CHECK(guards_hold(slot));
     CHECK(nvfp4_valid(matrix));
     return matrix;
+}
+
+// The same for nvfp4_quantize_random and for nvfp4_quantize_transposable,
+// whose result is transposable as well.
+static struct nvfp4 *random_checked(struct slot *slot, size_t rows, size_t length,
+                                    const float *values,
+                                    const uint8_t key[static NVFP4_KEY_BYTES], uint64_t number)
+{
+    struct nvfp4 *const matrix = shape(slot, rows, length);
+
+    matrix->exponent = NVFP4_EXPONENT_MAX + 1;
+    nvfp4_quantize_random(matrix, values, key, number);
+    CHECK(guards_hold(slot));
+    CHECK(nvfp4_valid(matrix));
+    return matrix;
+}
+
+static struct nvfp4 *transposable_checked(struct slot *slot, size_t rows, size_t length,
+                                          const float *values)
+{
+    struct nvfp4 *const matrix = shape(slot, rows, length);
+
+    matrix->exponent = NVFP4_EXPONENT_MAX + 1;
+    nvfp4_quantize_transposable(matrix, values);
+    CHECK(guards_hold(slot));
+    CHECK(nvfp4_transposable(matrix));
+    return matrix;
+}
+
+// Whether two matrices are the same.
+static bool same_matrix(const struct nvfp4 *a, const struct nvfp4 *b)
+{
+    return a->rows == b->rows && a->length == b->length && a->exponent == b->exponent &&
+           memcmp(a->scales, b->scales, nvfp4_scales_bytes(a->rows, a->length)) == 0 &&
+           memcmp(a->elements, b->elements, nvfp4_elements_bytes(a->rows, a->length)) == 0;
 }
 
 // The two products, with a check that they wrote what they were to and no
@@ -490,6 +536,461 @@ static void test_swept(void)
     check_digest(&sponge, nvfp4_swept_exponents);
 }
 
+// Random rounding of floats that were placed by hand: on the lines that the
+// numbers r of their places draw and right above them, with an r that is
+// zero, one and the largest there is, and beyond the limits of the format.
+static void test_random_made(void)
+{
+    for (size_t c = 0; c < COUNT(nvfp4_random_made); c++) {
+        const struct nvfp4_random_made *const made = &nvfp4_random_made[c];
+        const size_t count = made->rows * made->length;
+        uint8_t key[NVFP4_KEY_BYTES];
+        uint8_t expected[1024];
+
+        CHECK(unhex(key, sizeof key, made->key) == sizeof key);
+        for (size_t i = 0; i < count; i++) {
+            floats[i] = float_of(made->floats[i]);
+        }
+        const struct nvfp4 *const matrix =
+            random_checked(&first, made->rows, made->length, floats, key, made->number);
+
+        CHECK(matrix->exponent == made->exponent);
+        CHECK(unhex(expected, sizeof expected, made->scales) == count / NVFP4_BLOCK);
+        CHECK_BYTES(first.scales, expected, count / NVFP4_BLOCK);
+        CHECK(unhex(expected, sizeof expected, made->elements) == count / 2);
+        CHECK_BYTES(first.elements, expected, count / 2);
+    }
+}
+
+// Floats of every size under two keys and several numbers: the bytes of the
+// model, and what follows from the definition alone.
+static void test_random_drawn(void)
+{
+    for (size_t c = 0; c < COUNT(nvfp4_random_drawn); c++) {
+        const struct nvfp4_random_drawn *const drawn = &nvfp4_random_drawn[c];
+        const size_t count = drawn->rows * drawn->length;
+        float *const values = floats + c % 2;
+        uint8_t key[NVFP4_KEY_BYTES];
+
+        CHECK(unhex(key, sizeof key, drawn->key) == sizeof key);
+        draw_floats(values, count, drawn->floats, drawn->low, drawn->span, drawn->zeros);
+        const struct nvfp4 *const matrix =
+            random_checked(&first, drawn->rows, drawn->length, values, key, drawn->number);
+
+        CHECK(matrix->exponent == drawn->exponent);
+        check_bytes_digest(first.scales, count / NVFP4_BLOCK, drawn->scales);
+        check_bytes_digest(first.elements, count / 2, drawn->elements);
+
+        // The other sign: the numbers r are those of the places, so the
+        // matrix is the same but for the signs of its elements.
+        for (size_t i = 0; i < count; i++) {
+            values[i] = float_of(bits_of(values[i]) ^ 0x80000000);
+        }
+        random_checked(&second, drawn->rows, drawn->length, values, key, drawn->number);
+        CHECK(negated());
+
+        // Twice the floats: the same bytes under the next exponent, as for
+        // the nearest matrix.
+        if (drawn->low == 0 || matrix->exponent == NVFP4_EXPONENT_MIN ||
+            matrix->exponent >= NVFP4_EXPONENT_MAX - 1) {
+            continue;
+        }
+        for (size_t i = 0; i < count; i++) {
+            const uint32_t bits = bits_of(values[i]);
+
+            values[i] = float_of((bits & 0x7fffffff) != 0 ? bits + 0x00800000 : bits);
+        }
+        random_checked(&second, drawn->rows, drawn->length, values, key, drawn->number);
+        second.matrix.exponent--;
+        CHECK(negated());
+    }
+
+    // Every bit of the key and of the number counts: with one of them
+    // turned over the elements are others, under the scales that the floats
+    // have with any key. So do two vectors of the same floats differ.
+    uint8_t key[NVFP4_KEY_BYTES];
+    bool others = true;
+
+    fill_pattern(key, sizeof key);
+    draw_floats(floats, NVFP4_GROUP, 30, 124, 4, 0);
+    memcpy(floats + NVFP4_GROUP, floats, NVFP4_GROUP * sizeof *floats);
+    random_checked(&first, 1, NVFP4_GROUP, floats, key, 5);
+    for (size_t bit = 0; bit < 8 * sizeof key + 64; bit++) {
+        uint64_t number = 5;
+
+        if (bit < 8 * sizeof key) {
+            key[bit / 8] ^= (uint8_t)(1 << bit % 8);
+        } else {
+            number ^= UINT64_C(1) << (bit - 8 * sizeof key);
+        }
+        random_checked(&second, 1, NVFP4_GROUP, floats, key, number);
+        others &= memcmp(first.scales, second.scales, NVFP4_GROUP / NVFP4_BLOCK) == 0 &&
+                  memcmp(first.elements, second.elements, NVFP4_GROUP / 2) != 0;
+        if (bit < 8 * sizeof key) {
+            key[bit / 8] ^= (uint8_t)(1 << bit % 8);
+        }
+    }
+    CHECK(others);
+    random_checked(&second, 2, NVFP4_GROUP, floats, key, 5);
+    CHECK(memcmp(first.elements, second.elements, NVFP4_GROUP / 2) == 0 &&
+          memcmp(second.elements, second.elements + NVFP4_GROUP / 2, NVFP4_GROUP / 2) != 0 &&
+          memcmp(second.scales, second.scales + NVFP4_GROUP / NVFP4_BLOCK,
+                 NVFP4_GROUP / NVFP4_BLOCK) == 0);
+}
+
+// The key and the number of the swept floats, as vectors.h names them, and
+// the numbers r that the elements of the first vector have under them:
+// nvfp4.h says where in the key stream they lie.
+static const uint8_t swept_key[NVFP4_KEY_BYTES] = {
+    0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15,
+    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+};
+static const uint64_t swept_number = UINT64_C(0x0807060504030201);
+static uint32_t swept_r[NVFP4_GROUP * (1 + NVFP4_SCALE_MAX)];
+
+static void sweep_r(void)
+{
+    static uint8_t words[4 * COUNT(swept_r)];
+    uint8_t nonce[CHACHAPOLY_NONCE_BYTES] = {0};
+
+    store64_le(nonce, swept_number);
+    memset(words, 0, sizeof words);
+    chacha20(words, words, sizeof words, swept_key, nonce, 0);
+    for (size_t i = 0; i < COUNT(swept_r); i++) {
+        swept_r[i] = load32_le(words + 4 * i) >> 8;
+    }
+}
+
+// The bits of the largest float that is at most integer * 2^exponent.
+static uint32_t floor_bits(uint64_t integer, int exponent)
+{
+    if (integer == 0) {
+        return 0;
+    }
+    const int width = (int)stdc_bit_width(integer);
+    const int dropped = width > 24 ? width - 24 : 0;
+
+    return number_bits((uint32_t)(integer >> dropped), exponent + dropped);
+}
+
+// The bits of a float at the line that r draws between the value `low` of
+// an element and the next, under a scale of so many units: the largest
+// float that is not beyond the line, and with `side` the float above it.
+static uint32_t line_bits(uint32_t units, int exponent, size_t low, uint32_t r, uint32_t side)
+{
+    static const uint64_t quarters[] = {0, 2, 4, 6, 8, 12, 16, 24};
+    // The line in quarters of the scale, as a multiple of 2^-24.
+    const uint64_t line = (quarters[low] << 24) + (quarters[low + 1] - quarters[low]) * r;
+
+    // A quarter of the scale is its units times 2^-11.
+    return floor_bits(line * units, exponent - 11 - 24) + side;
+}
+
+static size_t sweep_random_scales(float *values, int exponent)
+{
+    size_t count = sweep_begin(values, exponent);
+
+    for (unsigned byte = 1; byte <= NVFP4_SCALE_MAX; byte++) {
+        const uint32_t line = number_bits(6 * scale_units(byte), exponent - 9);
+
+        memset(values + count, 0, NVFP4_GROUP * sizeof *values);
+        for (uint32_t near = 0; near < 3; near++) {
+            // The float above six times the largest scale would be beyond
+            // the exponent of the matrix.
+            if (near != 2 || byte != NVFP4_SCALE_MAX) {
+                values[count + NVFP4_BLOCK * near] = float_of(line + near - 1);
+            }
+        }
+        count += NVFP4_GROUP;
+    }
+    return count;
+}
+
+static size_t sweep_random_elements(float *values, int exponent)
+{
+    size_t count = sweep_begin(values, exponent);
+
+    for (unsigned byte = 1; byte <= NVFP4_SCALE_MAX; byte++) {
+        const uint32_t units = scale_units(byte);
+
+        for (size_t block = 0; block < NVFP4_GROUP / NVFP4_BLOCK; block++) {
+            values[count + NVFP4_BLOCK * block] = float_of(number_bits(6 * units, exponent - 9));
+        }
+        for (size_t k = 0; k < NVFP4_GROUP - NVFP4_GROUP / NVFP4_BLOCK; k++) {
+            const size_t place = count + NVFP4_BLOCK * (k / (NVFP4_BLOCK - 1)) + 1 +
+                                 k % (NVFP4_BLOCK - 1);
+            const uint32_t bits = line_bits(units, exponent, k % 28 / 4, swept_r[place],
+                                            (uint32_t)(k % 4 / 2));
+
+            values[place] = float_of(k < 56 ? bits | (uint32_t)(k % 2) << 31 : 0);
+        }
+        count += NVFP4_GROUP;
+    }
+    return count;
+}
+
+// Floats on the lines of random rounding, to either side of them and on
+// them: at six times every scale, where the scale of a block turns, and
+// under every scale at the lines that the numbers r of the places draw
+// between the values of an element.
+static void test_random_swept(void)
+{
+    static sweep_function *const sweeps[] = {sweep_random_scales, sweep_random_elements};
+
+    static_assert(COUNT(sweeps) == COUNT(nvfp4_random_swept));
+    sweep_r();
+    for (int exponent = NVFP4_EXPONENT_MIN; exponent <= NVFP4_EXPONENT_MAX; exponent++) {
+        for (size_t s = 0; s < COUNT(sweeps); s++) {
+            const size_t count = sweeps[s](floats, exponent);
+            const struct nvfp4 *const matrix =
+                random_checked(&first, 1, count, floats, swept_key, swept_number);
+
+            CHECK(count == COUNT(swept_r) && matrix->exponent == exponent);
+            check_bytes_digest(first.scales, count / NVFP4_BLOCK, nvfp4_random_swept[s].scales);
+            check_bytes_digest(first.elements, count / 2, nvfp4_random_swept[s].elements);
+        }
+    }
+}
+
+// What random rounding is for: over many numbers the mean of the values
+// that an element takes comes to its float. A value is at most twice the
+// scale from the next, so over 16384 numbers the mean of an element strays
+// by a 128th of its scale in the usual case, and by a sixteenth it does
+// not: the furthest of these is a 107th away.
+static void test_random_mean(void)
+{
+    enum : size_t { ROUNDS = 16384, BLOCKS = NVFP4_GROUP / NVFP4_BLOCK };
+    static float values[NVFP4_GROUP];
+    double means[NVFP4_GROUP] = {0};
+    uint8_t scales[BLOCKS];
+    uint8_t key[NVFP4_KEY_BYTES];
+    int exponent = 0;
+    bool near = true;
+    bool always = true;
+
+    fill_pattern(key, sizeof key);
+    draw_floats(floats, NVFP4_GROUP, 31, 120, 6, 8);
+    for (uint64_t round = 0; round < ROUNDS; round++) {
+        const struct nvfp4 *const matrix = shape(&first, 1, NVFP4_GROUP);
+
+        nvfp4_quantize_random(&first.matrix, floats, key, round);
+        nvfp4_values(values, matrix);
+        for (size_t i = 0; i < NVFP4_GROUP; i++) {
+            means[i] += (double)values[i];
+        }
+        // The scales and the exponent are those of the floats, whatever
+        // the number.
+        if (round == 0) {
+            memcpy(scales, first.scales, sizeof scales);
+            exponent = matrix->exponent;
+        }
+        always &= matrix->exponent == exponent &&
+                  memcmp(scales, first.scales, sizeof scales) == 0;
+    }
+    for (size_t i = 0; i < NVFP4_GROUP; i++) {
+        // The scale of the element as a float: its units times 2^-9.
+        const uint32_t units = scale_units(scales[i / NVFP4_BLOCK]);
+        const double scale =
+            units == 0 ? 0.0 : (double)float_of(number_bits(units, exponent - 9));
+        const double away = means[i] / (double)ROUNDS - (double)floats[i];
+
+        near &= away <= scale / 16 && -away <= scale / 16;
+    }
+    CHECK(always);
+    CHECK(near);
+}
+
+// Transposable matrices of floats that were placed by hand: a float that
+// gives sixteen vectors their scale, middles in other vectors than the one
+// that holds the largest float, and scales that are raised by those of
+// other vectors.
+static void test_transposable_made(void)
+{
+    for (size_t c = 0; c < COUNT(nvfp4_transposable_made); c++) {
+        const struct nvfp4_transposable_made *const made = &nvfp4_transposable_made[c];
+        const size_t count = made->rows * made->length;
+
+        memset(floats, 0, count * sizeof *floats);
+        for (size_t p = 0; p < made->count; p++) {
+            const struct nvfp4_placed *const placed = &made->places[p];
+
+            floats[placed->row * made->length + placed->column] = float_of(placed->bits);
+        }
+        const struct nvfp4 *const matrix =
+            transposable_checked(&first, made->rows, made->length, floats);
+
+        CHECK(matrix->exponent == made->exponent);
+        check_bytes_digest(first.scales, count / NVFP4_BLOCK, made->scales);
+        check_bytes_digest(first.elements, count / 2, made->elements);
+    }
+}
+
+// Drawn floats: the matrix and its transpose as the model has them, and
+// what nvfp4.h says of the two.
+static void test_transposable_drawn(void)
+{
+    for (size_t c = 0; c < COUNT(nvfp4_transposable_drawn); c++) {
+        const struct nvfp4_transposable_drawn *const drawn = &nvfp4_transposable_drawn[c];
+        const size_t rows = drawn->rows;
+        const size_t length = drawn->length;
+        const size_t count = rows * length;
+        float *const values = floats + c % 2;
+
+        assert(count <= TURNED_MAX);
+        draw_floats(values, count, drawn->number, drawn->low, drawn->span, drawn->zeros);
+        const struct nvfp4 *const matrix = transposable_checked(&first, rows, length, values);
+
+        CHECK(matrix->exponent == drawn->exponent);
+        check_bytes_digest(first.scales, count / NVFP4_BLOCK, drawn->scales);
+        check_bytes_digest(first.elements, count / 2, drawn->elements);
+
+        // Its transpose, which is transposable in its turn.
+        struct nvfp4 *const transpose = shape(&second, length, rows);
+
+        transpose->exponent = NVFP4_EXPONENT_MAX + 1;
+        nvfp4_transpose(transpose, matrix);
+        CHECK(guards_hold(&second));
+        CHECK(nvfp4_transposable(transpose) && transpose->exponent == matrix->exponent);
+        check_bytes_digest(second.scales, count / NVFP4_BLOCK, drawn->transpose_scales);
+        check_bytes_digest(second.elements, count / 2, drawn->transpose_elements);
+
+        // The same values the other way round.
+        bool same = true;
+
+        nvfp4_values(values_of, matrix);
+        nvfp4_values(values_across, transpose);
+        for (size_t i = 0; i < rows; i++) {
+            for (size_t j = 0; j < length; j++) {
+                same &= bits_of(values_of[i * length + j]) ==
+                        bits_of(values_across[j * rows + i]);
+            }
+        }
+        CHECK(same);
+
+        // The transpose of the transpose is the matrix.
+        struct nvfp4 *const back = shape(&third, rows, length);
+
+        back->exponent = NVFP4_EXPONENT_MAX + 1;
+        nvfp4_transpose(back, transpose);
+        CHECK(guards_hold(&third) && same_matrix(back, matrix));
+
+        // And the floats the other way round become the transpose.
+        for (size_t i = 0; i < rows; i++) {
+            for (size_t j = 0; j < length; j++) {
+                values_across[j * rows + i] = values[i * length + j];
+            }
+        }
+        CHECK(same_matrix(transposable_checked(&third, length, rows, values_across), transpose));
+    }
+}
+
+// What is transposable and what is not.
+static void test_transposable(void)
+{
+    enum : size_t { ROWS = 128, LENGTH = 192, BLOCKS = LENGTH / NVFP4_BLOCK };
+    enum : size_t { SIXTEEN = NVFP4_BLOCK * (NVFP4_GROUP / NVFP4_BLOCK) };
+
+    // Floats of four exponents next to each other and no zero among them:
+    // every block gets a scale of the upper exponents.
+    draw_floats(floats, ROWS * LENGTH, 41, 120, 4, 0);
+    struct nvfp4 *const matrix = transposable_checked(&first, ROWS, LENGTH, floats);
+
+    // The sizes: whole 64s of vectors, and no more of them than a vector of
+    // the transpose may have elements. A matrix without vectors, and one
+    // of vectors without elements, are transposable.
+    matrix->rows = ROWS - 1;
+    CHECK(!nvfp4_transposable(matrix));
+    matrix->rows = ROWS - NVFP4_BLOCK;
+    CHECK(!nvfp4_transposable(matrix));
+    matrix->rows = ROWS - NVFP4_GROUP;
+    CHECK(nvfp4_transposable(matrix));
+    matrix->rows = 0;
+    CHECK(nvfp4_transposable(matrix));
+    matrix->length = 0;
+    matrix->rows = NVFP4_LENGTH_MAX;
+    CHECK(nvfp4_transposable(matrix));
+    matrix->rows = NVFP4_LENGTH_MAX + NVFP4_GROUP;
+    CHECK(nvfp4_valid(matrix) && !nvfp4_transposable(matrix));
+    matrix->rows = ROWS;
+    matrix->length = LENGTH;
+    // A matrix that is not valid is not transposable.
+    matrix->exponent = NVFP4_EXPONENT_MAX + 1;
+    CHECK(!nvfp4_transposable(matrix));
+    matrix->exponent = 0;
+    CHECK(nvfp4_transposable(matrix));
+
+    // Every vector has the scales of the first of its sixteen: another
+    // scale of the same exponent at any place of any vector leaves the
+    // matrix valid and not transposable.
+    bool right = true;
+
+    for (size_t row = 0; row < ROWS; row++) {
+        for (size_t block = 0; block < BLOCKS; block++) {
+            uint8_t *const scale = &first.scales[row * BLOCKS + block];
+            const uint8_t kept = *scale;
+
+            *scale = (kept ^ 1) > NVFP4_SCALE_MAX ? kept - 1 : kept ^ 1;
+            right &= kept >> 3 != 0 && nvfp4_valid(matrix) && !nvfp4_transposable(matrix);
+            *scale = kept;
+        }
+    }
+    CHECK(right);
+    CHECK(nvfp4_transposable(matrix));
+
+    // The scales that the four sixteens of 64 vectors have for a block lie
+    // as close together as those of a group. All scales of sixteen vectors
+    // at once: one exponent above the others, two above, and zeros.
+    struct nvfp4 *const made = shape(&second, NVFP4_GROUP, NVFP4_GROUP);
+
+    made->exponent = 0;
+    memset(second.elements, 0x21, nvfp4_elements_bytes(NVFP4_GROUP, NVFP4_GROUP));
+    memset(second.scales, 0x40, nvfp4_scales_bytes(NVFP4_GROUP, NVFP4_GROUP));
+    // What lies behind the matrix is not looked at: there are the scales
+    // of 64 vectors that are not transposable.
+    for (size_t i = 0; i < nvfp4_scales_bytes(NVFP4_GROUP, NVFP4_GROUP); i++) {
+        second.scales[nvfp4_scales_bytes(NVFP4_GROUP, NVFP4_GROUP) + i] =
+            (uint8_t)(8 * (1 + i / 4 % 15));
+    }
+    CHECK(nvfp4_transposable(made));
+    for (size_t part = 0; part < NVFP4_GROUP / NVFP4_BLOCK; part++) {
+        uint8_t *const sixteen = second.scales + part * SIXTEEN;
+
+        memset(sixteen, 0x48, SIXTEEN);
+        right &= nvfp4_transposable(made);
+        memset(sixteen, 0x50, SIXTEEN);
+        right &= nvfp4_valid(made) && !nvfp4_transposable(made);
+        memset(sixteen, 0, SIXTEEN);
+        right &= nvfp4_transposable(made);
+        memset(sixteen, 0x40, SIXTEEN);
+    }
+    CHECK(right);
+
+    // And for one block: its scale one exponent up in one sixteen and one
+    // exponent down in another. The groups of every vector are as close
+    // together as before; the four scales of the block are not.
+    memset(second.scales, 0x48, nvfp4_scales_bytes(NVFP4_GROUP, NVFP4_GROUP));
+    for (size_t block = 0; block < NVFP4_GROUP / NVFP4_BLOCK; block++) {
+        for (size_t pair = 0; pair < 12; pair++) {
+            const size_t up = pair / 3;
+            const size_t down = (up + 1 + pair % 3) % 4;
+
+            for (size_t row = 0; row < NVFP4_BLOCK; row++) {
+                second.scales[(NVFP4_BLOCK * up + row) * 4 + block] = 0x50;
+            }
+            right &= nvfp4_transposable(made);
+            for (size_t row = 0; row < NVFP4_BLOCK; row++) {
+                second.scales[(NVFP4_BLOCK * down + row) * 4 + block] = 0x40;
+            }
+            right &= nvfp4_valid(made) && !nvfp4_transposable(made);
+            for (size_t row = 0; row < NVFP4_GROUP; row++) {
+                second.scales[row * 4 + block] = 0x48;
+            }
+        }
+    }
+    CHECK(right);
+    CHECK(nvfp4_transposable(made));
+}
+
 // The values of matrices of every kind of scale.
 static void test_values(void)
 {
@@ -631,45 +1132,57 @@ static struct nvfp4 row_of(const struct nvfp4 *matrix, size_t row)
     };
 }
 
+// The product of two drawn matrices of the given sizes: its sums are those
+// of its vectors taken two at a time, and they are the sums of the portable
+// code.
+static void check_shape(uint8_t number, size_t a_rows, size_t b_rows, size_t length)
+{
+    const unsigned features = cpu_features();
+    struct exact a = exact_copy(draw_matrix(&first, number, a_rows, length));
+    struct exact b = exact_copy(draw_matrix(&first, (uint8_t)(number + 1), b_rows, length));
+    bool same = true;
+
+    multiply_checked(sums, &a.matrix, &b.matrix);
+    for (size_t i = 0; i < a_rows; i++) {
+        for (size_t j = 0; j < b_rows; j++) {
+            const struct nvfp4 x = row_of(&a.matrix, i);
+            const struct nvfp4 y = row_of(&b.matrix, j);
+            int64_t sum;
+
+            nvfp4_sums(&sum, &x, &y);
+            same &= sum == sums[i * b_rows + j];
+        }
+    }
+    CHECK(same);
+
+    cpu_limit(0);
+    multiply_checked(sums_again, &a.matrix, &b.matrix);
+    cpu_limit(features);
+    CHECK(memcmp(sums, sums_again, a_rows * b_rows * sizeof *sums) == 0);
+    exact_free(&a);
+    exact_free(&b);
+}
+
 // Numbers of vectors and lengths around the sizes that the code works in.
-// The sums of a product are those of its vectors taken two at a time, and
-// they are the sums of the portable code.
 static void test_shapes(void)
 {
     static const size_t rows[] = {1, 2, 3, 4, 5, 7, 15, 16, 17, 31, 32, 33, 40};
     static const size_t lengths[] = {64, 128, 192, 256, 448, 512, 576, 1024, 1088};
-    const unsigned features = cpu_features();
+    // More vectors than a vector has elements, as the heads of attention
+    // have them: vectors of one matrix, of the other, and the length.
+    static const size_t many[][3] = {{300, 5, 64}, {5, 300, 64}, {270, 5, 192}, {4, 257, 128}};
     uint8_t number = 20;
 
     static_assert(20 + 2 * COUNT(lengths) * COUNT(rows) <= 256);
     for (size_t l = 0; l < COUNT(lengths); l++) {
         for (size_t r = 0; r < COUNT(rows); r++) {
-            const size_t a_rows = rows[r];
-            const size_t b_rows = rows[(r + l + 3) % COUNT(rows)];
-            struct exact a = exact_copy(draw_matrix(&first, number++, a_rows, lengths[l]));
-            struct exact b = exact_copy(draw_matrix(&first, number++, b_rows, lengths[l]));
-            bool same = true;
-
-            multiply_checked(sums, &a.matrix, &b.matrix);
-            for (size_t i = 0; i < a_rows; i++) {
-                for (size_t j = 0; j < b_rows; j++) {
-                    const struct nvfp4 x = row_of(&a.matrix, i);
-                    const struct nvfp4 y = row_of(&b.matrix, j);
-                    int64_t sum;
-
-                    nvfp4_sums(&sum, &x, &y);
-                    same &= sum == sums[i * b_rows + j];
-                }
-            }
-            CHECK(same);
-
-            cpu_limit(0);
-            multiply_checked(sums_again, &a.matrix, &b.matrix);
-            cpu_limit(features);
-            CHECK(memcmp(sums, sums_again, a_rows * b_rows * sizeof *sums) == 0);
-            exact_free(&a);
-            exact_free(&b);
+            check_shape(number, rows[r], rows[(r + l + 3) % COUNT(rows)], lengths[l]);
+            number += 2;
         }
+    }
+    // Their bytes are drawn as those of other matrices are, to these sizes.
+    for (size_t m = 0; m < COUNT(many); m++) {
+        check_shape((uint8_t)(2 * m), many[m][0], many[m][1], many[m][2]);
     }
 }
 
@@ -860,6 +1373,26 @@ static void run_quantize(void *argument)
     nvfp4_quantize(argument, floats);
 }
 
+static void run_quantize_random(void *argument)
+{
+    static const uint8_t key[NVFP4_KEY_BYTES];
+
+    nvfp4_quantize_random(argument, floats, key, 0);
+}
+
+static void run_quantize_transposable(void *argument)
+{
+    nvfp4_quantize_transposable(argument, floats);
+}
+
+// The transpose of the first of two matrices into the second.
+static void run_transpose(void *argument)
+{
+    struct nvfp4 *const matrices = argument;
+
+    nvfp4_transpose(&matrices[1], &matrices[0]);
+}
+
 static void run_float(void *argument)
 {
     const int *const exponent = argument;
@@ -913,6 +1446,63 @@ static void test_refused(void)
     matrix->length = NVFP4_LENGTH_MAX + NVFP4_GROUP;
     CHECK(check_aborts(run_quantize, matrix));
 
+    // The same for random rounding, which numbers the vectors in 32 bits:
+    // a matrix of vectors without elements has as many as that, and no
+    // more.
+    matrix->length = 128;
+    CHECK(!check_aborts(run_quantize_random, matrix));
+    matrix->length = 96;
+    CHECK(check_aborts(run_quantize_random, matrix));
+    matrix->length = NVFP4_LENGTH_MAX;
+    CHECK(!check_aborts(run_quantize_random, matrix));
+    matrix->length = NVFP4_LENGTH_MAX + NVFP4_GROUP;
+    CHECK(check_aborts(run_quantize_random, matrix));
+    matrix->length = 0;
+    matrix->rows = (size_t)1 << 32;
+    CHECK(!check_aborts(run_quantize_random, matrix));
+    matrix->rows = ((size_t)1 << 32) + 1;
+    CHECK(check_aborts(run_quantize_random, matrix));
+
+    // A transposable matrix has whole 64s of vectors, which are no more
+    // than a vector has elements at most.
+    matrix->rows = 64;
+    matrix->length = 128;
+    CHECK(!check_aborts(run_quantize_transposable, matrix));
+    matrix->length = 96;
+    CHECK(check_aborts(run_quantize_transposable, matrix));
+    matrix->length = 128;
+    matrix->rows = 63;
+    CHECK(check_aborts(run_quantize_transposable, matrix));
+    matrix->rows = 32;
+    CHECK(check_aborts(run_quantize_transposable, matrix));
+    matrix->rows = 0;
+    matrix->length = NVFP4_LENGTH_MAX;
+    CHECK(!check_aborts(run_quantize_transposable, matrix));
+    matrix->length = NVFP4_LENGTH_MAX + NVFP4_GROUP;
+    CHECK(check_aborts(run_quantize_transposable, matrix));
+    matrix->length = 0;
+    matrix->rows = NVFP4_LENGTH_MAX;
+    CHECK(!check_aborts(run_quantize_transposable, matrix));
+    matrix->rows = NVFP4_LENGTH_MAX + NVFP4_GROUP;
+    CHECK(check_aborts(run_quantize_transposable, matrix));
+
+    // The transpose of a matrix that is transposable, into a matrix of its
+    // sizes the other way round.
+    draw_floats(floats, 64 * 128, 32, 110, 30, 16);
+    matrices[0] = *transposable_checked(&first, 64, 128, floats);
+    matrices[1] = *shape(&second, 128, 64);
+    CHECK(!check_aborts(run_transpose, matrices));
+    matrices[1].rows = 64;
+    CHECK(check_aborts(run_transpose, matrices));
+    matrices[1].rows = 128;
+    matrices[1].length = 128;
+    CHECK(check_aborts(run_transpose, matrices));
+    matrices[1].length = 64;
+    first.scales[3] ^= 1;
+    CHECK(nvfp4_valid(&matrices[0]) && check_aborts(run_transpose, matrices));
+    first.scales[3] ^= 1;
+    CHECK(!check_aborts(run_transpose, matrices));
+
     // A float for an exponent that no sum has.
     int exponent = -116;
     CHECK(!check_aborts(run_float, &exponent));
@@ -943,6 +1533,102 @@ static void test_empty(void)
     for (size_t i = 0; i < 6; i++) {
         CHECK(sums[i] == 0 && bits_of(product[i]) == 0);
     }
+
+    // The matrix of no floats has the lowest exponent and nothing else,
+    // whichever function makes it, and so has its transpose.
+    static const uint8_t key[NVFP4_KEY_BYTES];
+
+    for (size_t kind = 0; kind < 2; kind++) {
+        const size_t rows = kind == 0 ? 0 : NVFP4_GROUP;
+        const size_t length = kind == 0 ? NVFP4_GROUP : 0;
+
+        CHECK(quantize_checked(&first, rows, length, floats)->exponent == NVFP4_EXPONENT_MIN);
+        CHECK(random_checked(&first, rows, length, floats, key, 1)->exponent ==
+              NVFP4_EXPONENT_MIN);
+        CHECK(transposable_checked(&first, rows, length, floats)->exponent ==
+              NVFP4_EXPONENT_MIN);
+        struct nvfp4 *const transpose = shape(&second, length, rows);
+
+        transpose->exponent = NVFP4_EXPONENT_MAX + 1;
+        nvfp4_transpose(transpose, &first.matrix);
+        CHECK(guards_hold(&second) && transpose->exponent == NVFP4_EXPONENT_MIN);
+    }
+}
+
+// What a function reads and writes lies within the arrays that it is given.
+// Here every array ends where the process has no memory, and then begins
+// there: the floats, the two arrays of a matrix and of its transpose, the
+// values, and the sums and the floats of a product. The vectors are of a
+// length that the code takes four groups at a time and then one. Each
+// function does there what it does in other memory.
+static void test_fenced(void)
+{
+    enum : size_t { ROWS = 64, LENGTH = 320, FLOATS = ROWS * LENGTH, FEW = 16, SPANS = 8 };
+    static const uint8_t key[NVFP4_KEY_BYTES] = {7};
+    const size_t bytes[SPANS] = {
+        FLOATS * sizeof(float),
+        nvfp4_elements_bytes(ROWS, LENGTH),
+        nvfp4_scales_bytes(ROWS, LENGTH),
+        nvfp4_elements_bytes(LENGTH, ROWS),
+        nvfp4_scales_bytes(LENGTH, ROWS),
+        FLOATS * sizeof(float),
+        ROWS * FEW * sizeof(int64_t),
+        ROWS * FEW * sizeof(float),
+    };
+
+    static_assert((size_t)FLOATS <= TURNED_MAX && ROWS * FEW <= ROWS_MAX * ROWS_MAX);
+    draw_floats(floats, FLOATS, 33, 110, 30, 16);
+    for (size_t before = 0; before < 2; before++) {
+        uint8_t *spans[SPANS];
+        uint8_t *at[SPANS];
+        size_t lens[SPANS];
+
+        for (size_t i = 0; i < SPANS; i++) {
+            spans[i] = check_fenced(bytes[i], &lens[i]);
+            at[i] = before != 0 ? spans[i] : spans[i] + lens[i] - bytes[i];
+        }
+        float *const values = (float *)(void *)at[0];
+        struct nvfp4 matrix = {at[1], at[2], ROWS, LENGTH, 0};
+        struct nvfp4 transpose = {at[3], at[4], LENGTH, ROWS, 0};
+
+        memcpy(values, floats, bytes[0]);
+        nvfp4_quantize(&matrix, values);
+        CHECK(nvfp4_valid(&matrix));
+        CHECK(same_matrix(&matrix, quantize_checked(&first, ROWS, LENGTH, floats)));
+        nvfp4_quantize_random(&matrix, values, key, 9);
+        CHECK(same_matrix(&matrix, random_checked(&first, ROWS, LENGTH, floats, key, 9)));
+        nvfp4_quantize_transposable(&matrix, values);
+        CHECK(nvfp4_transposable(&matrix));
+        CHECK(same_matrix(&matrix, transposable_checked(&first, ROWS, LENGTH, floats)));
+        nvfp4_transpose(&transpose, &matrix);
+        nvfp4_transpose(shape(&second, LENGTH, ROWS), &first.matrix);
+        CHECK(same_matrix(&transpose, &second.matrix));
+
+        // The vector that lies at the fence, by itself.
+        const struct nvfp4 last = row_of(&matrix, before != 0 ? 0 : ROWS - 1);
+
+        CHECK(nvfp4_valid(&last));
+        nvfp4_values((float *)(void *)at[5], &matrix);
+        nvfp4_values(values_of, &first.matrix);
+        CHECK(memcmp(at[5], values_of, bytes[5]) == 0);
+
+        // The matrix with its first vectors, and the other way round.
+        struct nvfp4 few = matrix;
+        struct nvfp4 few_first = first.matrix;
+
+        few.rows = FEW;
+        few_first.rows = FEW;
+        nvfp4_sums((int64_t *)(void *)at[6], &matrix, &few);
+        nvfp4_product((float *)(void *)at[7], &matrix, &few);
+        multiply_checked(sums, &first.matrix, &few_first);
+        CHECK(memcmp(at[6], sums, bytes[6]) == 0 && memcmp(at[7], product, bytes[7]) == 0);
+        nvfp4_sums((int64_t *)(void *)at[6], &few, &matrix);
+        multiply_checked(sums, &few_first, &first.matrix);
+        CHECK(memcmp(at[6], sums, bytes[6]) == 0);
+        for (size_t i = 0; i < SPANS; i++) {
+            check_unfenced(spans[i], lens[i]);
+        }
+    }
 }
 
 #if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__)
@@ -961,8 +1647,13 @@ static void test_stack(void)
     CHECK(check_stack(run_sums, matrices).len < MOST);
     CHECK(check_stack(run_product, matrices).len < MOST);
     CHECK(check_stack(run_values, &matrices[0]).len < MOST);
-    draw_floats(floats, 17 * 1088, 9, 110, 30, 16);
+    draw_floats(floats, 64 * 1088, 9, 110, 30, 16);
     CHECK(check_stack(run_quantize, &matrices[0]).len < MOST);
+    CHECK(check_stack(run_quantize_random, &matrices[0]).len < MOST);
+    matrices[0] = *shape(&first, 64, 1088);
+    CHECK(check_stack(run_quantize_transposable, &matrices[0]).len < MOST);
+    matrices[1] = *shape(&second, 1088, 64);
+    CHECK(check_stack(run_transpose, matrices).len < MOST);
 }
 
 #endif
@@ -988,7 +1679,6 @@ enum : size_t {
 static_assert(5 * CARD_ROWS_A * CARD_LENGTH <= STREAM_MAX);
 static_assert(CARD_ROWS_A * CARD_ROWS_B <= CARD_SUMS);
 
-static struct slot third;
 // What the processor computes, and what a card does: its results lie
 // between numbers that hold UNWRITTEN in every byte, as many before them
 // as GUARD says and at least as many after them.
@@ -1812,6 +2502,13 @@ void test_nvfp4(void)
     test_made();
     test_drawn();
     test_swept();
+    test_random_made();
+    test_random_drawn();
+    test_random_swept();
+    test_random_mean();
+    test_transposable_made();
+    test_transposable_drawn();
+    test_transposable();
     test_values();
     test_float();
     test_products();
@@ -1820,6 +2517,7 @@ void test_nvfp4(void)
     test_valid();
     test_refused();
     test_empty();
+    test_fenced();
 #if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__)
     test_stack();
 #endif

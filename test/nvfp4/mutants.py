@@ -107,6 +107,24 @@ NAMES = {
     "nvfp4_pairs4_avx2": ["nvfp4_pairs1_avx2"],
     "nvfp4_pairs1_avx2": ["nvfp4_pairs4_avx2"],
     "scales_valid": ["quantize"],
+    "quantize": ["quantize_transposable"],
+    "quantize_transposable": ["quantize"],
+    "nvfp4_quantize_transposable_portable": ["nvfp4_quantize_transposable_avx2"],
+    "nvfp4_quantize_transposable_avx2": ["nvfp4_quantize_transposable_portable"],
+    "nvfp4_elements_portable": ["nvfp4_elements_avx2"],
+    "nvfp4_elements_avx2": ["nvfp4_elements_portable"],
+    "NVFP4_SIXTEENS": ["NVFP4_SQUARE"],
+    "NVFP4_SQUARE": ["NVFP4_SIXTEENS"],
+    "NVFP4_STREAM": ["NVFP4_GROUP"],
+    # What random rounding computes with.
+    "above": ["!above"],
+    "way": ["chance"],
+    "chance": ["way"],
+    "quarter": ["unit"],
+    "unit": ["quarter"],
+    "drawn": ["stream"],
+    "length": ["rows"],
+    "transpose": ["matrix"],
     # The steps of the loops in assembly.
     "NVFP4_STEP4": ["NVFP4_STEP1"],
     "NVFP4_STEPS4": ["NVFP4_STEPS1"],
@@ -230,6 +248,21 @@ PROMISE = ("the operand tells the compiler which memory the instructions read, a
 NOT_READ = ("the two registers are for the instructions alone: nothing reads the variable "
             "that either is put to")
 LARGER = "a larger array"
+BEYOND_AT_14 = ("at fourteen bits apart the lines after it find the float beyond the largest "
+                "value as well")
+BELOW_AT_23 = ("at 23 bits apart the lines inside find every value above zero beyond the float "
+               "as well")
+NO_PLACE = "with no place to shift by, either side may be the one that is shifted"
+MANY_PLACES = ("from 24 places on, the side that is shifted is above every way unless it is "
+               "zero, however many places it is shifted by")
+PIECES_OF_STREAM = "the key stream is made in pieces of another size, the same bytes"
+MORE_STREAM = ("more of the key stream is then made than the vector takes, in memory that has "
+               "room for it")
+NEXT_VECTOR = ("the block after the last is the first of the next vector, which has the scales "
+               "of its sixteen")
+ON_A_VALUE = ("a float on a value is then the whole way from the value below it, and goes up to "
+              "it whatever r is")
+TRANSPOSABLE = "bool nvfp4_transposable"
 NAME_ONLY = ("the name of a parameter where a function is declared, or a pointer to one, which "
              "nothing refers to")
 
@@ -248,8 +281,9 @@ EQUIVALENT_SHARED = [
     (SCALE_POWER, "< -> <=", ON_THE_LINE),
     (SCALE_LOWEST, "1 -> 2 #1", "an exponent of 1 is then set to 1"),
     ("if (shift > 23) {", "23 -> 24",
-     "with a shift of 24 the lines after it come to zero as well: the quotient is below a "
-     "half"),
+     "with a shift of 24 the lines after it come to the same: the quotient is below a half, "
+     "which is the scale zero where the nearest is asked for and the smallest scale where "
+     "one above the magnitude is"),
     # Where two numbers are equal.
     ("if (exponent < NVFP4_EXPONENT_MIN) {", "< -> <=", EITHER),
     ("return exponent > NVFP4_EXPONENT_MAX ? NVFP4_EXPONENT_MAX : exponent;", "> -> >=", EITHER),
@@ -294,15 +328,12 @@ EQUIVALENT_PORTABLE = [
      "the highest of a group with scales is the same, and a group without any is valid with "
      "either", GROUP_VALID),
     ("uint32_t largest = 0;", "0 -> 1",
-     "the smallest magnitude above zero is below every other, and gives the lowest exponent "
-     "as zero does"),
-    ("uint32_t largest_here = 0;", "0 -> 1",
      "the smallest magnitude above zero is below every other, and gets the scale zero as "
-     "zero does"),
+     "zero does where the scale is the nearest", "nvfp4_quantize_transposable_portable"),
     ("lowest = exponent < lowest ? exponent : lowest;", "< -> <=", EITHER),
     ("highest = exponent > highest ? exponent : highest;", "> -> >=", EITHER),
     ("largest = magnitude > largest ? magnitude : largest;", "> -> >=", EITHER),
-    ("largest_here = magnitude > largest_here ? magnitude : largest_here;", "> -> >=", EITHER),
+    ("largest = here > largest ? here : largest;", "> -> >=", EITHER),
     (PIECE, "< -> <=", EITHER),
     ("const size_t a_rows = a->rows - a_row < NVFP4_TILE ? a->rows - a_row : NVFP4_TILE;",
      "< -> <=", EITHER),
@@ -310,7 +341,40 @@ EQUIVALENT_PORTABLE = [
      "< -> <=", EITHER),
     ("return (uint8_t)(code != 0 && nvfp4_negative(value) ? code | 8 : code);", "| -> ^",
      NO_BIT_SHARED),
-    ("elements[i / 2] = (uint8_t)(first | second << 4);", "| -> ^", NO_BIT_SHARED),
+    ("bytes[i / 2] = (uint8_t)(first | second << 4);", "| -> ^", NO_BIT_SHARED),
+    ("elements[i / 2] = (uint8_t)(pair[0] | pair[1] << 4);", "| -> ^", NO_BIT_SHARED),
+    ("bytes[i / 2] = (uint8_t)((first >> shift & 15) | (second >> shift & 15) << 4);", "| -> ^",
+     NO_BIT_SHARED),
+    # Random rounding: what it keeps on the stack, the lines at which two
+    # ways through the code meet, and the pieces of the key stream.
+    ("static const uint8_t nvfp4_quarters[8] = {0, 2, 4, 6, 8, 12, 16, 24};", "8 -> 9 #1", LARGER),
+    ("uint8_t stream[4 * NVFP4_STREAM];", "4 -> 5", LARGER),
+    ("uint8_t pair[2] = {0, 0};", "2 -> 3", LARGER),
+    ("const uint32_t mantissa = field != 0 ? (magnitude & 0x7fffff) | 0x800000 : magnitude;",
+     "| -> ^", NO_BIT_SHARED),
+    ("if (apart < 15) {", "15 -> 14", BEYOND_AT_14),
+    ("low += nvfp4_quarters[i] * unit <= mantissa;", "<= -> <", ON_A_VALUE),
+    ("if (apart < 23) {", "23 -> 24", BELOW_AT_23),
+    ("if (apart < 23) {", "< -> <=", BELOW_AT_23),
+    ("const bool up = places <= 0 ? chance < (uint64_t)way << -places", "<= -> <", NO_PLACE),
+    (": chance << (places < 32 ? places : 32) < way;", "32 -> 33", MANY_PLACES),
+    (": chance << (places < 32 ? places : 32) < way;", "32 -> 31", MANY_PLACES),
+    (": chance << (places < 32 ? places : 32) < way;", "< -> <= #1", MANY_PLACES),
+    ("enum : size_t { NVFP4_STREAM = 16 * NVFP4_GROUP };", "16 -> 17", PIECES_OF_STREAM),
+    ("enum : size_t { NVFP4_STREAM = 16 * NVFP4_GROUP };", "16 -> 15", PIECES_OF_STREAM),
+    ("enum : size_t { NVFP4_STREAM = 16 * NVFP4_GROUP };", "NVFP4_GROUP -> NVFP4_BLOCK",
+     PIECES_OF_STREAM),
+    ("const size_t some = length - at < NVFP4_STREAM ? length - at : NVFP4_STREAM;", "- -> + #1",
+     MORE_STREAM),
+    ("const size_t some = length - at < NVFP4_STREAM ? length - at : NVFP4_STREAM;", "< -> <=",
+     EITHER),
+    ("const size_t some = length - at < NVFP4_STREAM ? length - at : NVFP4_STREAM;",
+     "NVFP4_STREAM -> NVFP4_GROUP #1", MORE_STREAM),
+    # What is transposable.
+    ("uint8_t down[NVFP4_SIXTEENS];", "NVFP4_SIXTEENS -> NVFP4_SQUARE", LARGER),
+    ("for (size_t i = 0; i < NVFP4_GROUP; i++) {", "0 -> 1",
+     "the first vector of a sixteen is compared with itself", TRANSPOSABLE),
+    ("for (size_t block = 0; block < blocks; block++) {", "< -> <=", NEXT_VECTOR, TRANSPOSABLE),
     # Bits that are not looked at, and bits that are the same.
     ("const uint64_t dropped = aligned & ((UINT64_C(1) << 40) - 1);", "1 -> 2 #2",
      "the bit that is then left out is zero: a magnitude is moved up by one place at least, "

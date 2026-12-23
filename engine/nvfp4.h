@@ -124,6 +124,90 @@ static inline size_t nvfp4_scales_bytes(size_t rows, size_t length)
 // A float that is not finite counts as one beyond every float.
 void nvfp4_quantize(struct nvfp4 *matrix, const float *values);
 
+// The bytes of a key of nvfp4_quantize_random().
+enum : size_t { NVFP4_KEY_BYTES = 32 };
+
+// Writes a matrix that is rows * length floats on average, and not the
+// nearest to them: an element is one of the two values that its float lies
+// between, and the further of them the more seldom. What one element
+// loses the others make up, and so does the same element under another
+// number. The gradients of training are quantized so: what is small in
+// them the nearest matrix would lose at every step alike.
+//
+// The caller sets the arrays and the two sizes as for nvfp4_quantize(); the
+// vectors are 2^32 at most. The result is valid, and it is defined to the
+// bit:
+//
+// - The exponent is that of nvfp4_quantize().
+// - The scale of a block is the smallest scale that is no less than a sixth
+//   of the largest magnitude in the block, as a multiple of 2^exponent, so
+//   that six times the scale reaches every float of the block. Beyond the
+//   largest scale it is the largest. Then the scales of a group are brought
+//   together as in nvfp4_quantize().
+// - An element lies between two values that follow each other, the lower
+//   at most its magnitude and the upper above it. It is the upper one if
+//   r / 2^24 is less than the part of the way from the lower to the upper
+//   at which the magnitude lies, and the lower one if not. A magnitude of
+//   six times the scale or more becomes six times the scale. The sign is
+//   that of the float, and a zero has the code 0.
+//
+// A float that is not finite counts as one beyond every float, as there.
+//
+// r is a number of 24 bits that every element has for itself. The key
+// stream of ChaCha20 (chachapoly.h) under the key, from its block 0 on,
+// with a nonce that is `number` in eight bytes and then the number of the
+// vector in four, both with the lowest byte first, is 4 * length bytes for
+// each vector: four for each element in turn, a word with the lowest byte
+// first, and r is its upper 24 bits.
+//
+// One key and number give one matrix for the same floats. Matrices that
+// are to be wrong independently of each other take different numbers.
+void nvfp4_quantize_random(struct nvfp4 *matrix, const float *values,
+                           const uint8_t key[static NVFP4_KEY_BYTES], uint64_t number);
+
+// A matrix whose transpose is a matrix of the format.
+//
+// The scales lie along the vectors, and a product takes vectors. A layer
+// multiplies with its weights from both sides: what it is given with the
+// vectors of the weights, and what comes back in training with the vectors
+// of their transpose. An element of a vector of the transpose comes from
+// another vector of the matrix each, so sixteen of them share a scale only
+// where sixteen vectors of the matrix share theirs. A matrix that keeps to
+// that is multiplied from both sides as the same numbers, and the pass
+// back differentiates what the pass forward computed.
+
+// Whether a matrix is valid and its transpose is a valid matrix of the same
+// values: the number of its vectors is a multiple of NVFP4_GROUP and at
+// most NVFP4_LENGTH_MAX; the sixteen vectors from every multiple of sixteen
+// on have the same scales; and the scales that the 64 vectors from every
+// multiple of 64 on have for one block lie as close together as those of a
+// group.
+[[nodiscard]] bool nvfp4_transposable(const struct nvfp4 *matrix);
+
+// Writes the matrix nearest to rows * length floats whose transpose is a
+// matrix as well. The caller sets the arrays and the two sizes; both sizes
+// are multiples of NVFP4_GROUP and at most NVFP4_LENGTH_MAX. The result is
+// transposable, and it is defined to the bit:
+//
+// - The exponent is that of nvfp4_quantize().
+// - Sixteen vectors from a multiple of sixteen on share the scale of each
+//   of their blocks: the scale nearest to a sixth of the largest magnitude
+//   in the sixteen blocks, found as nvfp4_quantize() finds that of one.
+//   Then the sixteen such scales of 64 vectors and one group are brought
+//   together as nvfp4_quantize() brings together the four of a group.
+// - An element is the value nearest to its float under its scale, as in
+//   nvfp4_quantize().
+//
+// The matrix that this writes for the transpose of the floats is the
+// transpose of the matrix that it writes for the floats.
+void nvfp4_quantize_transposable(struct nvfp4 *matrix, const float *values);
+
+// Writes the transpose of a transposable matrix: element j of its vector i
+// is element i of vector j of the matrix, with the same value. The caller
+// sets the arrays and the two sizes, which are those of the matrix the
+// other way round; the exponent is written. The result is transposable.
+void nvfp4_transpose(struct nvfp4 *transpose, const struct nvfp4 *matrix);
+
 // Writes the rows * length values of a matrix, vector after vector. Each
 // is exact: every value of a valid matrix is a float.
 void nvfp4_values(float *values, const struct nvfp4 *matrix);

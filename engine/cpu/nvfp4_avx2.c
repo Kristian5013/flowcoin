@@ -128,42 +128,97 @@ NVFP4_AVX2_INLINE void nvfp4_block_avx2(uint8_t *elements, __m256i first, __m256
                                         _mm256_extracti128_si256(bytes, 1)));
 }
 
-NVFP4_AVX2 void nvfp4_quantize_avx2(struct nvfp4 *matrix, const float *values)
+// The exponent of a matrix of the given floats, a multiple of eight of
+// them.
+NVFP4_AVX2_INLINE int nvfp4_exponent_avx2(const float *values, size_t count)
 {
     const __m256i magnitude = _mm256_set1_epi32(0x7fffffff);
-    const size_t count = matrix->rows * matrix->length;
     __m256i largest = _mm256_setzero_si256();
 
     for (size_t i = 0; i < count; i += 8) {
         largest = _mm256_max_epu32(largest,
                                    _mm256_and_si256(nvfp4_load_avx2(values + i), magnitude));
     }
-    matrix->exponent = nvfp4_exponent(nvfp4_largest_avx2(largest));
+    return nvfp4_exponent(nvfp4_largest_avx2(largest));
+}
 
+// The magnitudes of the sixteen floats of a block, each of the eight
+// places holding the larger of two.
+NVFP4_AVX2_INLINE __m256i nvfp4_halved_avx2(const float *floats)
+{
+    const __m256i magnitude = _mm256_set1_epi32(0x7fffffff);
+
+    return _mm256_max_epu32(_mm256_and_si256(nvfp4_load_avx2(floats), magnitude),
+                            _mm256_and_si256(nvfp4_load_avx2(floats + 8), magnitude));
+}
+
+// The elements of a group of one vector, each the nearest under the scale
+// of its block.
+NVFP4_AVX2_INLINE void nvfp4_elements_avx2(uint8_t *elements, const float *floats,
+                                           const uint8_t scales[static NVFP4_GROUP / NVFP4_BLOCK],
+                                           int exponent)
+{
+    for (size_t block = 0; block < NVFP4_GROUP / NVFP4_BLOCK; block++) {
+        const float *const sixteen = floats + NVFP4_BLOCK * block;
+        uint8_t *const bytes = elements + NVFP4_BLOCK / 2 * block;
+
+        // Under the scale zero every element is zero.
+        if (scales[block] == 0) {
+            memset(bytes, 0, NVFP4_BLOCK / 2);
+            continue;
+        }
+        nvfp4_block_avx2(bytes, nvfp4_load_avx2(sixteen), nvfp4_load_avx2(sixteen + 8),
+                         scales[block], exponent);
+    }
+}
+
+NVFP4_AVX2 void nvfp4_quantize_avx2(struct nvfp4 *matrix, const float *values)
+{
+    const size_t count = matrix->rows * matrix->length;
+
+    matrix->exponent = nvfp4_exponent_avx2(values, count);
     for (size_t group = 0; group < count; group += NVFP4_GROUP) {
         uint8_t *const scales = matrix->scales + group / NVFP4_BLOCK;
 
         for (size_t block = 0; block < NVFP4_GROUP / NVFP4_BLOCK; block++) {
-            const float *const floats = values + group + NVFP4_BLOCK * block;
-            const __m256i first = _mm256_and_si256(nvfp4_load_avx2(floats), magnitude);
-            const __m256i second = _mm256_and_si256(nvfp4_load_avx2(floats + 8), magnitude);
-
-            scales[block] = nvfp4_scale(nvfp4_largest_avx2(_mm256_max_epu32(first, second)),
-                                        matrix->exponent);
+            scales[block] = nvfp4_scale(
+                nvfp4_largest_avx2(nvfp4_halved_avx2(values + group + NVFP4_BLOCK * block)),
+                matrix->exponent, false);
         }
-        nvfp4_gather(scales);
+        nvfp4_gather(scales, NVFP4_GROUP / NVFP4_BLOCK);
+        nvfp4_elements_avx2(matrix->elements + group / 2, values + group, scales,
+                            matrix->exponent);
+    }
+}
 
-        for (size_t block = 0; block < NVFP4_GROUP / NVFP4_BLOCK; block++) {
-            const float *const floats = values + group + NVFP4_BLOCK * block;
-            uint8_t *const elements = matrix->elements + (group + NVFP4_BLOCK * block) / 2;
+NVFP4_AVX2 void nvfp4_quantize_transposable_avx2(struct nvfp4 *matrix, const float *values)
+{
+    const size_t length = matrix->length;
 
-            // Under the scale zero every element is zero.
-            if (scales[block] == 0) {
-                memset(elements, 0, NVFP4_BLOCK / 2);
-                continue;
+    matrix->exponent = nvfp4_exponent_avx2(values, matrix->rows * length);
+    for (size_t row = 0; row < matrix->rows; row += NVFP4_GROUP) {
+        for (size_t at = 0; at < length; at += NVFP4_GROUP) {
+            uint8_t scales[NVFP4_SQUARE];
+
+            for (size_t part = 0; part < NVFP4_SQUARE; part++) {
+                const float *const floats = values +
+                                            (row + NVFP4_BLOCK * (part / NVFP4_SIXTEENS)) * length +
+                                            at + NVFP4_BLOCK * (part % NVFP4_SIXTEENS);
+                __m256i largest = _mm256_setzero_si256();
+
+                for (size_t i = 0; i < NVFP4_BLOCK; i++) {
+                    largest = _mm256_max_epu32(largest, nvfp4_halved_avx2(floats + i * length));
+                }
+                scales[part] = nvfp4_scale(nvfp4_largest_avx2(largest), matrix->exponent, false);
             }
-            nvfp4_block_avx2(elements, nvfp4_load_avx2(floats), nvfp4_load_avx2(floats + 8),
-                             scales[block], matrix->exponent);
+            nvfp4_gather(scales, NVFP4_SQUARE);
+            nvfp4_spread(matrix, row, at, scales);
+            for (size_t i = 0; i < NVFP4_GROUP; i++) {
+                nvfp4_elements_avx2(
+                    matrix->elements + nvfp4_elements_bytes(row + i, length) + at / 2,
+                    values + (row + i) * length + at,
+                    scales + NVFP4_GROUP / NVFP4_BLOCK * (i / NVFP4_BLOCK), matrix->exponent);
+            }
         }
     }
 }
@@ -492,6 +547,7 @@ NVFP4_AVX2 void nvfp4_tile_avx2(int64_t sums[static NVFP4_TILE * NVFP4_TILE],
 const struct nvfp4_backend nvfp4_avx2 = {
     .scales_valid = nvfp4_scales_valid_avx2,
     .quantize = nvfp4_quantize_avx2,
+    .quantize_transposable = nvfp4_quantize_transposable_avx2,
     .tile = nvfp4_tile_avx2,
 };
 

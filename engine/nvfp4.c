@@ -4,7 +4,9 @@
 
 #include "engine/nvfp4.h"
 
+#include "base/bytes.h"
 #include "base/cpu.h"
+#include "crypto/chachapoly.h"
 #include "engine/nvfp4_backend.h"
 
 #include <assert.h>
@@ -94,9 +96,9 @@ static inline uint8_t nvfp4_element(float value, struct nvfp4_limits limits)
     return (uint8_t)(code != 0 && nvfp4_negative(value) ? code | 8 : code);
 }
 
-static void nvfp4_quantize_portable(struct nvfp4 *matrix, const float *values)
+// The largest magnitude among floats.
+[[gnu::always_inline]] static inline uint32_t nvfp4_largest(const float *values, size_t count)
 {
-    const size_t count = matrix->rows * matrix->length;
     uint32_t largest = 0;
 
     for (size_t i = 0; i < count; i++) {
@@ -104,43 +106,208 @@ static void nvfp4_quantize_portable(struct nvfp4 *matrix, const float *values)
 
         largest = magnitude > largest ? magnitude : largest;
     }
-    matrix->exponent = nvfp4_exponent(largest);
+    return largest;
+}
 
+// The elements of a group of one vector, each the nearest under the scale
+// of its block.
+[[gnu::always_inline]] static inline void nvfp4_elements_portable(
+    uint8_t *elements, const float *floats, const uint8_t scales[static NVFP4_GROUP / NVFP4_BLOCK],
+    int exponent)
+{
+    for (size_t block = 0; block < NVFP4_GROUP / NVFP4_BLOCK; block++) {
+        const float *const sixteen = floats + NVFP4_BLOCK * block;
+        uint8_t *const bytes = elements + NVFP4_BLOCK / 2 * block;
+
+        // Under the scale zero every element is zero.
+        if (scales[block] == 0) {
+            memset(bytes, 0, NVFP4_BLOCK / 2);
+            continue;
+        }
+        const struct nvfp4_limits limits = nvfp4_limits(scales[block], exponent);
+
+        for (size_t i = 0; i < NVFP4_BLOCK; i += 2) {
+            const uint8_t first = nvfp4_element(sixteen[i], limits);
+            const uint8_t second = nvfp4_element(sixteen[i + 1], limits);
+
+            bytes[i / 2] = (uint8_t)(first | second << 4);
+        }
+    }
+}
+
+static void nvfp4_quantize_portable(struct nvfp4 *matrix, const float *values)
+{
+    const size_t count = matrix->rows * matrix->length;
+
+    matrix->exponent = nvfp4_exponent(nvfp4_largest(values, count));
     for (size_t group = 0; group < count; group += NVFP4_GROUP) {
         uint8_t *const scales = matrix->scales + group / NVFP4_BLOCK;
 
         // The scale that suits each block, and then the scales that the
         // group can have.
         for (size_t block = 0; block < NVFP4_GROUP / NVFP4_BLOCK; block++) {
-            const float *const floats = values + group + NVFP4_BLOCK * block;
-            uint32_t largest_here = 0;
-
-            for (size_t i = 0; i < NVFP4_BLOCK; i++) {
-                const uint32_t magnitude = nvfp4_magnitude(floats[i]);
-
-                largest_here = magnitude > largest_here ? magnitude : largest_here;
-            }
-            scales[block] = nvfp4_scale(largest_here, matrix->exponent);
+            scales[block] = nvfp4_scale(
+                nvfp4_largest(values + group + NVFP4_BLOCK * block, NVFP4_BLOCK),
+                matrix->exponent, false);
         }
-        nvfp4_gather(scales);
+        nvfp4_gather(scales, NVFP4_GROUP / NVFP4_BLOCK);
+        nvfp4_elements_portable(matrix->elements + group / 2, values + group, scales,
+                                matrix->exponent);
+    }
+}
 
+static void nvfp4_quantize_transposable_portable(struct nvfp4 *matrix, const float *values)
+{
+    const size_t length = matrix->length;
+
+    matrix->exponent = nvfp4_exponent(nvfp4_largest(values, matrix->rows * length));
+    // By 64 vectors, and of them by the groups.
+    for (size_t row = 0; row < matrix->rows; row += NVFP4_GROUP) {
+        for (size_t at = 0; at < length; at += NVFP4_GROUP) {
+            uint8_t scales[NVFP4_SQUARE];
+
+            // The scale that suits a block of sixteen vectors in a row.
+            for (size_t part = 0; part < NVFP4_SQUARE; part++) {
+                const float *const floats = values +
+                                            (row + NVFP4_BLOCK * (part / NVFP4_SIXTEENS)) * length +
+                                            at + NVFP4_BLOCK * (part % NVFP4_SIXTEENS);
+                uint32_t largest = 0;
+
+                for (size_t i = 0; i < NVFP4_BLOCK; i++) {
+                    const uint32_t here = nvfp4_largest(floats + i * length, NVFP4_BLOCK);
+
+                    largest = here > largest ? here : largest;
+                }
+                scales[part] = nvfp4_scale(largest, matrix->exponent, false);
+            }
+            nvfp4_gather(scales, NVFP4_SQUARE);
+            nvfp4_spread(matrix, row, at, scales);
+            for (size_t i = 0; i < NVFP4_GROUP; i++) {
+                nvfp4_elements_portable(
+                    matrix->elements + nvfp4_elements_bytes(row + i, length) + at / 2,
+                    values + (row + i) * length + at,
+                    scales + NVFP4_GROUP / NVFP4_BLOCK * (i / NVFP4_BLOCK), matrix->exponent);
+            }
+        }
+    }
+}
+
+// The eight magnitudes of an element, in quarters of the scale.
+static const uint8_t nvfp4_quarters[8] = {0, 2, 4, 6, 8, 12, 16, 24};
+
+// The code of an element that is one of the two values its float lies
+// between, the upper one if r / 2^24 is less than the part of the way at
+// which it lies. The scale is not zero.
+//
+// A float is its mantissa times a power of two, and a quarter of the scale
+// is the mantissa of the scale times another, `apart` bits further up. The
+// values of an element are whole numbers of that quarter, so the two
+// around the float and its way between them are whole numbers of the unit
+// of the float, and the question is one of integers: whether r times the
+// distance of the two is less than 2^24 times the way.
+static inline uint8_t nvfp4_element_random(float value, uint8_t scale, int exponent, uint32_t r)
+{
+    const uint32_t magnitude = nvfp4_magnitude(value);
+    const int field = (int)(magnitude >> 23);
+    const uint32_t mantissa = field != 0 ? (magnitude & 0x7fffff) | 0x800000 : magnitude;
+    const uint32_t quarter = (uint32_t)nvfp4_scale_mantissa(scale);
+    // The float counts in units of 2^(field - 150), and the quarter of the
+    // scale in units of 2^(its exponent - 12 + exponent). A float too small
+    // to be normal counts in the units of the field one: it is a bit less
+    // apart than this says, and ninety bits at least, where a bit makes no
+    // difference.
+    const int apart = nvfp4_scale_exponent(scale) + exponent + 138 - field;
+    unsigned low = 0;
+    uint32_t way = mantissa;
+
+    // A normal float is at least 2^23 of its units, and the largest value
+    // is 24 quarters of fifteen at most: below fifteen bits apart the float
+    // is beyond it, and so is one that is not finite.
+    if (apart < 15) {
+        return nvfp4_negative(value) ? 15 : 7;
+    }
+    // From 23 bits apart on, the first value above zero is beyond every
+    // float. Below that, the value under the float is looked for among the
+    // first seven: a float at the last value or beyond it is the whole way
+    // from the seventh at least, and goes up whatever r is.
+    if (apart < 23) {
+        const uint32_t unit = quarter << apart;
+
+        for (size_t i = 1; i < 7; i++) {
+            low += nvfp4_quarters[i] * unit <= mantissa;
+        }
+        way -= nvfp4_quarters[low] * unit;
+    }
+    const uint64_t chance = (uint64_t)r * (nvfp4_quarters[low + 1] - nvfp4_quarters[low]) *
+                            quarter;
+    // The two sides are brought to one unit by a shift of the smaller. From
+    // 24 places on, the side that is shifted is above every way unless it
+    // is zero, so no more than 32 are shifted.
+    const int places = apart - 24;
+    const bool up = places <= 0 ? chance < (uint64_t)way << -places
+                                : chance << (places < 32 ? places : 32) < way;
+    const unsigned code = low + (up ? 1 : 0);
+
+    return (uint8_t)(code != 0 && nvfp4_negative(value) ? code | 8 : code);
+}
+
+// The elements whose bytes of the key stream are made at a time: sixteen
+// groups, which are 64 blocks of the stream.
+enum : size_t { NVFP4_STREAM = 16 * NVFP4_GROUP };
+
+static_assert((size_t)NVFP4_KEY_BYTES == (size_t)CHACHAPOLY_KEY_BYTES);
+
+// The nonce under which the key stream of a vector is made: the number of
+// the matrix and then that of the vector, each with its lowest byte first.
+static inline void nvfp4_random_nonce(uint8_t nonce[static CHACHAPOLY_NONCE_BYTES],
+                                      uint64_t number, size_t row)
+{
+    store64_le(nonce, number);
+    store32_le(nonce + 8, (uint32_t)row);
+}
+
+static void nvfp4_quantize_random_portable(struct nvfp4 *matrix, const float *values,
+                                           const uint8_t key[static NVFP4_KEY_BYTES],
+                                           uint64_t number)
+{
+    const size_t length = matrix->length;
+    const size_t count = matrix->rows * length;
+    uint8_t nonce[CHACHAPOLY_NONCE_BYTES];
+    uint8_t stream[4 * NVFP4_STREAM];
+
+    matrix->exponent = nvfp4_exponent(nvfp4_largest(values, count));
+    for (size_t group = 0; group < count; group += NVFP4_GROUP) {
+        const size_t at = group % length;
+        const float *const floats = values + group;
+        uint8_t *const scales = matrix->scales + group / NVFP4_BLOCK;
+        uint8_t *const elements = matrix->elements + group / 2;
+        const uint8_t *const drawn = stream + 4 * (at % NVFP4_STREAM);
+
+        // The key stream of the vector from this group on, four bytes for
+        // an element: a block of it is the bytes of sixteen elements.
+        if (at % NVFP4_STREAM == 0) {
+            const size_t some = length - at < NVFP4_STREAM ? length - at : NVFP4_STREAM;
+
+            nvfp4_random_nonce(nonce, number, group / length);
+            memset(stream, 0, 4 * some);
+            chacha20(stream, stream, 4 * some, key, nonce, (uint32_t)(at / 16));
+        }
         for (size_t block = 0; block < NVFP4_GROUP / NVFP4_BLOCK; block++) {
-            const float *const floats = values + group + NVFP4_BLOCK * block;
-            uint8_t *const elements = matrix->elements + (group + NVFP4_BLOCK * block) / 2;
+            scales[block] = nvfp4_scale(nvfp4_largest(floats + NVFP4_BLOCK * block, NVFP4_BLOCK),
+                                        matrix->exponent, true);
+        }
+        nvfp4_gather(scales, NVFP4_GROUP / NVFP4_BLOCK);
+        for (size_t i = 0; i < NVFP4_GROUP; i += 2) {
+            const uint8_t scale = scales[i / NVFP4_BLOCK];
+            uint8_t pair[2] = {0, 0};
 
-            // Under the scale zero every element is zero.
-            if (scales[block] == 0) {
-                memset(elements, 0, NVFP4_BLOCK / 2);
-                continue;
+            // Under the scale zero every element is zero. The number r of
+            // an element is the upper 24 bits of its word of the stream.
+            for (size_t half = 0; half < 2 && scale != 0; half++) {
+                pair[half] = nvfp4_element_random(floats[i + half], scale, matrix->exponent,
+                                                  load32_le(drawn + 4 * (i + half)) >> 8);
             }
-            const struct nvfp4_limits limits = nvfp4_limits(scales[block], matrix->exponent);
-
-            for (size_t i = 0; i < NVFP4_BLOCK; i += 2) {
-                const uint8_t first = nvfp4_element(floats[i], limits);
-                const uint8_t second = nvfp4_element(floats[i + 1], limits);
-
-                elements[i / 2] = (uint8_t)(first | second << 4);
-            }
+            elements[i / 2] = (uint8_t)(pair[0] | pair[1] << 4);
         }
     }
 }
@@ -259,6 +426,7 @@ static void nvfp4_tile_portable(int64_t sums[static NVFP4_TILE * NVFP4_TILE],
 static const struct nvfp4_backend nvfp4_portable = {
     .scales_valid = nvfp4_scales_valid_portable,
     .quantize = nvfp4_quantize_portable,
+    .quantize_transposable = nvfp4_quantize_transposable_portable,
     .tile = nvfp4_tile_portable,
 };
 
@@ -286,6 +454,92 @@ void nvfp4_quantize(struct nvfp4 *matrix, const float *values)
 {
     assert(matrix->length % NVFP4_GROUP == 0 && matrix->length <= NVFP4_LENGTH_MAX);
     nvfp4_select()->quantize(matrix, values);
+}
+
+void nvfp4_quantize_random(struct nvfp4 *matrix, const float *values,
+                           const uint8_t key[static NVFP4_KEY_BYTES], uint64_t number)
+{
+    assert(matrix->length % NVFP4_GROUP == 0 && matrix->length <= NVFP4_LENGTH_MAX);
+    // The number of a vector is four bytes of the nonce.
+    assert(matrix->rows <= UINT64_C(1) << 32);
+    nvfp4_quantize_random_portable(matrix, values, key, number);
+}
+
+bool nvfp4_transposable(const struct nvfp4 *matrix)
+{
+    const size_t blocks = matrix->length / NVFP4_BLOCK;
+
+    if (!nvfp4_valid(matrix) || matrix->rows % NVFP4_GROUP != 0 ||
+        matrix->rows > NVFP4_LENGTH_MAX) {
+        return false;
+    }
+    for (size_t row = 0; row < matrix->rows; row += NVFP4_GROUP) {
+        const uint8_t *const scales = matrix->scales + row * blocks;
+
+        // Each vector has the scales of the first of its sixteen.
+        for (size_t i = 0; i < NVFP4_GROUP; i++) {
+            if (memcmp(scales + i * blocks, scales + (i - i % NVFP4_BLOCK) * blocks, blocks) != 0) {
+                return false;
+            }
+        }
+        // What a group of the transpose gets: the scales that the four
+        // sixteens have for one block.
+        for (size_t block = 0; block < blocks; block++) {
+            uint8_t down[NVFP4_SIXTEENS];
+
+            for (size_t part = 0; part < NVFP4_SIXTEENS; part++) {
+                down[part] = scales[part * NVFP4_BLOCK * blocks + block];
+            }
+            if (!nvfp4_group_valid(down)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+void nvfp4_quantize_transposable(struct nvfp4 *matrix, const float *values)
+{
+    assert(matrix->length % NVFP4_GROUP == 0 && matrix->length <= NVFP4_LENGTH_MAX);
+    assert(matrix->rows % NVFP4_GROUP == 0 && matrix->rows <= NVFP4_LENGTH_MAX);
+    nvfp4_select()->quantize_transposable(matrix, values);
+}
+
+void nvfp4_transpose(struct nvfp4 *transpose, const struct nvfp4 *matrix)
+{
+    const size_t rows = matrix->rows;
+    const size_t length = matrix->length;
+
+    assert(nvfp4_transposable(matrix));
+    assert(transpose->rows == length && transpose->length == rows);
+    // By 64 vectors and 64 elements, so that what is written lies as close
+    // together as what is read.
+    for (size_t row = 0; row < rows; row += NVFP4_GROUP) {
+        for (size_t at = 0; at < length; at += NVFP4_GROUP) {
+            for (size_t j = 0; j < NVFP4_GROUP; j++) {
+                uint8_t *const bytes = transpose->elements + nvfp4_elements_bytes(at + j, rows) +
+                                       row / 2;
+
+                for (size_t i = 0; i < NVFP4_GROUP; i += 2) {
+                    const uint8_t first = matrix->elements[nvfp4_elements_bytes(row + i, length) +
+                                                           (at + j) / 2];
+                    const uint8_t second =
+                        matrix->elements[nvfp4_elements_bytes(row + i + 1, length) + (at + j) / 2];
+                    const unsigned shift = 4 * (j % 2);
+
+                    bytes[i / 2] = (uint8_t)((first >> shift & 15) | (second >> shift & 15) << 4);
+                }
+                // The block of the transpose that these 64 vectors are to
+                // vector at + j takes its four scales from their sixteens.
+                for (size_t part = 0; part < NVFP4_SIXTEENS; part++) {
+                    transpose->scales[nvfp4_scales_bytes(at + j, rows) + row / NVFP4_BLOCK + part] =
+                        matrix->scales[nvfp4_scales_bytes(row + NVFP4_BLOCK * part, length) +
+                                       (at + j) / NVFP4_BLOCK];
+                }
+            }
+        }
+    }
+    transpose->exponent = matrix->exponent;
 }
 
 void nvfp4_values(float *values, const struct nvfp4 *matrix)

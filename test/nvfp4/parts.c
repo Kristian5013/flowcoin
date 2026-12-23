@@ -20,6 +20,10 @@
 // to leave them to the core that the other tests call.
 #define nvfp4_valid nvfp4_parts_valid
 #define nvfp4_quantize nvfp4_parts_quantize
+#define nvfp4_quantize_random nvfp4_parts_quantize_random
+#define nvfp4_transposable nvfp4_parts_transposable
+#define nvfp4_quantize_transposable nvfp4_parts_quantize_transposable
+#define nvfp4_transpose nvfp4_parts_transpose
 #define nvfp4_values nvfp4_parts_values
 #define nvfp4_sums nvfp4_parts_sums
 #define nvfp4_product nvfp4_parts_product
@@ -262,6 +266,24 @@ static void test_tiles(void)
 }
 
 #endif
+
+// The nonce under which the key stream of a vector is made: the number of
+// the matrix and then that of the vector, the lowest byte of each first,
+// and nothing behind them.
+static void test_random_nonce(void)
+{
+    static const uint8_t expected[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    static const uint8_t last[] = {0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff};
+    uint8_t nonce[CHACHAPOLY_NONCE_BYTES + 1];
+
+    memset(nonce, 0x5c, sizeof nonce);
+    nvfp4_random_nonce(nonce, UINT64_C(0x0807060504030201), 0x0c0b0a09);
+    CHECK_BYTES(nonce, expected, sizeof expected);
+    // The last vector that a matrix may have.
+    nvfp4_random_nonce(nonce, 0, UINT32_MAX);
+    CHECK_BYTES(nonce, last, sizeof last);
+    CHECK(nonce[CHACHAPOLY_NONCE_BYTES] == 0x5c);
+}
 
 // A matrix on a card.
 
@@ -743,7 +765,9 @@ void test_nvfp4_parts(void)
     // And the back end for AVX2 is the vector code in each of its parts: a
     // portable function in its place would return the same, more slowly.
     CHECK(nvfp4_avx2.scales_valid == nvfp4_scales_valid_avx2 &&
-          nvfp4_avx2.quantize == nvfp4_quantize_avx2 && nvfp4_avx2.tile == nvfp4_tile_avx2);
+          nvfp4_avx2.quantize == nvfp4_quantize_avx2 &&
+          nvfp4_avx2.quantize_transposable == nvfp4_quantize_transposable_avx2 &&
+          nvfp4_avx2.tile == nvfp4_tile_avx2);
     if (avx2) {
         shake256_init(&stream);
         keccak_absorb(&stream, seed, sizeof seed);
@@ -753,6 +777,7 @@ void test_nvfp4_parts(void)
 #else
     CHECK(nvfp4_select() == &nvfp4_portable);
 #endif
+    test_random_nonce();
     // The program in SPIR-V is looked at where there is no card as well.
     test_card_entries();
     test_card_refused();

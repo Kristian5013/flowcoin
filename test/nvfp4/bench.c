@@ -81,6 +81,24 @@ static void run_quantize(void)
     nvfp4_quantize(&batch.matrix, floats);
 }
 
+static void run_quantize_random(void)
+{
+    static const uint8_t key[NVFP4_KEY_BYTES] = {1};
+
+    nvfp4_quantize_random(&batch.matrix, floats, key, 1);
+}
+
+static void run_quantize_transposable(void)
+{
+    nvfp4_quantize_transposable(&batch.matrix, floats);
+}
+
+// The transpose of the matrix that run_quantize_transposable() left.
+static void run_transpose(void)
+{
+    nvfp4_transpose(&layer.matrix, &batch.matrix);
+}
+
 static void run_valid(void)
 {
     if (!nvfp4_valid(&batch.matrix)) {
@@ -119,6 +137,13 @@ void bench_nvfp4(void)
     quantized(&batch, BATCH, LENGTH);
     bench("nvfp4_quantize, 64 of 4096", run_quantize, BATCH * LENGTH,
           BATCH * LENGTH * sizeof(float));
+    bench("nvfp4_quantize_random, 64 of 4096", run_quantize_random, BATCH * LENGTH,
+          BATCH * LENGTH * sizeof(float));
+    bench("nvfp4_quantize_transposable, 64 of 4096", run_quantize_transposable, BATCH * LENGTH,
+          BATCH * LENGTH * sizeof(float));
+    layer.matrix.rows = LENGTH;
+    layer.matrix.length = BATCH;
+    bench("nvfp4_transpose, 64 of 4096", run_transpose, BATCH * LENGTH, 0);
     bench("nvfp4_valid, 64 of 4096", run_valid, BATCH * LENGTH, 0);
     bench("nvfp4_values, 64 of 4096", run_values, BATCH * LENGTH,
           BATCH * LENGTH * sizeof(float));
