@@ -158,16 +158,16 @@ Not decided yet:
 
 ## Training and inference
 
-Training and inference run on FlowCoin's own kernel: code in this
+Training and inference run on FlowCoin's own engine: code in this
 repository, as every primitive is, and not llama.cpp, vLLM or another
-engine. What the network computes is part of what the nodes agree on, and
+one. What the network computes is part of what the nodes agree on, and
 that is not left to a project that others maintain.
 
 Every machine computes the same bytes. A contribution to the training is
 checked by computing it again, and the nodes agree on a model only if each
 of them arrives at the same one. A result that differed in its last bit
 from one graphics card to the next would divide them. So every operation
-of the kernel has one result, defined to the bit, and whatever runs it
+of the engine has one result, defined to the bit, and whatever runs it
 returns that result.
 
 - The weights, and what they are multiplied with, are numbers in NVFP4:
@@ -195,7 +195,7 @@ returns that result.
   exact sum is one. Where they differ it goes on in integers. To take
   every result to an integer makes a product take about half as long
   again, and what is exact has no rounding to differ in.
-- Whatever else the kernel computes is defined in the same way: in
+- Whatever else the engine computes is defined in the same way: in
   integers, or in the operations on floats that every card rounds
   correctly, which are addition, subtraction and multiplication, taken in
   one fixed order. Division, square roots and exponentials are rounded
@@ -209,7 +209,7 @@ returns that result.
   other card is driven through Vulkan, which the drivers of all vendors
   implement.
 - A card that is driven through Vulkan has version 1.3 of it and integers
-  of 64 bits. That version obliges every driver to what the kernel builds
+  of 64 bits. That version obliges every driver to what the engine builds
   on: memory that a program reaches by its address, and an instruction
   for the sum of the products of the four bytes of two words. With that
   instruction a product of matrices is computed in integers from end to
@@ -241,15 +241,26 @@ returns that result.
   detection, which have a portable equivalent; the clearing of registers,
   which C has no words for; and the opening of a graphics driver's
   library, without which a machine has no cards.
-- The code lies flat in the repository root, one file per subsystem with
-  its header, as in SQLite, zlib and OpenSSH. A subsystem is read from top
-  to bottom in one place. Tests, known answers and benchmarks are in
-  `test/`, documents in `doc/`.
-- A primitive is one file that holds every implementation of it: the
-  portable one, those for the vector instructions of a processor, and the
-  programs that a graphics card runs. They share one description of the
-  algorithm and return the same bytes. Of those for the processor, the
-  fastest that it supports is chosen when the program runs.
+- The code lies in a directory for each part of the system: `base`,
+  which every other part stands on, `crypto`, `net`, and `engine`, which
+  trains the model and runs it. A file is included by its path from the
+  root, so where one part uses another, the line says so. Tests, known
+  answers and benchmarks are in `test/`, with a directory for each
+  module, and documents in `doc/`.
+- A module has a header with what it offers and portable code that
+  defines every result. Its other implementations return the same bytes,
+  and the fastest that the machine supports is chosen when the program
+  runs.
+- A cryptographic primitive is one file that holds all of them: the
+  portable code and the code for the vector instructions of a processor
+  share one description of the algorithm and are read against each other.
+- A module of the engine keeps them apart, a file for each, in the
+  directory of the back end that runs it: `cpu`, `cuda`, `vulkan`. They
+  are written in languages of their own there, the instructions of a
+  processor, the assembly language of NVIDIA's cards and a builder of
+  SPIR-V, and in one file with these the code that defines the result was
+  hard to find. A new operation is one more file in each back end, and a
+  new kind of processor is one more directory.
 - Code that works with a secret takes the same steps and reads the same
   memory whatever the secret is. Before it returns to its caller it clears
   the registers and the stack it worked on, in one call that is written
