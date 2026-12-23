@@ -19,6 +19,8 @@ set(test_sources
   chachapoly/parts.c
   chachapoly/tests.c
   cpu/tests.c
+  float32/parts.c
+  float32/tests.c
   keccak/tests.c
   mlkem/parts.c
   mlkem/tests.c
@@ -87,6 +89,7 @@ endforeach()
 add_executable(bench_flowcoin
   bench.c
   chachapoly/bench.c
+  float32/bench.c
   keccak/bench.c
   mlkem/bench.c
   nvfp4/bench.c

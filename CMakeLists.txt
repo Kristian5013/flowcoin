@@ -73,6 +73,7 @@ set(core_sources
   crypto/mlkem.c
   crypto/slhdsa.c
   engine/card.c
+  engine/float32.c
   engine/nvfp4.c
   engine/nvfp4_card.c
   engine/cpu/nvfp4_avx2.c

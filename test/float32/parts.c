@@ -1,0 +1,555 @@
+// Copyright (c) 2026 Kristian Pilatovich
+// Distributed under the MIT software license, see the accompanying
+// file LICENSE or https://opensource.org/license/mit.
+
+// Tests of the parts of float32.c. Nothing outside that file can call
+// them, yet each has cases that no result of a whole function shows by
+// itself: a float is made right only if every bit that falls off is
+// weighed right, and the root, the angle and the power each have ends that
+// drawn vectors do not reach.
+//
+// So this file is float32.c with tests after it. The functions that
+// float32.c offers are renamed here, to leave the names to the core that
+// the other tests call.
+//
+// A part is tested against the model of vectors.py, against the processor
+// where it has an opinion, which is how it turns a whole number into a
+// float, and against what follows from the meaning of the part: a cosine
+// and a sine whose squares come to one, a power of e that is the product
+// of two others.
+#define float32_add float32_parts_add
+#define float32_square float32_parts_square
+#define float32_norm float32_parts_norm
+#define float32_turn float32_parts_turn
+#define float32_softmax float32_parts_softmax
+
+#include "engine/float32.c"
+
+#include "base/bytes.h"
+#include "crypto/keccak.h"
+#include "test/check.h"
+#include "test/float32/vectors.h"
+#include "test/suites.h"
+
+#define COUNT(array) (sizeof(array) / sizeof((array)[0]))
+
+// An integer wide enough for the square of one of 64 bits.
+typedef unsigned _BitInt(128) wide;
+
+enum : uint32_t {
+    SIGN = 0x80000000,
+    ONE = 0x3f800000,
+    LARGEST = 0x7f7fffff,
+    SMALLEST = 0x00800000,
+};
+
+enum : size_t {
+    // The numbers that are drawn at a time, and the angles and the numbers
+    // that a part is swept over.
+    DRAWN = 4096,
+    SWEPT = 65536,
+};
+
+static float float_of(uint32_t bits)
+{
+    float value;
+
+    memcpy(&value, &bits, sizeof value);
+    return value;
+}
+
+static uint32_t bits_of(float value)
+{
+    uint32_t bits;
+
+    memcpy(&bits, &value, sizeof bits);
+    return bits;
+}
+
+// Numbers of 64 bits, the same in every run: a stream of SHAKE256 over a
+// label and a byte.
+static uint64_t numbers[DRAWN];
+
+static void draw(uint8_t number)
+{
+    static const char label[] = "FlowCoin float32 test numbers";
+    static uint8_t bytes[8 * DRAWN];
+    uint8_t input[sizeof label];
+
+    memcpy(input, label, sizeof label - 1);
+    input[sizeof label - 1] = number;
+    shake256(bytes, sizeof bytes, input, sizeof input);
+    for (size_t i = 0; i < DRAWN; i++) {
+        numbers[i] = load64_le(bytes + 8 * i);
+    }
+}
+
+// The tables and the two numbers are those that the model works out from
+// what they stand for.
+static void test_tables(void)
+{
+    static_assert(COUNT(float32_turns) == COUNT(float32_model_turns));
+    static_assert(COUNT(float32_sine) == COUNT(float32_model_sine));
+    static_assert(COUNT(float32_cosine) == COUNT(float32_model_cosine));
+    static_assert(COUNT(float32_powers) == COUNT(float32_model_powers));
+    static_assert(COUNT(float32_turns) == FLOAT32_HEAD / 2);
+    CHECK(memcmp(float32_turns, float32_model_turns, sizeof float32_turns) == 0);
+    CHECK(memcmp(float32_sine, float32_model_sine, sizeof float32_sine) == 0);
+    CHECK(memcmp(float32_cosine, float32_model_cosine, sizeof float32_cosine) == 0);
+    CHECK(memcmp(float32_powers, float32_model_powers, sizeof float32_powers) == 0);
+    CHECK(FLOAT32_LOG2_E == float32_model_log2_e && FLOAT32_LN_2 == float32_model_ln_2);
+    CHECK(FLOAT32_POWER_END == UINT64_C(64) << 26);
+}
+
+static bool took(uint32_t bits, uint32_t mantissa, int field, bool negative)
+{
+    const struct float32_parts parts = float32_take(float_of(bits));
+
+    return parts.mantissa == mantissa && parts.field == field && parts.negative == negative;
+}
+
+// A float is taken apart as float32.h takes it.
+static void test_take(void)
+{
+    // Zeros of either sign, and what counts as zero: no sign is left.
+    CHECK(took(0, 0, 0, false) && took(SIGN, 0, 0, false));
+    CHECK(took(0x00000001, 0, 0, false) && took(0x007fffff, 0, 0, false));
+    CHECK(took(0x807fffff, 0, 0, false) && took(0x80400000, 0, 0, false));
+    // What is not finite is the largest float of its sign.
+    CHECK(took(0x7f800000, 0xffffff, 254, false) && took(0xff800000, 0xffffff, 254, true));
+    CHECK(took(0x7fc00000, 0xffffff, 254, false) && took(0xffffffff, 0xffffff, 254, true));
+    CHECK(took(0x7f800001, 0xffffff, 254, false));
+    // Every other float has its mantissa with the highest bit set.
+    CHECK(took(ONE, 0x800000, 127, false) && took(0xbf800001, 0x800001, 127, true));
+    CHECK(took(SMALLEST, 0x800000, 1, false) && took(SMALLEST | SIGN, 0x800000, 1, true));
+    CHECK(took(LARGEST, 0xffffff, 254, false) && took(0xff7ffffe, 0xfffffe, 254, true));
+    CHECK(took(0x00ffffff, 0xffffff, 1, false) && took(0x7f000000, 0x800000, 254, false));
+}
+
+// The float that the processor turns a whole number into, to the nearest
+// one as float32.h rounds.
+static uint32_t processor_float(uint64_t number)
+{
+    volatile uint64_t from = number;
+    volatile float value = (float)from;
+
+    return bits_of(value);
+}
+
+// What float32_make() is to return for a magnitude and a field: the float
+// of the magnitude, which stands for a field of 150, with the difference
+// in its exponent.
+static uint32_t made(bool negative, uint64_t magnitude, int field)
+{
+    const uint32_t bits = processor_float(magnitude);
+    const int moved = (int)(bits >> 23) + field - 150;
+
+    if (magnitude == 0 || moved < 1) {
+        return 0;
+    }
+    if (moved > 254) {
+        return LARGEST | (negative ? SIGN : 0);
+    }
+    return (uint32_t)moved << 23 | (bits & 0x7fffff) | (negative ? SIGN : 0);
+}
+
+static bool makes(bool negative, uint64_t magnitude, int field)
+{
+    return bits_of(float32_make(negative, magnitude, field)) == made(negative, magnitude, field);
+}
+
+static void test_make(void)
+{
+    bool right = true;
+
+    // Cases by hand. On the middle between two floats the one with an even
+    // mantissa: 2^24 + 1 comes down and 2^24 + 3 goes up.
+    CHECK(bits_of(float32_make(false, 0x1000001, 150)) == 0x4b800000);
+    CHECK(bits_of(float32_make(false, 0x1000002, 150)) == 0x4b800001);
+    CHECK(bits_of(float32_make(false, 0x1000003, 150)) == 0x4b800002);
+    CHECK(bits_of(float32_make(true, 0x1000003, 150)) == 0xcb800002);
+    // A mantissa of ones that goes up is the next power of two.
+    CHECK(bits_of(float32_make(false, 0x1ffffff, 150)) == 0x4c000000);
+    CHECK(bits_of(float32_make(false, 0x1fffffe, 150)) == 0x4bffffff);
+    // The smallest float with a whole mantissa, what comes up to it, and
+    // what stays below it and is zero, without a sign.
+    CHECK(bits_of(float32_make(false, 0x800000, 1)) == SMALLEST);
+    CHECK(bits_of(float32_make(true, 0x1ffffff, -1)) == (SMALLEST | SIGN));
+    CHECK(bits_of(float32_make(true, 0x1fffffe, -1)) == 0);
+    CHECK(bits_of(float32_make(true, 0x7fffff, 1)) == 0);
+    CHECK(bits_of(float32_make(false, 1, 0)) == 0 && bits_of(float32_make(true, 1, -1000)) == 0);
+    // The largest float, and what is beyond it.
+    CHECK(bits_of(float32_make(false, 0xffffff, 254)) == LARGEST);
+    CHECK(bits_of(float32_make(true, 0x1fffffe, 253)) == (LARGEST | SIGN));
+    CHECK(bits_of(float32_make(false, 0x1ffffff, 253)) == LARGEST);
+    CHECK(bits_of(float32_make(true, 0x1000000, 254)) == (LARGEST | SIGN));
+    CHECK(bits_of(float32_make(false, 1, 1000)) == LARGEST);
+    CHECK(bits_of(float32_make(false, UINT64_MAX, 254)) == LARGEST);
+    // Nothing has no sign, whatever the field.
+    for (int field = -400; field <= 400; field += 50) {
+        right &= bits_of(float32_make(true, 0, field)) == 0;
+        right &= bits_of(float32_make(false, 0, field)) == 0;
+    }
+    CHECK(right);
+
+    // Against the processor. Numbers of every width, with every pattern of
+    // the bits that fall off around the middle: a mantissa that is even or
+    // odd, then the bit of the half, then nothing, one bit at the low end
+    // or all bits.
+    for (int width = 1; width <= 64; width++) {
+        const int below = width > 24 ? width - 24 : 0;
+
+        for (uint64_t top = 0; top < 4; top++) {
+            for (uint64_t half = 0; half < 2; half++) {
+                for (unsigned rest = 0; rest < 3; rest++) {
+                    const uint64_t highest = UINT64_C(1) << (width - 1);
+                    uint64_t number = highest;
+
+                    if (below >= 1) {
+                        number |= (top & 1) << below;
+                        number |= (top >> 1) * ((highest - 1) >> below << below);
+                        number |= half << (below - 1);
+                    }
+                    if (below >= 2) {
+                        const uint64_t all = (UINT64_C(1) << (below - 1)) - 1;
+
+                        number |= rest == 0 ? 0 : rest == 1 ? 1 : all;
+                    }
+                    right &= makes(false, number, 150) && makes(true, number, 150);
+                    // At both ends of the exponents.
+                    for (int field = -70; field <= 300; field += 37) {
+                        right &= makes(top % 2 != 0, number, field);
+                    }
+                    for (int field = 21 - width; field <= 27 - width; field++) {
+                        right &= makes(false, number, field);
+                    }
+                    for (int field = 275 - width; field <= 281 - width; field++) {
+                        right &= makes(true, number, field);
+                    }
+                }
+            }
+        }
+    }
+    CHECK(right);
+    draw(1);
+    for (size_t i = 0; i < DRAWN; i++) {
+        const uint64_t number = numbers[i] >> (numbers[(i + 1) % DRAWN] & 63);
+        const int field = (int)(numbers[(i + 2) % DRAWN] % 500) - 100;
+
+        right &= makes(false, number, 150) && makes(i % 2 != 0, number, field);
+    }
+    CHECK(right);
+
+    // A number with a sign.
+    CHECK(bits_of(float32_make_signed(-5, 150)) == 0xc0a00000);
+    CHECK(bits_of(float32_make_signed(5, 150)) == 0x40a00000);
+    CHECK(bits_of(float32_make_signed(0, 150)) == 0);
+    CHECK(bits_of(float32_make_signed(INT64_MIN, 150)) == 0xdf000000);
+    CHECK(bits_of(float32_make_signed(INT64_MAX, 150)) == 0x5f000000);
+    CHECK(bits_of(float32_make_signed(-1, 127)) == 0xb4000000);
+}
+
+// Whether a number is the whole part of the square root of another.
+static bool is_root(uint32_t root, uint64_t number)
+{
+    return (wide)root * root <= number && ((wide)root + 1) * ((wide)root + 1) > number;
+}
+
+static void test_root(void)
+{
+    bool right = true;
+
+    for (uint64_t number = 0; number < 5000; number++) {
+        right &= is_root(float32_root(number), number);
+    }
+    // Around the squares of numbers of every width, of the largest one too.
+    for (int width = 1; width <= 32; width++) {
+        for (uint64_t more = 0; more < 2; more++) {
+            const uint64_t low = UINT64_C(1) << (width - 1);
+            const uint64_t ends[2] = {low + more * (low / 3), 2 * low - 1 - more};
+
+            for (size_t end = 0; end < 2; end++) {
+                const uint64_t root = ends[end];
+
+                if (root == 0) {
+                    continue;
+                }
+                right &= float32_root(root * root) == root;
+                right &= float32_root(root * root + 1) == root;
+                right &= float32_root(root * root - 1) == root - 1;
+                right &= float32_root(root * root + 2 * root) == root;
+            }
+        }
+    }
+    CHECK(right);
+    CHECK(float32_root(0) == 0 && float32_root(1) == 1 && float32_root(3) == 1);
+    CHECK(float32_root(UINT64_MAX) == UINT32_MAX);
+    CHECK(float32_root(UINT64_C(0xfffffffe00000001)) == UINT32_MAX);
+    CHECK(float32_root(UINT64_C(0xfffffffe00000000)) == UINT32_MAX - 1);
+    CHECK(float32_root(UINT64_C(1) << 63) == 0xb504f333);
+    draw(2);
+    for (size_t i = 0; i < DRAWN; i++) {
+        const uint64_t number = numbers[i] >> (numbers[(i + 1) % DRAWN] & 63);
+
+        right &= is_root(float32_root(number), number);
+    }
+    CHECK(right);
+}
+
+// The digest that vectors.h gives of what a part computes.
+static void check_digest(struct keccak *sponge, const char *hex)
+{
+    uint8_t digest[32];
+    uint8_t expected[32];
+
+    keccak_squeeze(sponge, digest, sizeof digest);
+    CHECK(unhex(expected, sizeof expected, hex) == sizeof expected);
+    CHECK_BYTES(digest, expected, sizeof digest);
+}
+
+// A cosine or a sine with its sign, in units of 2^-32.
+static int64_t signed_of(uint64_t magnitude, bool negative)
+{
+    return negative ? -(int64_t)magnitude : (int64_t)magnitude;
+}
+
+static void test_angle(void)
+{
+    const uint64_t quarter = UINT64_C(1) << 62;
+    bool right = true;
+
+    for (size_t i = 0; i < COUNT(float32_model_angles); i++) {
+        const struct float32_model_angle *const model = &float32_model_angles[i];
+        const struct float32_angle angle = float32_angle(model->phase);
+
+        CHECK(angle.cosine == model->cosine && angle.sine == model->sine);
+        CHECK(angle.cosine_negative == model->cosine_negative);
+        CHECK(angle.sine_negative == model->sine_negative);
+    }
+    // Many angles, as vectors.h describes them.
+    struct keccak sponge;
+
+    shake256_init(&sponge);
+    for (uint64_t i = 0; i < SWEPT; i++) {
+        const struct float32_angle angle = float32_angle(UINT64_C(0x9e3779b97f4a7c15) * i);
+        uint8_t bytes[17];
+
+        store64_le(bytes, angle.cosine);
+        store64_le(bytes + 8, angle.sine);
+        bytes[16] = (uint8_t)(angle.cosine_negative + 2 * angle.sine_negative);
+        keccak_absorb(&sponge, bytes, sizeof bytes);
+    }
+    check_digest(&sponge, float32_model_swept_angles);
+
+    // No turn, and the quarters of one: one and nothing.
+    for (unsigned quarters = 0; quarters < 4; quarters++) {
+        const struct float32_angle angle = float32_angle(quarters * quarter);
+        const int64_t ones[4] = {INT64_C(1) << 32, 0, -(INT64_C(1) << 32), 0};
+
+        CHECK(signed_of(angle.cosine, angle.cosine_negative) == ones[quarters]);
+        CHECK(signed_of(angle.sine, angle.sine_negative) == ones[(quarters + 3) % 4]);
+    }
+    // What follows from the meaning, at drawn angles: neither is beyond
+    // one, their squares come to one within 2^-29, a quarter of a turn on
+    // the cosine is the sine below zero and the sine is the cosine, and
+    // the angle the other way round has the same cosine and the sine below
+    // zero. The angles are whole units of 2^-32 of a turn, of which the
+    // other way round is one as well.
+    draw(3);
+    for (size_t i = 0; i < DRAWN; i++) {
+        const uint64_t phase = numbers[i] >> 32 << 32;
+        const struct float32_angle angle = float32_angle(phase);
+        const struct float32_angle on = float32_angle(phase + quarter);
+        const struct float32_angle back = float32_angle(0 - phase);
+        const struct float32_angle with_rest = float32_angle(numbers[i]);
+        const int64_t cosine = signed_of(angle.cosine, angle.cosine_negative);
+        const int64_t sine = signed_of(angle.sine, angle.sine_negative);
+        const wide squares = (wide)angle.cosine * angle.cosine + (wide)angle.sine * angle.sine;
+        const wide one = (wide)1 << 64;
+        const wide off = squares > one ? squares - one : one - squares;
+
+        right &= angle.cosine <= UINT64_C(1) << 32 && angle.sine <= UINT64_C(1) << 32;
+        right &= off <= (wide)1 << 35;
+        right &= signed_of(on.cosine, on.cosine_negative) == -sine;
+        right &= signed_of(on.sine, on.sine_negative) == cosine;
+        // Not at the ends of an eighth, where one of the two series ends
+        // and the other begins.
+        if ((phase << 3) != 0) {
+            right &= signed_of(back.cosine, back.cosine_negative) == cosine;
+            right &= signed_of(back.sine, back.sine_negative) == -sine;
+        }
+        // What is below 2^-32 of a turn makes no difference.
+        right &= signed_of(with_rest.cosine, with_rest.cosine_negative) == cosine;
+        right &= signed_of(with_rest.sine, with_rest.sine_negative) == sine;
+    }
+    CHECK(right);
+}
+
+// One of the two products of a turn, with every bit that it has.
+static void test_times(void)
+{
+    const struct float32_parts one = {0x800000, 100, false};
+    const struct float32_parts all = {0xffffff, 100, true};
+    const uint64_t whole = UINT64_C(1) << 32;
+    bool right = true;
+
+    CHECK(float32_times(one, whole, false, 100) == INT64_C(0x800000) << 32);
+    CHECK(float32_times(one, whole, true, 100) == -(INT64_C(0x800000) << 32));
+    CHECK(float32_times(all, whole, false, 100) == -(INT64_C(0xffffff) << 32));
+    CHECK(float32_times(all, whole, true, 100) == INT64_C(0xffffff) << 32);
+    CHECK(float32_times(all, 0, true, 100) == 0);
+    // Shifted down to the exponent of the other float, by every number of
+    // bits, and nothing from 56 on, which is all the bits of a product.
+    for (int down = 0; down < 300; down++) {
+        const wide product = (wide)0xffffff * 0xfffffffb;
+        const int64_t cut = down < 56 ? (int64_t)(uint64_t)(product >> down) : 0;
+
+        right &= float32_times(all, 0xfffffffb, false, 100 + down) == -cut;
+        right &= float32_times(all, 0xfffffffb, true, 100 + down) == cut;
+    }
+    CHECK(right);
+    // A zero, whose field is nothing, below a float of the largest
+    // exponent.
+    CHECK(float32_times((struct float32_parts){0, 0, false}, whole, true, 254) == 0);
+}
+
+// Two to a power, as a double.
+static double two_to(int power)
+{
+    const uint64_t bits = (uint64_t)(1023 + power) << 52;
+    double value;
+
+    memcpy(&value, &bits, sizeof value);
+    return value;
+}
+
+static void test_fixed(void)
+{
+    const int64_t unit = INT64_C(1) << 26;
+    const int64_t most = INT64_C(1) << 62;
+    bool right = true;
+
+    CHECK(float32_fixed(1, 0) == unit && float32_fixed(-1, 0) == -unit);
+    CHECK(float32_fixed(1.5f, 3) == 12 * unit && float32_fixed(-0.375f, -1) == -3 * unit / 16);
+    CHECK(float32_fixed(0, 0) == 0 && float32_fixed(float_of(SIGN), 64) == 0);
+    // What is below 2^-26 falls off, toward zero from either side.
+    CHECK(float32_fixed(0x1p-26f, 0) == 1 && float32_fixed(-0x1p-26f, 0) == -1);
+    CHECK(float32_fixed(0x1.8p-26f, 0) == 1 && float32_fixed(-0x1.8p-26f, 0) == -1);
+    CHECK(float32_fixed(0x1.fffffep-27f, 0) == 0 && float32_fixed(-0x1.fffffep-27f, 0) == 0);
+    CHECK(float32_fixed(0x1.fffffep-4f, 0) == (INT64_C(1) << 23) - 1);
+    CHECK(float32_fixed(-0x1.fffffep-4f, 0) == 1 - (INT64_C(1) << 23));
+    CHECK(float32_fixed(0x1.fffffep-3f, 0) == (INT64_C(1) << 24) - 1);
+    // 2^36 and beyond is 2^36, of either sign, and so is what is not
+    // finite; the float before 2^36 is itself.
+    CHECK(float32_fixed(0x1p36f, 0) == most && float32_fixed(-0x1p36f, 0) == -most);
+    CHECK(float32_fixed(0x1p37f, 0) == most && float32_fixed(-0x1p100f, 0) == -most);
+    CHECK(float32_fixed(0x1.fffffep35f, 0) == most - (INT64_C(1) << 38));
+    CHECK(float32_fixed(-0x1.fffffep35f, 0) == (INT64_C(1) << 38) - most);
+    CHECK(float32_fixed(float_of(LARGEST), 0) == most);
+    CHECK(float32_fixed(float_of(0x7f800000), -64) == most);
+    CHECK(float32_fixed(float_of(0xff800000), -64) == -most);
+    CHECK(float32_fixed(float_of(0xffc00000), 0) == -most);
+    // What counts as zero is zero times every power of two.
+    CHECK(float32_fixed(float_of(0x007fffff), 64) == 0);
+    CHECK(float32_fixed(float_of(0x807fffff), 64) == 0);
+    // The power of two at both ends.
+    CHECK(float32_fixed(1, 64) == most && float32_fixed(1, 36) == most);
+    CHECK(float32_fixed(1, 35) == most / 2 && float32_fixed(1, -26) == 1);
+    CHECK(float32_fixed(1, -27) == 0 && float32_fixed(1, -64) == 0);
+    CHECK(float32_fixed(0x1p-30f, 30) == unit && float32_fixed(0x1p-100f, 64) == 0);
+    CHECK(float32_fixed(float_of(SMALLEST), 64) == 0 && float32_fixed(0x1p-90f, 64) == 1);
+
+    // Against the processor: a float times a power of two is exact as a
+    // double, and a double is cut off toward zero where it becomes a whole
+    // number.
+    draw(4);
+    for (size_t i = 0; i < DRAWN; i++) {
+        const uint32_t field = 64 + (uint32_t)(numbers[i] >> 32) % 128;
+        const float value = float_of(((uint32_t)numbers[i] & 0x807fffff) | field << 23);
+        const int power = (int)(numbers[i] >> 40 & 127) - 64;
+        const double scaled = (double)value * two_to(power + 26);
+        int64_t expected = most;
+
+        if (scaled <= -0x1p62) {
+            expected = -most;
+        } else if (scaled < 0x1p62) {
+            expected = (int64_t)scaled;
+        }
+        right &= float32_fixed(value, power) == expected;
+    }
+    CHECK(right);
+}
+
+static void test_power(void)
+{
+    const uint64_t one = UINT64_C(1) << 32;
+    bool right = true;
+
+    for (size_t i = 0; i < COUNT(float32_model_powers_of); i++) {
+        CHECK(float32_power(float32_model_powers_of[i].below) ==
+              float32_model_powers_of[i].power);
+    }
+    // Many numbers, as vectors.h describes them.
+    struct keccak sponge;
+
+    shake256_init(&sponge);
+    for (uint64_t i = 0; i < SWEPT; i++) {
+        const uint64_t below = (UINT64_C(0xc2b2ae3d27d4eb4f) * i & 0xffffffff) >> (i % 12);
+        uint8_t bytes[8];
+
+        store64_le(bytes, float32_power(below));
+        keccak_absorb(&sponge, bytes, sizeof bytes);
+    }
+    check_digest(&sponge, float32_model_swept_powers);
+
+    // e to the power of nothing is one; from 64 on there is nothing left,
+    // and before that from where the power is below 2^-32.
+    CHECK(float32_power(0) == one && float32_power(1) < one);
+    CHECK(float32_power(FLOAT32_POWER_END - 1) == 0 && float32_power(FLOAT32_POWER_END) == 0);
+    CHECK(float32_power(FLOAT32_POWER_END + 1) == 0 && float32_power(UINT64_MAX) == 0);
+    CHECK(float32_power(UINT64_C(1) << 63) == 0 && float32_power(UINT64_C(1) << 57) == 0);
+    CHECK(float32_power(UINT64_C(23) << 26) == 0 && float32_power(UINT64_C(22) << 26) == 1);
+    // One over e, 1580030168.7 units of 2^-32, and e to the power of minus
+    // the natural logarithm of two, a half: 46516320 units of 2^-26 are
+    // that logarithm and an eighth of a unit.
+    CHECK(float32_power(UINT64_C(1) << 26) - 1580030153 <= 32);
+    CHECK(float32_power(46516320) - (one / 2 - 20) <= 32);
+
+    // No larger for a larger number, and the power of a sum is the product
+    // of the powers, within what each is from the true one: 16 units.
+    draw(5);
+    for (size_t i = 0; i < DRAWN; i++) {
+        const uint64_t a = numbers[i] % (UINT64_C(24) << 26) >> (numbers[i] >> 60);
+        const uint64_t b = numbers[(i + 1) % DRAWN] % (UINT64_C(24) << 26) >> (i % 16);
+        const uint64_t sum = float32_power(a + b);
+        const uint64_t product = float32_power(a) * (float32_power(b) >> 1) >> 31;
+
+        right &= float32_power(a + 1) <= float32_power(a);
+        right &= float32_power(a + b) <= float32_power(a);
+        right &= (sum > product ? sum - product : product - sum) <= 50;
+    }
+    CHECK(right);
+}
+
+static void test_below(void)
+{
+    const int64_t most = INT64_C(1) << 62;
+
+    CHECK(float32_below(5, 5) == 0 && float32_below(0, -1) == 1 && float32_below(7, -9) == 16);
+    CHECK(float32_below(most, -most) == UINT64_C(1) << 63);
+    CHECK(float32_below(-most, -most) == 0 && float32_below(most, most - 1) == 1);
+    CHECK(float32_below(most, 0) == (uint64_t)most && float32_below(0, -most) == (uint64_t)most);
+}
+
+void test_float32_parts(void)
+{
+    test_tables();
+    test_take();
+    test_make();
+    test_root();
+    test_angle();
+    test_times();
+    test_fixed();
+    test_power();
+    test_below();
+}

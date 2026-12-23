@@ -1,0 +1,1085 @@
+// Copyright (c) 2026 Kristian Pilatovich
+// Distributed under the MIT software license, see the accompanying
+// file LICENSE or https://opensource.org/license/mit.
+
+#include "engine/float32.h"
+
+#include "base/bytes.h"
+#include "crypto/keccak.h"
+#include "test/check.h"
+#include "test/float32/vectors.h"
+#include "test/suites.h"
+
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(__x86_64__)
+#include <immintrin.h>
+#endif
+
+// The numbers of the header.
+static_assert(FLOAT32_LENGTH_MAX == 65536 && FLOAT32_ROW_MAX == 16777216 && FLOAT32_HEAD == 64);
+
+enum : size_t {
+    // The most floats of an array of the tests, but for the longest row of
+    // scores.
+    FLOATS_MAX = 65536,
+    // An array that a function writes is followed by this many floats that
+    // hold UNWRITTEN in every byte before the call.
+    GUARD = 64,
+    // The bytes that floats are drawn from: five for each.
+    STREAM_MAX = 5 * FLOATS_MAX,
+    DIGEST_LEN = 32,
+};
+
+enum : uint8_t { UNWRITTEN = 0x5c };
+
+enum : uint32_t {
+    SIGN = 0x80000000,
+    ONE = 0x3f800000,
+    LARGEST = 0x7f7fffff,
+    // The smallest float with a whole mantissa.
+    SMALLEST = 0x00800000,
+};
+
+#define COUNT(array) (sizeof(array) / sizeof((array)[0]))
+
+static float inputs[FLOATS_MAX + GUARD];
+static float others[FLOATS_MAX + GUARD];
+static float outputs[FLOATS_MAX + GUARD];
+static float again[FLOATS_MAX + GUARD];
+static float scales[FLOATS_MAX + GUARD];
+static float scales_again[FLOATS_MAX + GUARD];
+static uint8_t stream[STREAM_MAX];
+
+static float float_of(uint32_t bits)
+{
+    float value;
+
+    memcpy(&value, &bits, sizeof value);
+    return value;
+}
+
+static uint32_t bits_of(float value)
+{
+    uint32_t bits;
+
+    memcpy(&bits, &value, sizeof bits);
+    return bits;
+}
+
+// An array that a function is to write `count` floats of, with UNWRITTEN
+// in every byte of them and of the floats after them.
+static float *fresh(float *array, size_t count)
+{
+    assert(count <= FLOATS_MAX);
+    memset(array, UNWRITTEN, (count + GUARD) * sizeof(float));
+    return array;
+}
+
+// Whether the floats after the first `count` are as fresh() left them.
+static bool kept(const float *array, size_t count)
+{
+    return all_bytes((const uint8_t *)(const void *)(array + count), GUARD * sizeof(float),
+                     UNWRITTEN);
+}
+
+// Whether two arrays hold the same floats, bit for bit.
+static bool same(const float *a, const float *b, size_t count)
+{
+    return memcmp(a, b, count * sizeof(float)) == 0;
+}
+
+// Whether every one of `count` floats is the given one, bit for bit.
+static bool all_floats(const float *values, size_t count, uint32_t bits)
+{
+    bool all = true;
+
+    for (size_t i = 0; i < count; i++) {
+        all &= bits_of(values[i]) == bits;
+    }
+    return all;
+}
+
+// Floats as vectors.h describes them.
+static void draw_floats(float *values, size_t count, uint8_t number, unsigned low, unsigned span,
+                        unsigned zeros)
+{
+    static const char label[] = "FlowCoin float32 test floats";
+    uint8_t input[sizeof label];
+
+    assert(5 * count <= sizeof stream);
+    memcpy(input, label, sizeof label - 1);
+    input[sizeof label - 1] = number;
+    shake256(stream, 5 * count, input, sizeof input);
+    for (size_t i = 0; i < count; i++) {
+        const uint32_t r = load32_le(stream + 5 * i);
+        const uint32_t bits = (r & 0x807fffff) | (low + (r >> 23 & 255) % span) << 23;
+
+        values[i] = float_of(stream[5 * i + 4] < zeros ? bits & SIGN : bits);
+    }
+}
+
+// The digest that vectors.h gives of floats: four bytes each, the lowest
+// first.
+static void check_floats_digest(const float *values, size_t count, const char *hex)
+{
+    struct keccak sponge;
+    uint8_t digest[DIGEST_LEN];
+    uint8_t expected[DIGEST_LEN];
+
+    shake256_init(&sponge);
+    for (size_t i = 0; i < count; i++) {
+        uint8_t bytes[4];
+
+        store32_le(bytes, bits_of(values[i]));
+        keccak_absorb(&sponge, bytes, sizeof bytes);
+    }
+    keccak_squeeze(&sponge, digest, sizeof digest);
+    CHECK(unhex(expected, sizeof expected, hex) == sizeof expected);
+    CHECK_BYTES(digest, expected, sizeof digest);
+}
+
+// A second opinion, of the processor: it adds and multiplies floats to the
+// nearest one as float32.h does, and differs only in what it makes of the
+// floats at the two ends.
+
+// Whether float32.h takes a float as the processor does: a zero, or a
+// float with a whole mantissa.
+static bool plain(uint32_t bits)
+{
+    const uint32_t field = bits >> 23 & 255;
+
+    return (bits & ~SIGN) == 0 || (field >= 1 && field <= 254);
+}
+
+// What float32.h has for a result of the processor: a zero without a sign
+// for one below the smallest float with a whole mantissa, and the largest
+// float for one beyond it.
+static uint32_t made_of(float result)
+{
+    const uint32_t bits = bits_of(result);
+    const uint32_t field = bits >> 23 & 255;
+
+    if (field == 0) {
+        return 0;
+    }
+    return field == 255 ? (bits & SIGN) | LARGEST : bits;
+}
+
+// The sum of two floats. One that the processor has below the smallest
+// float with a whole mantissa is exact there, so it is below that float.
+static uint32_t processor_sum(uint32_t a, uint32_t b)
+{
+    volatile float x = float_of(a);
+    volatile float y = float_of(b);
+    volatile float sum = x + y;
+
+    return made_of(sum);
+}
+
+// The square of a float that is above zero. No opinion where the
+// processor has the smallest float with a whole mantissa: it rounds what
+// is below that float to a coarser last place than float32.h, and so comes
+// up to it from further below.
+static bool processor_square(uint32_t *square, uint32_t value)
+{
+    volatile float x = float_of(value);
+    volatile float product = x * x;
+
+    if ((value & SIGN) != 0) {
+        *square = 0;
+        return true;
+    }
+    *square = made_of(product);
+    return bits_of(product) != SMALLEST;
+}
+
+static void check_sums(const float *sums, const float *a, const float *b, size_t count)
+{
+    size_t compared = 0;
+    bool right = true;
+
+    for (size_t i = 0; i < count; i++) {
+        const uint32_t x = bits_of(a[i]);
+        const uint32_t y = bits_of(b[i]);
+
+        if (plain(x) && plain(y)) {
+            right &= bits_of(sums[i]) == processor_sum(x, y);
+            compared++;
+        }
+    }
+    CHECK(right && 2 * compared >= count);
+}
+
+static void check_squares(const float *squares, const float *values, size_t count)
+{
+    size_t compared = 0;
+    bool right = true;
+
+    for (size_t i = 0; i < count; i++) {
+        const uint32_t x = bits_of(values[i]);
+        uint32_t square;
+
+        if (plain(x) && processor_square(&square, x)) {
+            right &= bits_of(squares[i]) == square;
+            compared++;
+        }
+    }
+    CHECK(right && 2 * compared >= count);
+}
+
+// The cases that vectors.h lists one by one.
+static void test_made(void)
+{
+    for (size_t i = 0; i < COUNT(float32_summed); i++) {
+        const float a = float_of(float32_summed[i].a);
+        const float b = float_of(float32_summed[i].b);
+        float sum;
+
+        float32_add(&sum, &a, &b, 1);
+        CHECK(bits_of(sum) == float32_summed[i].sum);
+        float32_add(&sum, &b, &a, 1);
+        CHECK(bits_of(sum) == float32_summed[i].sum);
+    }
+    for (size_t i = 0; i < COUNT(float32_squared); i++) {
+        const float value = float_of(float32_squared[i].value);
+        float square;
+
+        float32_square(&square, &value, 1);
+        CHECK(bits_of(square) == float32_squared[i].square);
+    }
+}
+
+// Sums and squares of floats at every distance of their exponents and at
+// both ends of them, as vectors.h describes them.
+static void test_swept(void)
+{
+    static const uint32_t patterns[] = {0x000000, 0x7fffff, 0x000001, 0x400000, 0x7ffffe, 0x2aaaaa};
+    static const uint32_t bases[] = {1, 100, 227};
+    enum : uint32_t { APART = 28 };
+    size_t count = 0;
+
+    for (size_t base = 0; base < COUNT(bases); base++) {
+        for (uint32_t apart = 0; apart < APART; apart++) {
+            for (size_t high = 0; high < COUNT(patterns); high++) {
+                for (size_t low = 0; low < COUNT(patterns); low++) {
+                    for (uint32_t signs = 0; signs < 4; signs++) {
+                        const uint32_t a = (signs & 1) << 31 | (bases[base] + apart) << 23 |
+                                           patterns[high];
+                        const uint32_t b = (signs >> 1) << 31 | bases[base] << 23 | patterns[low];
+
+                        inputs[count] = float_of(a);
+                        others[count++] = float_of(b);
+                        inputs[count] = float_of(b);
+                        others[count++] = float_of(a);
+                    }
+                }
+            }
+        }
+    }
+    CHECK(count == 24192);
+    float32_add(fresh(outputs, count), inputs, others, count);
+    CHECK(kept(outputs, count));
+    check_floats_digest(outputs, count, float32_swept_sums);
+    check_sums(outputs, inputs, others, count);
+
+    count = 0;
+    for (uint32_t field = 1; field < 255; field++) {
+        for (size_t pattern = 0; pattern < COUNT(patterns); pattern++) {
+            for (uint32_t sign = 0; sign < 2; sign++) {
+                inputs[count++] = float_of(sign << 31 | field << 23 | patterns[pattern]);
+            }
+        }
+    }
+    CHECK(count == 3048);
+    float32_square(fresh(outputs, count), inputs, count);
+    CHECK(kept(outputs, count));
+    check_floats_digest(outputs, count, float32_swept_squares);
+    check_squares(outputs, inputs, count);
+}
+
+// Drawn floats: the sums and the squares against the model and against the
+// processor, also where an array that is read is the one that is written.
+static void test_drawn(void)
+{
+    for (size_t i = 0; i < COUNT(float32_drawn); i++) {
+        const struct float32_drawn *const drawn = &float32_drawn[i];
+        const size_t count = drawn->count;
+        const size_t bytes = count * sizeof(float);
+        const float *const a = inputs;
+        const float *const b = inputs + count;
+
+        draw_floats(inputs, 2 * count, drawn->number, drawn->low, drawn->span, drawn->zeros);
+        float32_add(fresh(outputs, count), a, b, count);
+        CHECK(kept(outputs, count));
+        check_floats_digest(outputs, count, drawn->sums);
+        check_sums(outputs, a, b, count);
+        memcpy(fresh(again, count), a, bytes);
+        float32_add(again, again, b, count);
+        CHECK(kept(again, count) && same(again, outputs, count));
+        memcpy(fresh(again, count), b, bytes);
+        float32_add(again, a, again, count);
+        CHECK(kept(again, count) && same(again, outputs, count));
+        // The order of the two makes no difference.
+        float32_add(fresh(again, count), b, a, count);
+        CHECK(same(again, outputs, count));
+
+        float32_square(fresh(outputs, count), a, count);
+        CHECK(kept(outputs, count));
+        check_floats_digest(outputs, count, drawn->squares);
+        check_squares(outputs, a, count);
+        memcpy(fresh(again, count), a, bytes);
+        float32_square(again, again, count);
+        CHECK(kept(again, count) && same(again, outputs, count));
+    }
+}
+
+// What float32.h takes a float as, as a double.
+static double taken(float value)
+{
+    const uint32_t bits = bits_of(value);
+    const uint32_t field = bits >> 23 & 255;
+
+    if (field == 0) {
+        return 0;
+    }
+    return (double)(field == 255 ? float_of((bits & SIGN) | LARGEST) : value);
+}
+
+static bool near(double a, double b, double within)
+{
+    return (a > b ? a - b : b - a) <= within;
+}
+
+// A float with `up` more in its exponent, which is times that power of
+// two; a zero stays one.
+static float shifted(float value, int up)
+{
+    const uint32_t bits = bits_of(value);
+
+    return (bits >> 23 & 255) == 0 ? value : float_of(bits + ((uint32_t)up << 23));
+}
+
+// What a vector that is divided by its root mean square is, in doubles:
+// the scale squared times the mean square is one, and every output is its
+// float times the scale. Left out where the scale is beyond what a float
+// holds.
+static void check_normed(const float *normed, float scale, const float *values, size_t length)
+{
+    const double smallest = (double)float_of(SMALLEST);
+    const double by = (double)scale;
+    double mean = 0;
+    bool right = true;
+
+    if (bits_of(scale) == LARGEST) {
+        return;
+    }
+    for (size_t i = 0; i < length; i++) {
+        mean += taken(values[i]) * taken(values[i]);
+    }
+    mean /= (double)length;
+    // The scale is zero for a vector of zeros, and for one whose root mean
+    // square is beyond one over the smallest float with a whole mantissa.
+    if (bits_of(scale) == 0) {
+        CHECK(mean == 0 || mean > 1 / (smallest * smallest * 1.01));
+        return;
+    }
+    right &= near(by * by * mean, 1, 1e-6);
+    for (size_t i = 0; i < length; i++) {
+        const double expected = taken(values[i]) * by;
+        const double size = expected < 0 ? -expected : expected;
+
+        if (size < smallest * (1 - 1e-6)) {
+            right &= bits_of(normed[i]) == 0;
+        } else if (size > smallest * (1 + 1e-6)) {
+            right &= near((double)normed[i], expected, size * 1e-6);
+        }
+    }
+    CHECK(right);
+}
+
+static void test_normed(void)
+{
+    for (size_t i = 0; i < COUNT(float32_normed); i++) {
+        const struct float32_normed *const normed = &float32_normed[i];
+        const size_t rows = normed->rows;
+        const size_t length = normed->length;
+        const size_t count = rows * length;
+
+        draw_floats(inputs, count, normed->number, normed->low, normed->span, normed->zeros);
+        float32_norm(fresh(outputs, count), fresh(scales, rows), inputs, rows, length);
+        CHECK(kept(outputs, count) && kept(scales, rows));
+        check_floats_digest(outputs, count, normed->normed);
+        check_floats_digest(scales, rows, normed->scales);
+        for (size_t row = 0; row < rows; row++) {
+            check_normed(outputs + row * length, scales[row], inputs + row * length, length);
+        }
+        // Without the scales, and where the vectors were.
+        float32_norm(fresh(again, count), nullptr, inputs, rows, length);
+        CHECK(kept(again, count) && same(again, outputs, count));
+        memcpy(fresh(again, count), inputs, count * sizeof(float));
+        float32_norm(again, fresh(scales_again, rows), again, rows, length);
+        CHECK(kept(again, count) && same(again, outputs, count));
+        CHECK(kept(scales_again, rows) && same(scales_again, scales, rows));
+    }
+
+    // Vectors of floats that are all the same.
+    for (size_t i = 0; i < COUNT(float32_same); i++) {
+        const struct float32_same *const made = &float32_same[i];
+        float scale;
+
+        for (size_t at = 0; at < made->length; at++) {
+            inputs[at] = float_of(made->value);
+        }
+        float32_norm(fresh(outputs, made->length), &scale, inputs, 1, made->length);
+        CHECK(kept(outputs, made->length) && all_floats(outputs, made->length, made->normed));
+        CHECK(bits_of(scale) == made->scale);
+    }
+
+    // Drawn vectors with one float that is far above the others.
+    for (size_t i = 0; i < COUNT(float32_among); i++) {
+        const struct float32_among *const among = &float32_among[i];
+        float scale;
+
+        draw_floats(inputs, among->length, among->number, among->low, among->span, 0);
+        inputs[0] = float_of(among->one);
+        float32_norm(fresh(outputs, among->length), &scale, inputs, 1, among->length);
+        CHECK(kept(outputs, among->length) && bits_of(scale) == among->scale);
+        check_floats_digest(outputs, among->length, among->normed);
+        check_normed(outputs, scale, inputs, among->length);
+    }
+
+    // Vectors of one float and others that are all the same.
+    for (size_t i = 0; i < COUNT(float32_mixed); i++) {
+        const struct float32_mixed *const mixed = &float32_mixed[i];
+        float scale;
+
+        inputs[0] = float_of(mixed->one);
+        for (size_t at = 1; at < mixed->length; at++) {
+            inputs[at] = float_of(mixed->others);
+        }
+        float32_norm(fresh(outputs, mixed->length), &scale, inputs, 1, mixed->length);
+        CHECK(kept(outputs, mixed->length) && bits_of(outputs[0]) == mixed->normed);
+        CHECK(all_floats(outputs + 1, mixed->length - 1, mixed->normed_others));
+        CHECK(bits_of(scale) == mixed->scale);
+    }
+}
+
+// What follows for the norm from what it is, without a known answer.
+static void test_norm_kinds(void)
+{
+    enum : size_t { ROWS = 6, LENGTH = 200, FLOATS = ROWS * LENGTH, SINGLE = 65536 };
+    bool right = true;
+
+    draw_floats(inputs, FLOATS, 60, 118, 12, 16);
+    float32_norm(outputs, scales, inputs, ROWS, LENGTH);
+
+    // Times a power of two: the same floats, and the scale over that power.
+    for (int up = -40; up <= 40; up += 80) {
+        for (size_t i = 0; i < FLOATS; i++) {
+            others[i] = shifted(inputs[i], up);
+        }
+        float32_norm(again, scales_again, others, ROWS, LENGTH);
+        CHECK(same(again, outputs, FLOATS));
+        for (size_t row = 0; row < ROWS; row++) {
+            right &= bits_of(scales_again[row]) == bits_of(shifted(scales[row], -up));
+        }
+    }
+    CHECK(right);
+
+    // Every float with the other sign: so the outputs that are not zero,
+    // and the same scale.
+    for (size_t i = 0; i < FLOATS; i++) {
+        others[i] = float_of(bits_of(inputs[i]) ^ SIGN);
+    }
+    float32_norm(again, scales_again, others, ROWS, LENGTH);
+    right = same(scales_again, scales, ROWS);
+    for (size_t i = 0; i < FLOATS; i++) {
+        const uint32_t bits = bits_of(outputs[i]);
+
+        right &= bits_of(again[i]) == (bits == 0 ? 0 : bits ^ SIGN);
+    }
+    CHECK(right);
+
+    // The floats of each vector in the other order: so the outputs.
+    for (size_t i = 0; i < FLOATS; i++) {
+        others[i] = inputs[i - i % LENGTH + LENGTH - 1 - i % LENGTH];
+    }
+    float32_norm(again, scales_again, others, ROWS, LENGTH);
+    right = same(scales_again, scales, ROWS);
+    for (size_t i = 0; i < FLOATS; i++) {
+        right &= bits_of(again[i]) == bits_of(outputs[i - i % LENGTH + LENGTH - 1 - i % LENGTH]);
+    }
+    CHECK(right);
+
+    // A vector by itself is what it is among others.
+    for (size_t row = 0; row < ROWS; row++) {
+        float32_norm(again, scales_again, inputs + row * LENGTH, 1, LENGTH);
+        CHECK(same(again, outputs + row * LENGTH, LENGTH));
+        CHECK(bits_of(scales_again[0]) == bits_of(scales[row]));
+    }
+
+    // Vectors of one float: it becomes one, with its sign, and the scale
+    // times it is one.
+    draw_floats(inputs, SINGLE, 61, 1, 254, 8);
+    float32_norm(fresh(outputs, SINGLE), fresh(scales, SINGLE), inputs, SINGLE, 1);
+    CHECK(kept(outputs, SINGLE) && kept(scales, SINGLE));
+    right = true;
+    for (size_t i = 0; i < SINGLE; i++) {
+        const uint32_t bits = bits_of(inputs[i]);
+        const double size = (double)float_of(bits & ~SIGN);
+
+        if ((bits & ~SIGN) == 0) {
+            right &= bits_of(outputs[i]) == 0 && bits_of(scales[i]) == 0;
+        } else {
+            right &= bits_of(outputs[i]) == ((bits & SIGN) | ONE);
+            // One over a float beyond 2^126 is below the smallest float.
+            right &= bits_of(scales[i]) == 0 ? size > 0x1p126
+                                             : near((double)scales[i] * size, 1, 1e-6);
+        }
+    }
+    CHECK(right);
+
+    // Zeros of every kind: a zero of either sign, and what counts as one.
+    static const uint32_t zeros[] = {0, SIGN, 0x00000001, 0x807fffff, 0x007fffff, 0};
+
+    for (size_t i = 0; i < COUNT(zeros); i++) {
+        inputs[i] = float_of(zeros[i]);
+    }
+    float32_norm(fresh(outputs, COUNT(zeros)), fresh(scales, 2), inputs, 2, COUNT(zeros) / 2);
+    CHECK(all_floats(outputs, COUNT(zeros), 0) && all_floats(scales, 2, 0));
+    CHECK(kept(outputs, COUNT(zeros)) && kept(scales, 2));
+}
+
+// The place at which a row stands.
+static uint64_t place_of(const struct float32_turned *turned, size_t row)
+{
+    return turned->first + row % turned->period;
+}
+
+static void test_turned(void)
+{
+    for (size_t i = 0; i < COUNT(float32_turned); i++) {
+        const struct float32_turned *const turned = &float32_turned[i];
+        const size_t rows = turned->rows;
+        const size_t length = turned->length;
+        const size_t count = rows * length;
+
+        draw_floats(inputs, count, turned->number, turned->low, turned->span, turned->zeros);
+        float32_turn(fresh(outputs, count), inputs, rows, length, turned->first, turned->period,
+                     turned->back);
+        CHECK(kept(outputs, count));
+        check_floats_digest(outputs, count, turned->turned);
+        // Where the vectors were.
+        memcpy(fresh(again, count), inputs, count * sizeof(float));
+        float32_turn(again, again, rows, length, turned->first, turned->period, turned->back);
+        CHECK(kept(again, count) && same(again, outputs, count));
+        // Each vector by itself, at its place.
+        fresh(again, count);
+        for (size_t row = 0; row < rows; row++) {
+            float32_turn(again + row * length, inputs + row * length, 1, length,
+                         place_of(turned, row), 1, turned->back);
+        }
+        CHECK(kept(again, count) && same(again, outputs, count));
+    }
+}
+
+// What follows for the turn from what it is.
+static void test_turn_kinds(void)
+{
+    enum : size_t { ROWS = 40, LENGTH = 128, FLOATS = ROWS * LENGTH };
+    // The cosine and the sine of one radian.
+    const double cosine = 0.5403023058681398;
+    const double sine = 0.8414709848078965;
+    bool right = true;
+
+    // At the place zero nothing turns. The floats are without a zero below
+    // zero, which comes out as the zero that has no sign.
+    draw_floats(inputs, FLOATS, 62, 118, 12, 0);
+    float32_turn(fresh(outputs, FLOATS), inputs, ROWS, LENGTH, 0, 1, false);
+    CHECK(same(outputs, inputs, FLOATS));
+    float32_turn(fresh(outputs, FLOATS), inputs, ROWS, LENGTH, 0, 1, true);
+    CHECK(same(outputs, inputs, FLOATS));
+
+    // A pair keeps its length, and the turn back undoes the turn, at small
+    // places, at large ones and around the end of the numbers.
+    static const uint64_t firsts[] = {0, 1000000, UINT64_C(1) << 40, UINT64_MAX - 17};
+
+    for (size_t i = 0; i < COUNT(firsts); i++) {
+        float32_turn(outputs, inputs, ROWS, LENGTH, firsts[i], ROWS, false);
+        float32_turn(again, outputs, ROWS, LENGTH, firsts[i], ROWS, true);
+        for (size_t at = 0; at < FLOATS; at += 2) {
+            const double a = (double)inputs[at];
+            const double b = (double)inputs[at + 1];
+            const double c = (double)outputs[at];
+            const double d = (double)outputs[at + 1];
+            const double length = a * a + b * b;
+
+            const double off_a = (double)again[at] - a;
+            const double off_b = (double)again[at + 1] - b;
+
+            // The squares of the lengths, and of what the floats are off by.
+            right &= near(c * c + d * d, length, length * 0x1p-21);
+            right &= off_a * off_a + off_b * off_b <= length * 1e-12;
+        }
+    }
+    CHECK(right);
+
+    // The heads of a vector turn alike.
+    memcpy(inputs + FLOAT32_HEAD, inputs, FLOAT32_HEAD * sizeof(float));
+    float32_turn(outputs, inputs, 1, LENGTH, 12345, 1, false);
+    CHECK(same(outputs + FLOAT32_HEAD, outputs, FLOAT32_HEAD));
+
+    // Pair i turns by 10000^(-i/32) radians from one place to the next: the
+    // pairs 0, 8, 16 and 24 by one radian at the places 1, 10, 100 and
+    // 1000. The pair (1, 0) so comes to the cosine and the sine of it, and
+    // (0, 1) to the sine below zero and the cosine; the other way round
+    // the sine has the other sign.
+    static const uint64_t places[] = {1, 10, 100, 1000};
+
+    right = true;
+    for (size_t i = 0; i < COUNT(places); i++) {
+        for (unsigned back = 0; back < 2; back++) {
+            const double way = back != 0 ? -1 : 1;
+
+            for (size_t at = 0; at < 2 * FLOAT32_HEAD; at++) {
+                inputs[at] = float_of((at % 2 == 0) == (at < FLOAT32_HEAD) ? ONE : 0);
+            }
+            float32_turn(outputs, inputs, 2, FLOAT32_HEAD, places[i], 1, back != 0);
+            right &= near((double)outputs[16 * i], cosine, 1e-6);
+            right &= near((double)outputs[16 * i + 1], way * sine, 1e-6);
+            right &= near((double)outputs[FLOAT32_HEAD + 16 * i], -way * sine, 1e-6);
+            right &= near((double)outputs[FLOAT32_HEAD + 16 * i + 1], cosine, 1e-6);
+        }
+    }
+    CHECK(right);
+}
+
+// What the shares of a row are, in doubles: they come to one, none is
+// below zero, and a larger score has no smaller share.
+static void check_shares(const float *shares, const float *row, size_t taken_scores)
+{
+    double sum = 0;
+    bool right = true;
+
+    for (size_t i = 0; i < taken_scores; i++) {
+        sum += (double)shares[i];
+        right &= bits_of(shares[i]) >> 31 == 0;
+    }
+    right &= near(sum, 1, 0x1p-23);
+    // Each score against the next, whatever the power of two that they are
+    // taken times. The shares are above zero, where the order of floats is
+    // the order of their bits.
+    for (size_t i = 0; i + 1 < taken_scores; i++) {
+        const double a = taken(row[i]);
+        const double b = taken(row[i + 1]);
+        const uint32_t share_a = bits_of(shares[i]);
+        const uint32_t share_b = bits_of(shares[i + 1]);
+
+        right &= a < b ? share_a <= share_b : a > b ? share_a >= share_b : share_a == share_b;
+    }
+    CHECK(right);
+}
+
+static void test_shared(void)
+{
+    for (size_t i = 0; i < COUNT(float32_shared); i++) {
+        const struct float32_shared *const shared = &float32_shared[i];
+        const size_t rows = shared->rows;
+        const size_t length = shared->length;
+        const size_t count = rows * length;
+
+        draw_floats(inputs, count, shared->number, shared->low, shared->span, shared->zeros);
+        float32_softmax(fresh(outputs, count), inputs, rows, length, shared->power,
+                        shared->causal);
+        CHECK(kept(outputs, count));
+        check_floats_digest(outputs, count, shared->shares);
+        for (size_t row = 0; row < rows; row++) {
+            const size_t taken_scores = shared->causal ? row % length + 1 : length;
+            const float *const out = outputs + row * length;
+
+            check_shares(out, inputs + row * length, taken_scores);
+            CHECK(all_floats(out + taken_scores, length - taken_scores, 0));
+            // The scores that a row has are a row by themselves.
+            float32_softmax(fresh(again, taken_scores), inputs + row * length, 1, taken_scores,
+                            shared->power, false);
+            CHECK(kept(again, taken_scores) && same(again, out, taken_scores));
+        }
+        // Where the scores were.
+        memcpy(fresh(again, count), inputs, count * sizeof(float));
+        float32_softmax(again, again, rows, length, shared->power, shared->causal);
+        CHECK(kept(again, count) && same(again, outputs, count));
+    }
+
+    // Rows of one score and others that are all the same.
+    for (size_t i = 0; i < COUNT(float32_two); i++) {
+        const struct float32_two *const two = &float32_two[i];
+
+        inputs[0] = float_of(two->one);
+        for (size_t at = 1; at < two->length; at++) {
+            inputs[at] = float_of(two->others);
+        }
+        float32_softmax(fresh(outputs, two->length), inputs, 1, two->length, two->power, false);
+        CHECK(kept(outputs, two->length) && bits_of(outputs[0]) == two->share);
+        CHECK(all_floats(outputs + 1, two->length - 1, two->shares));
+    }
+}
+
+// One over a whole number, as the processor divides.
+static uint32_t one_over(size_t number)
+{
+    volatile float one = 1;
+    volatile float by = (float)number;
+    volatile float quotient = one / by;
+
+    return bits_of(quotient);
+}
+
+// What follows for the shares from what they are.
+static void test_share_kinds(void)
+{
+    enum : size_t { ROWS = 8, LENGTH = 96, FLOATS = ROWS * LENGTH };
+    static const size_t lengths[] = {1, 2, 3, 5, 64, 1000, 65536};
+    bool right = true;
+
+    // Scores that are all the same share alike: one over their number, to
+    // the nearest float, whatever the score and the power of two.
+    for (size_t i = 0; i < COUNT(lengths); i++) {
+        for (size_t at = 0; at < lengths[i]; at++) {
+            inputs[at] = float_of(0xc0e00000);
+        }
+        float32_softmax(fresh(outputs, lengths[i]), inputs, 1, lengths[i], 3, false);
+        CHECK(kept(outputs, lengths[i]));
+        CHECK(all_floats(outputs, lengths[i], one_over(lengths[i])));
+    }
+
+    // Scores that are multiples of 2^-12 below 16, so that every one of
+    // them and every sum here is exact. The same number more in every
+    // score of a row changes nothing; nor do scores times a power of two
+    // that are taken times one over it.
+    draw_floats(inputs, FLOATS, 63, 0, 256, 0);
+    for (size_t i = 0; i < FLOATS; i++) {
+        const int32_t whole = (int32_t)(bits_of(inputs[i]) & 0xffff) - 0x8000;
+
+        inputs[i] = (float)whole / 4096;
+    }
+    float32_softmax(outputs, inputs, ROWS, LENGTH, 0, false);
+    for (int more = -40; more <= 24; more += 64) {
+        for (size_t i = 0; i < FLOATS; i++) {
+            others[i] = inputs[i] + (float)more;
+        }
+        float32_softmax(again, others, ROWS, LENGTH, 0, false);
+        CHECK(same(again, outputs, FLOATS));
+    }
+    for (int up = -64; up <= 64; up += 16) {
+        for (size_t i = 0; i < FLOATS; i++) {
+            others[i] = shifted(inputs[i], up);
+        }
+        float32_softmax(again, others, ROWS, LENGTH, -up, false);
+        CHECK(same(again, outputs, FLOATS));
+    }
+
+    // The scores of a row in another order: so the shares.
+    for (size_t i = 0; i < FLOATS; i++) {
+        others[i] = inputs[i - i % LENGTH + LENGTH - 1 - i % LENGTH];
+    }
+    float32_softmax(again, others, ROWS, LENGTH, 0, false);
+    for (size_t i = 0; i < FLOATS; i++) {
+        right &= bits_of(again[i]) == bits_of(outputs[i - i % LENGTH + LENGTH - 1 - i % LENGTH]);
+    }
+    CHECK(right);
+
+    // A score that lies below another by the natural logarithm of two has
+    // half its share: thirds of one for a row of the two.
+    inputs[0] = 0;
+    inputs[1] = -0.6931471805599453f;
+    float32_softmax(outputs, inputs, 1, 2, 0, false);
+    CHECK(near((double)outputs[0], 2.0 / 3, 2e-7) && near((double)outputs[1], 1.0 / 3, 2e-7));
+    inputs[1] = -8 * 0.6931471805599453f;
+    float32_softmax(again, inputs, 1, 2, -3, false);
+    CHECK(same(again, outputs, 2));
+    inputs[0] = 1;
+    inputs[1] = 0;
+    float32_softmax(outputs, inputs, 1, 2, 0, false);
+    CHECK(near((double)outputs[0] / (double)outputs[1], 2.718281828459045, 1e-6));
+}
+
+// The longest row: scores that are all the same share alike, 2^-24 each.
+static void test_longest(void)
+{
+    const size_t length = FLOAT32_ROW_MAX;
+    float *const row = malloc((length + GUARD) * sizeof(float));
+    bool right = true;
+
+    CHECK(row != nullptr);
+    if (row == nullptr) {
+        return;
+    }
+    memset(row + length, UNWRITTEN, GUARD * sizeof(float));
+    for (size_t i = 0; i < length; i++) {
+        row[i] = -3;
+    }
+    float32_softmax(row, row, 1, length, 0, false);
+    for (size_t i = 0; i < length; i++) {
+        right &= bits_of(row[i]) == 0x33800000;
+    }
+    CHECK(right);
+    CHECK(all_bytes((const uint8_t *)(const void *)(row + length), GUARD * sizeof(float),
+                    UNWRITTEN));
+    free(row);
+}
+
+#if defined(__x86_64__)
+
+// The results are of integers alone: they are the same however the
+// processor is set to round its floats and whatever it is set to make of
+// the smallest of them.
+static void test_settings(void)
+{
+    enum : size_t { ROWS = 4, LENGTH = 128, FLOATS = ROWS * LENGTH };
+    enum : unsigned {
+        // Results are cut off toward zero, and what is below the smallest
+        // float with a whole mantissa is zero, as a result and as an input.
+        TOWARD_ZERO = 0x6000,
+        FLUSH_TO_ZERO = 0x8000,
+        DENORMALS_ARE_ZEROS = 0x0040,
+    };
+    static float results[2][5 * FLOATS + ROWS];
+    const unsigned before = _mm_getcsr();
+
+    // Floats of every exponent, of which some are below the smallest.
+    draw_floats(inputs, 2 * FLOATS, 64, 0, 256, 16);
+    for (size_t set = 0; set < 2; set++) {
+        float *const out = results[set];
+
+        if (set != 0) {
+            _mm_setcsr(before | TOWARD_ZERO | FLUSH_TO_ZERO | DENORMALS_ARE_ZEROS);
+        }
+        float32_add(out, inputs, inputs + FLOATS, FLOATS);
+        float32_square(out + FLOATS, inputs, FLOATS);
+        float32_norm(out + 2 * FLOATS, out + 5 * FLOATS, inputs, ROWS, LENGTH);
+        float32_turn(out + 3 * FLOATS, inputs, ROWS, LENGTH, 77, 3, false);
+        float32_softmax(out + 4 * FLOATS, inputs, ROWS, LENGTH, -3, true);
+        _mm_setcsr(before);
+    }
+    CHECK(memcmp(results[0], results[1], sizeof results[0]) == 0);
+}
+
+#endif
+
+// The arguments of a call.
+struct call {
+    size_t rows;
+    size_t length;
+    size_t period;
+    int power;
+};
+
+static void run_norm(void *argument)
+{
+    const struct call *const call = argument;
+
+    float32_norm(outputs, scales, inputs, call->rows, call->length);
+}
+
+static void run_turn(void *argument)
+{
+    const struct call *const call = argument;
+
+    float32_turn(outputs, inputs, call->rows, call->length, 5, call->period, false);
+}
+
+static void run_softmax(void *argument)
+{
+    const struct call *const call = argument;
+
+    float32_softmax(outputs, inputs, call->rows, call->length, call->power, true);
+}
+
+// What the functions refuse: each of those calls ends in abort(), and the
+// calls next to them do not.
+static void test_refused(void)
+{
+    struct call call = {.rows = 1, .length = FLOAT32_LENGTH_MAX, .period = 1, .power = 0};
+
+    draw_floats(inputs, FLOATS_MAX, 65, 118, 12, 16);
+
+    // A vector of no float, and one longer than the longest.
+    CHECK(!check_aborts(run_norm, &call));
+    call.length = 0;
+    CHECK(check_aborts(run_norm, &call));
+    call = (struct call){.rows = 0, .length = FLOAT32_LENGTH_MAX + 1, .period = 1};
+    CHECK(check_aborts(run_norm, &call));
+    call.length = FLOAT32_LENGTH_MAX;
+    CHECK(!check_aborts(run_norm, &call));
+
+    // Vectors that are not whole heads, and places of no period.
+    call = (struct call){.rows = 3, .length = 2 * FLOAT32_HEAD, .period = 1};
+    CHECK(!check_aborts(run_turn, &call));
+    call.period = 0;
+    CHECK(check_aborts(run_turn, &call));
+    call.period = 1;
+    for (size_t length = 1; length < 2 * FLOAT32_HEAD; length++) {
+        call.length = length;
+        CHECK(check_aborts(run_turn, &call) == (length != FLOAT32_HEAD));
+    }
+    // Vectors of no float are whole heads, none of them.
+    call.length = 0;
+    CHECK(!check_aborts(run_turn, &call));
+
+    // A row of no score, one longer than the longest, and a power of two
+    // beyond the two ends.
+    call = (struct call){.rows = 2, .length = 64, .period = 1, .power = 64};
+    CHECK(!check_aborts(run_softmax, &call));
+    call.power = 65;
+    CHECK(check_aborts(run_softmax, &call));
+    call.power = -64;
+    CHECK(!check_aborts(run_softmax, &call));
+    call.power = -65;
+    CHECK(check_aborts(run_softmax, &call));
+    call.power = 0;
+    call.length = 0;
+    CHECK(check_aborts(run_softmax, &call));
+    call = (struct call){.rows = 0, .length = FLOAT32_ROW_MAX + 1, .period = 1};
+    CHECK(check_aborts(run_softmax, &call));
+    call.length = FLOAT32_ROW_MAX;
+    CHECK(!check_aborts(run_softmax, &call));
+}
+
+// No float, no vector and no row: nothing is read and nothing is written.
+static void test_empty(void)
+{
+    float32_add(fresh(outputs, 0), inputs, others, 0);
+    CHECK(kept(outputs, 0));
+    float32_square(fresh(outputs, 0), inputs, 0);
+    CHECK(kept(outputs, 0));
+    float32_norm(fresh(outputs, 0), fresh(scales, 0), inputs, 0, 64);
+    CHECK(kept(outputs, 0) && kept(scales, 0));
+    float32_turn(fresh(outputs, 0), inputs, 0, 64, 1, 1, false);
+    CHECK(kept(outputs, 0));
+    float32_turn(fresh(outputs, 0), inputs, 5, 0, 1, 1, false);
+    CHECK(kept(outputs, 0));
+    float32_softmax(fresh(outputs, 0), inputs, 0, 64, 0, true);
+    CHECK(kept(outputs, 0));
+}
+
+// The functions with their arrays against memory that the process may not
+// touch, at either end: nothing outside them is read, and nothing written.
+static void test_fenced(void)
+{
+    enum : size_t { ROWS = 5, LENGTH = 192, FLOATS = ROWS * LENGTH, SPANS = 4 };
+    const size_t bytes[SPANS] = {
+        FLOATS * sizeof(float),
+        FLOATS * sizeof(float),
+        FLOATS * sizeof(float),
+        ROWS * sizeof(float),
+    };
+
+    draw_floats(inputs, 2 * FLOATS, 66, 118, 12, 16);
+    for (size_t before = 0; before < 2; before++) {
+        uint8_t *spans[SPANS];
+        uint8_t *at[SPANS];
+        size_t lens[SPANS];
+
+        for (size_t i = 0; i < SPANS; i++) {
+            spans[i] = check_fenced(bytes[i], &lens[i]);
+            at[i] = before != 0 ? spans[i] : spans[i] + lens[i] - bytes[i];
+        }
+        float *const a = (float *)(void *)at[0];
+        float *const b = (float *)(void *)at[1];
+        float *const out = (float *)(void *)at[2];
+        float *const few = (float *)(void *)at[3];
+
+        memcpy(a, inputs, bytes[0]);
+        memcpy(b, inputs + FLOATS, bytes[1]);
+        float32_add(out, a, b, FLOATS);
+        float32_add(outputs, inputs, inputs + FLOATS, FLOATS);
+        CHECK(same(out, outputs, FLOATS));
+        float32_square(out, a, FLOATS);
+        float32_square(outputs, inputs, FLOATS);
+        CHECK(same(out, outputs, FLOATS));
+        float32_norm(out, few, a, ROWS, LENGTH);
+        float32_norm(outputs, scales, inputs, ROWS, LENGTH);
+        CHECK(same(out, outputs, FLOATS) && same(few, scales, ROWS));
+        float32_norm(out, nullptr, a, ROWS, LENGTH);
+        CHECK(same(out, outputs, FLOATS));
+        float32_turn(out, a, ROWS, LENGTH, 3, 4, true);
+        float32_turn(outputs, inputs, ROWS, LENGTH, 3, 4, true);
+        CHECK(same(out, outputs, FLOATS));
+        for (unsigned causal = 0; causal < 2; causal++) {
+            float32_softmax(out, a, ROWS, LENGTH, -1, causal != 0);
+            float32_softmax(outputs, inputs, ROWS, LENGTH, -1, causal != 0);
+            CHECK(same(out, outputs, FLOATS));
+        }
+        // Where the floats were.
+        float32_softmax(b, b, ROWS, LENGTH, 2, false);
+        float32_softmax(outputs, inputs + FLOATS, ROWS, LENGTH, 2, false);
+        CHECK(same(b, outputs, FLOATS));
+        float32_norm(a, few, a, ROWS, LENGTH);
+        float32_norm(outputs, scales, inputs, ROWS, LENGTH);
+        CHECK(same(a, outputs, FLOATS) && same(few, scales, ROWS));
+        for (size_t i = 0; i < SPANS; i++) {
+            check_unfenced(spans[i], lens[i]);
+        }
+    }
+}
+
+#if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__)
+
+static void run_add(void *argument)
+{
+    const struct call *const call = argument;
+
+    float32_add(outputs, inputs, others, call->rows * call->length);
+}
+
+static void run_square(void *argument)
+{
+    const struct call *const call = argument;
+
+    float32_square(outputs, inputs, call->rows * call->length);
+}
+
+// The stack that the functions take, which float32.h puts below 32 KiB. An
+// unoptimized build is left out, and one with AddressSanitizer, which
+// makes the frames larger.
+static void test_stack(void)
+{
+    enum : size_t { MOST = 32 * 1024 };
+    struct call call = {.rows = 9, .length = 1088, .period = 4, .power = -3};
+
+    draw_floats(inputs, 2 * 9 * 1088, 67, 118, 12, 16);
+    memcpy(others, inputs + 9 * 1088, 9 * 1088 * sizeof(float));
+    CHECK(check_stack(run_add, &call).len < MOST);
+    CHECK(check_stack(run_square, &call).len < MOST);
+    CHECK(check_stack(run_norm, &call).len < MOST);
+    CHECK(check_stack(run_turn, &call).len < MOST);
+    CHECK(check_stack(run_softmax, &call).len < MOST);
+}
+
+#endif
+
+void test_float32(void)
+{
+    test_made();
+    test_swept();
+    test_drawn();
+    test_normed();
+    test_norm_kinds();
+    test_turned();
+    test_turn_kinds();
+    test_shared();
+    test_share_kinds();
+    test_longest();
+#if defined(__x86_64__)
+    test_settings();
+#endif
+    test_refused();
+    test_empty();
+    test_fenced();
+#if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__)
+    test_stack();
+#endif
+}
