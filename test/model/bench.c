@@ -23,7 +23,11 @@ enum : size_t {
 
 static struct model model;
 static struct model_block blocks[BLOCKS];
+static struct model_block_floats gradient_blocks[BLOCKS];
+static struct model_floats gradients = {.blocks = gradient_blocks};
 static uint32_t tokens[PLACES];
+static uint32_t targets[PLACES];
+static const uint8_t key[NVFP4_KEY_BYTES] = {1};
 static float floats[FLOATS];
 static float *shares;
 static float *vectors;
@@ -67,8 +71,20 @@ static void run_forward(void)
     model_forward(shares, vectors, &model, tokens, SEQUENCES, CONTEXT, memory);
 }
 
-// The time is given for one place: one token of one sequence, through
-// every block and to its shares.
+static void run_back(void)
+{
+    model_back(&gradients, &model, tokens, targets, shares, vectors, SEQUENCES, CONTEXT, key,
+               memory);
+}
+
+static float *floats_for(size_t rows, size_t length)
+{
+    return taken(rows * length * sizeof(float));
+}
+
+// The times are given for one place: one token of one sequence, through
+// every block and to its shares, and from there back to the gradients of
+// every weight.
 void bench_model(void)
 {
     model = (struct model){
@@ -91,9 +107,23 @@ void bench_model(void)
     for (size_t place = 0; place < PLACES; place++) {
         state = state * UINT64_C(6364136223846793005) + UINT64_C(1442695040888963407);
         tokens[place] = (uint32_t)(state >> 40) % TOKENS;
+        targets[place] = (uint32_t)(state >> 20) % TOKENS;
+    }
+    gradients.embedding = floats_for(TOKENS, WIDTH);
+    gradients.output = floats_for(TOKENS, WIDTH);
+    for (size_t block = 0; block < BLOCKS; block++) {
+        gradient_blocks[block] = (struct model_block_floats){
+            .query = floats_for(WIDTH, WIDTH),
+            .key = floats_for(WIDTH, WIDTH),
+            .value = floats_for(WIDTH, WIDTH),
+            .read = floats_for(WIDTH, WIDTH),
+            .first = floats_for(HIDDEN, WIDTH),
+            .second = floats_for(WIDTH, HIDDEN),
+        };
     }
     shares = taken(PLACES * TOKENS * sizeof(float));
     vectors = taken((BLOCKS + 1) * PLACES * WIDTH * sizeof(float));
-    memory = taken(model_forward_bytes(&model.shape, SEQUENCES, CONTEXT));
+    memory = taken(model_back_bytes(&model.shape, SEQUENCES, CONTEXT));
     bench("model_forward, 4 of 256, width 256", run_forward, PLACES, 0);
+    bench("model_back, 4 of 256, width 256", run_back, PLACES, 0);
 }

@@ -30,6 +30,7 @@ NAMES = {
     "MODEL_SHARES": ["MODEL_VALUES"],
     "MODEL_READING": ["MODEL_GIVEN"],
     "MODEL_SQUARES": ["MODEL_GIVEN_AGAIN"],
+    "MODEL_GRADIENTS": ["MODEL_GIVEN"],
     # The limits that differ.
     "MODEL_WIDTH_MAX": ["MODEL_HIDDEN_MAX"],
     "MODEL_HIDDEN_MAX": ["MODEL_WIDTH_MAX"],
@@ -68,6 +69,36 @@ NAMES = {
     "shares_terms": ["values_terms"],
     "values_terms": ["across_terms"],
     "across_terms": ["values_terms"],
+    "scales": ["scales_again"],
+    "scales_again": ["scales"],
+    # The arrays of the way back.
+    "back": ["back_between", "back_part"],
+    "back_between": ["back"],
+    "back_part": ["back_given", "back_between"],
+    "back_given": ["back_part"],
+    "back_queries": ["back_keys"],
+    "back_keys": ["back_values"],
+    "back_values": ["back_queries"],
+    "back_hidden": ["hidden"],
+    "back_scores": ["back_shares"],
+    "back_shares": ["scores"],
+    "scores": ["back_shares"],
+    "head_back": ["head_reading"],
+    "head_back_queries": ["head_back_keys"],
+    "head_back_keys": ["head_back_values"],
+    "head_back_values": ["head_back_queries"],
+    "back_terms": ["back_turned_terms"],
+    "back_turned_terms": ["back_terms"],
+    "matrix_turned": ["given_turned"],
+    "given_turned": ["matrix_turned"],
+    "queries_turned": ["keys_turned"],
+    "keys_turned": ["queries_turned"],
+    "shares_turned": ["shares_terms"],
+    "given_count": ["matrix_count"],
+    "matrix_count": ["given_count"],
+    "gradient": ["matrix"],
+    "matrix": ["gradient"],
+    "vectors": ["length"],
     # Sizes and counters.
     "rows": ["length"],
     "length": ["rows"],
@@ -86,6 +117,9 @@ NAMES = {
     "in": ["out"],
     # What is called.
     "nvfp4_quantize_transposable": ["nvfp4_quantize"],
+    "nvfp4_quantize": ["nvfp4_quantize_transposable"],
+    "true": ["false"],
+    "false": ["true"],
     "nvfp4_valid": ["nvfp4_transposable"],
     "nvfp4_transposable": ["nvfp4_valid"],
     "nvfp4_elements_bytes": ["nvfp4_scales_bytes"],
@@ -94,8 +128,21 @@ NAMES = {
 }
 
 # The mutants that are expected to pass, with the reason for each.
+NO_BIT = "the three have no bit in common"
 EQUIVALENT = [
     ("return a > b ? a : b;", "> -> >=", "the two are the same where it differs"),
+    ("uint8_t most = 1;", "1 -> 0", "every kind has one term at least, and the most are no fewer"),
+    ("most = shape->terms[kind] > most ? shape->terms[kind] : most;", "> -> >=",
+     "assigns the value that is there"),
+    ("return (uint64_t)block << 40 | (uint64_t)part << 8 | which;", "| -> ^ #1", NO_BIT),
+    ("return (uint64_t)block << 40 | (uint64_t)part << 8 | which;", "| -> ^ #2", NO_BIT),
+    ("-3, true);", "true -> false",
+     "the shares of the scores that a row does not have are zero on the way forward, so they "
+     "add nothing to the sum and what comes back to them is nothing either way",
+     "static void model_head_back("),
+    ("model_lay(&space, shape, sequences, context, memory, false);", "false -> true",
+     "lays out the arrays of the way back as well, behind those of the way forward, which is "
+     "all that the way forward touches"),
 ]
 
 mutate.mechanical("engine/model.c", STAGES, SUITES, NAMES, EQUIVALENT)

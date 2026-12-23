@@ -35,17 +35,18 @@ set(test_sources
 )
 
 # The tests look at what a function leaves on its stack by running it on a
-# thread, whose stack they provide.
+# thread, whose stack they provide. And they take a logarithm and a root
+# from the library of the system, for the loss of a model.
 find_package(Threads REQUIRED)
 
 # The tests run against the core as it is built for use, and against the
 # core built as a single translation unit.
 add_executable(test_flowcoin ${test_sources})
-target_link_libraries(test_flowcoin PRIVATE flowcoin_core Threads::Threads)
+target_link_libraries(test_flowcoin PRIVATE flowcoin_core Threads::Threads m)
 add_test(NAME flowcoin COMMAND test_flowcoin)
 
 add_executable(test_flowcoin_onefile ${test_sources})
-target_link_libraries(test_flowcoin_onefile PRIVATE flowcoin_core_onefile Threads::Threads)
+target_link_libraries(test_flowcoin_onefile PRIVATE flowcoin_core_onefile Threads::Threads m)
 add_test(NAME flowcoin_onefile COMMAND test_flowcoin_onefile)
 
 # The suites that work with graphics cards once more, with every card taken

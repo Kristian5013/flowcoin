@@ -3,9 +3,9 @@
 // file LICENSE or https://opensource.org/license/mit.
 
 // Tests of the parts of model.c, which nothing outside that file can
-// call. The answers of the whole way forward say that the parts work
-// together; here each is held against what it is for: where the arrays of
-// a run lie and that none of them reaches into the next, a block with
+// call. The answers of the two ways say that the parts work together;
+// here each is held against what it is for: where the arrays of a run lie
+// and that none of them reaches into the next, a block both ways with
 // every array in memory of its own, a second term against the difference
 // that the processor computes in doubles, a product of terms against the
 // sums of the processor in the order that model.h gives, and the copies
@@ -18,6 +18,9 @@
 #define model_valid model_parts_valid
 #define model_forward_bytes model_parts_forward_bytes
 #define model_forward model_parts_forward
+#define model_set model_parts_set
+#define model_back_bytes model_parts_back_bytes
+#define model_back model_parts_back
 
 #include "engine/model.c"
 
@@ -123,27 +126,10 @@ struct span {
     size_t bytes;
 };
 
-static size_t span_floats(struct span *spans, size_t count, const float *at, size_t floats)
-{
-    spans[count] = (struct span){(const uint8_t *)(const void *)at, floats * sizeof(float)};
-    return count + 1;
-}
-
-static size_t span_terms(struct span *spans, size_t count, const struct nvfp4 *terms,
-                         size_t terms_count, size_t rows, size_t length, bool *right)
-{
-    for (size_t term = 0; term < terms_count; term++) {
-        *right &= terms[term].rows == rows && terms[term].length == length;
-        spans[count++] = (struct span){terms[term].elements, rows * length / 2};
-        spans[count++] = (struct span){terms[term].scales, rows * length / 16};
-    }
-    return count;
-}
-
-// What the spare floats of a run are to have room for, by the kinds that
-// have two terms: the largest product with more terms than one, and the
-// largest place with a second term. Written out here from the steps of
-// model.h.
+// What the spare floats of the way forward are to have room for, by the
+// kinds that have two terms: the largest product with more terms than
+// one, and the largest place with a second term. Written out here from
+// the steps of model.h.
 enum size_kind { NONE, WIDE, HIDDEN, SQUARE, HEAD, TOKENS };
 
 static const struct {
@@ -158,17 +144,30 @@ static const struct {
     [MODEL_KEYS] = {SQUARE, HEAD},      [MODEL_SHARES] = {HEAD, SQUARE},
     [MODEL_VALUES] = {HEAD, HEAD},      [MODEL_READING] = {WIDE, WIDE},
     [MODEL_GIVEN_AGAIN] = {HIDDEN, WIDE}, [MODEL_SQUARES] = {WIDE, HIDDEN},
-    [MODEL_GIVEN_LAST] = {TOKENS, WIDE},
+    [MODEL_GIVEN_LAST] = {TOKENS, WIDE}, [MODEL_GRADIENTS] = {NONE, NONE},
 };
 
-// The floats that the arrays of a run have, by their kinds, and its spare
-// floats.
+static size_t larger(size_t a, size_t b)
+{
+    return a > b ? a : b;
+}
+
+// The floats that the arrays of a run have, by their kinds; its spare
+// floats; and for the way back the most numbers of a gradient, of a
+// matrix of the model and of what a matrix was given, and the most terms
+// of any kind.
 struct sizes {
     size_t of[TOKENS + 1];
+    size_t places;
     size_t spare;
+    size_t gradient;
+    size_t matrix;
+    size_t given;
+    size_t most;
 };
 
-static struct sizes sizes_of(const struct model_shape *shape, size_t sequences, size_t context)
+static struct sizes sizes_of(const struct model_shape *shape, size_t sequences, size_t context,
+                             bool back)
 {
     const size_t places = sequences * context;
     struct sizes sizes = {
@@ -180,80 +179,184 @@ static struct sizes sizes_of(const struct model_shape *shape, size_t sequences, 
             [HEAD] = context * MODEL_HEAD,
             [TOKENS] = places * shape->tokens,
         },
+        .places = places,
+        .most = 1,
     };
 
     for (size_t kind = 0; kind < MODEL_KINDS; kind++) {
-        const size_t product = sizes.of[needs[kind].product];
-        const size_t place = sizes.of[needs[kind].place];
-
         if (shape->terms[kind] > 1) {
-            sizes.spare = product > sizes.spare ? product : sizes.spare;
-            sizes.spare = place > sizes.spare ? place : sizes.spare;
+            sizes.spare = larger(sizes.spare, sizes.of[needs[kind].product]);
+            sizes.spare = larger(sizes.spare, sizes.of[needs[kind].place]);
+            sizes.most = 2;
         }
+    }
+    sizes.gradient = larger(larger(sizes.of[WIDE], sizes.of[HIDDEN]),
+                            larger(sizes.of[TOKENS], sizes.of[SQUARE]));
+    sizes.matrix = shape->width * larger(larger(shape->width, shape->hidden), shape->tokens);
+    sizes.given = larger(sizes.of[WIDE], sizes.of[HIDDEN]);
+    // On the way back a second term of any kind makes the spare floats
+    // as many as the largest gradient and the largest matrix.
+    if (back && sizes.most > 1) {
+        sizes.spare = larger(sizes.spare, larger(sizes.gradient, sizes.matrix));
     }
     return sizes;
 }
 
-// The arrays of a run of a shape: each of the size that the steps of
-// model.h take, at a multiple of 64 bytes, within the bytes that are
-// counted, and none in another.
-static void check_laid(const struct model_shape *shape, size_t sequences, size_t context)
+// A field of the space of a run: an array of floats, or the matrices of
+// the terms of a place, with what it is to have room for.
+struct field {
+    float **floats;
+    struct nvfp4 *terms;
+    size_t count;
+    size_t rows;
+    size_t length;
+};
+
+enum : size_t { FIELDS_MAX = 64 };
+
+static size_t field_floats(struct field *fields, size_t count, float **floats, size_t room)
 {
-    const size_t places = sequences * context;
-    const struct sizes all = sizes_of(shape, sequences, context);
-    const size_t *const sizes = all.of;
-    const size_t spare = all.spare;
-    const size_t bytes = model_forward_bytes(shape, sequences, context);
-    uint8_t *const memory = taken(bytes);
+    fields[count] = (struct field){.floats = floats, .count = room};
+    return count + 1;
+}
+
+static size_t field_terms(struct field *fields, size_t count, struct nvfp4 *terms, size_t room,
+                          size_t rows, size_t length)
+{
+    fields[count] = (struct field){.terms = terms, .count = room, .rows = rows, .length = length};
+    return count + 1;
+}
+
+// Matrices that are to hold others of several sizes: so many numbers.
+static size_t field_room(struct field *fields, size_t count, struct nvfp4 *terms, size_t room,
+                         size_t numbers)
+{
+    return field_terms(fields, count, terms, room, numbers / MODEL_HEAD, MODEL_HEAD);
+}
+
+// The fields of a space in the order in which a run lays them out: those
+// of the way forward, and with `back` those of the way back behind them.
+// Written out here from the steps of model.h.
+static size_t fields_of(struct field *fields, struct model_space *space,
+                        const struct model_shape *shape, size_t sequences, size_t context,
+                        bool back)
+{
+    const struct sizes sizes = sizes_of(shape, sequences, context, back);
     const uint8_t *const terms = shape->terms;
+    const size_t places = sizes.places;
+    const size_t wide = sizes.of[WIDE];
+    const size_t hidden = sizes.of[HIDDEN];
+    const size_t head = sizes.of[HEAD];
+    const size_t square = sizes.of[SQUARE];
+    size_t count = 0;
+
+    count = field_floats(fields, count, &space->given, wide);
+    count = field_floats(fields, count, &space->queries, wide);
+    count = field_floats(fields, count, &space->keys, wide);
+    count = field_floats(fields, count, &space->values, wide);
+    count = field_floats(fields, count, &space->reading, wide);
+    count = field_floats(fields, count, &space->between, wide);
+    count = field_floats(fields, count, &space->given_again, wide);
+    count = field_floats(fields, count, &space->scales, places);
+    count = field_floats(fields, count, &space->scales_again, places);
+    count = field_floats(fields, count, &space->added, wide);
+    count = field_floats(fields, count, &space->hidden, hidden);
+    count = field_floats(fields, count, &space->squares, hidden);
+    count = field_floats(fields, count, &space->head_queries, head);
+    count = field_floats(fields, count, &space->head_keys, head);
+    count = field_floats(fields, count, &space->head_values, head);
+    count = field_floats(fields, count, &space->head_reading, head);
+    count = field_floats(fields, count, &space->scores, square);
+    count = field_floats(fields, count, &space->row, shape->width);
+    count = field_floats(fields, count, &space->spare, sizes.spare);
+    count = field_terms(fields, count, space->given_terms, terms[MODEL_GIVEN], places,
+                        shape->width);
+    count = field_terms(fields, count, space->queries_terms, terms[MODEL_QUERIES], context,
+                        MODEL_HEAD);
+    count = field_terms(fields, count, space->keys_terms, terms[MODEL_KEYS], context, MODEL_HEAD);
+    count = field_terms(fields, count, space->shares_terms, terms[MODEL_SHARES], context, context);
+    count = field_terms(fields, count, space->values_terms, terms[MODEL_VALUES], context,
+                        MODEL_HEAD);
+    count = field_terms(fields, count, space->across_terms, terms[MODEL_VALUES], MODEL_HEAD,
+                        context);
+    count = field_terms(fields, count, space->reading_terms, terms[MODEL_READING], places,
+                        shape->width);
+    count = field_terms(fields, count, space->given_again_terms, terms[MODEL_GIVEN_AGAIN], places,
+                        shape->width);
+    count = field_terms(fields, count, space->squares_terms, terms[MODEL_SQUARES], places,
+                        shape->hidden);
+    count = field_terms(fields, count, space->given_last_terms, terms[MODEL_GIVEN_LAST], places,
+                        shape->width);
+    if (!back) {
+        return count;
+    }
+    count = field_floats(fields, count, &space->back, wide);
+    count = field_floats(fields, count, &space->back_between, wide);
+    count = field_floats(fields, count, &space->back_part, wide);
+    count = field_floats(fields, count, &space->back_queries, wide);
+    count = field_floats(fields, count, &space->back_keys, wide);
+    count = field_floats(fields, count, &space->back_values, wide);
+    count = field_floats(fields, count, &space->back_given, wide);
+    count = field_floats(fields, count, &space->back_hidden, hidden);
+    count = field_floats(fields, count, &space->back_scores, sizes.of[TOKENS]);
+    count = field_floats(fields, count, &space->head_back, head);
+    count = field_floats(fields, count, &space->head_back_queries, head);
+    count = field_floats(fields, count, &space->head_back_keys, head);
+    count = field_floats(fields, count, &space->head_back_values, head);
+    count = field_floats(fields, count, &space->back_shares, square);
+    count = field_floats(fields, count, &space->turned, sizes.gradient);
+    count = field_room(fields, count, space->back_terms, terms[MODEL_GRADIENTS], sizes.gradient);
+    count = field_room(fields, count, space->back_turned_terms, terms[MODEL_GRADIENTS],
+                       sizes.gradient);
+    count = field_room(fields, count, space->matrix_turned, sizes.most, sizes.matrix);
+    count = field_room(fields, count, space->given_turned, sizes.most, sizes.given);
+    count = field_terms(fields, count, space->queries_turned, terms[MODEL_QUERIES], MODEL_HEAD,
+                        context);
+    count = field_terms(fields, count, space->keys_turned, terms[MODEL_KEYS], MODEL_HEAD, context);
+    count = field_terms(fields, count, space->shares_turned, terms[MODEL_SHARES], context,
+                        context);
+    assert(count <= FIELDS_MAX);
+    return count;
+}
+
+// The arrays of a run of a shape, on the way forward or on both ways:
+// each of the size that the steps of model.h take, at a multiple of 64
+// bytes, within the bytes that are counted, and none in another.
+static void check_laid(const struct model_shape *shape, size_t sequences, size_t context,
+                       bool back)
+{
+    const size_t bytes = back ? model_back_bytes(shape, sequences, context)
+                              : model_forward_bytes(shape, sequences, context);
+    uint8_t *const memory = taken(bytes);
     struct model_space space;
     struct model_space counted;
-    struct span spans[64];
+    struct field fields[FIELDS_MAX];
+    struct span spans[2 * MODEL_TERMS_MAX * FIELDS_MAX];
     size_t count = 0;
     bool right = true;
 
     memset(&space, UNWRITTEN, sizeof space);
     memset(&counted, UNWRITTEN, sizeof counted);
-    CHECK(model_lay(&space, shape, sequences, context, memory) == bytes);
-    CHECK(model_lay(&counted, shape, sequences, context, nullptr) == bytes);
-    count = span_floats(spans, count, space.given, sizes[WIDE]);
-    count = span_floats(spans, count, space.queries, sizes[WIDE]);
-    count = span_floats(spans, count, space.keys, sizes[WIDE]);
-    count = span_floats(spans, count, space.values, sizes[WIDE]);
-    count = span_floats(spans, count, space.reading, sizes[WIDE]);
-    count = span_floats(spans, count, space.between, sizes[WIDE]);
-    count = span_floats(spans, count, space.given_again, sizes[WIDE]);
-    count = span_floats(spans, count, space.added, sizes[WIDE]);
-    count = span_floats(spans, count, space.hidden, sizes[HIDDEN]);
-    count = span_floats(spans, count, space.squares, sizes[HIDDEN]);
-    count = span_floats(spans, count, space.head_queries, sizes[HEAD]);
-    count = span_floats(spans, count, space.head_keys, sizes[HEAD]);
-    count = span_floats(spans, count, space.head_values, sizes[HEAD]);
-    count = span_floats(spans, count, space.head_reading, sizes[HEAD]);
-    count = span_floats(spans, count, space.scores, sizes[SQUARE]);
-    count = span_floats(spans, count, space.row, shape->width);
-    count = span_floats(spans, count, space.spare, spare);
-    count = span_terms(spans, count, space.given_terms, terms[MODEL_GIVEN], places, shape->width,
-                       &right);
-    count = span_terms(spans, count, space.queries_terms, terms[MODEL_QUERIES], context,
-                       MODEL_HEAD, &right);
-    count = span_terms(spans, count, space.keys_terms, terms[MODEL_KEYS], context, MODEL_HEAD,
-                       &right);
-    count = span_terms(spans, count, space.shares_terms, terms[MODEL_SHARES], context, context,
-                       &right);
-    count = span_terms(spans, count, space.values_terms, terms[MODEL_VALUES], context,
-                       MODEL_HEAD, &right);
-    count = span_terms(spans, count, space.across_terms, terms[MODEL_VALUES], MODEL_HEAD,
-                       context, &right);
-    count = span_terms(spans, count, space.reading_terms, terms[MODEL_READING], places,
-                       shape->width, &right);
-    count = span_terms(spans, count, space.given_again_terms, terms[MODEL_GIVEN_AGAIN], places,
-                       shape->width, &right);
-    count = span_terms(spans, count, space.squares_terms, terms[MODEL_SQUARES], places,
-                       shape->hidden, &right);
-    count = span_terms(spans, count, space.given_last_terms, terms[MODEL_GIVEN_LAST], places,
-                       shape->width, &right);
-    assert(count <= COUNT(spans));
+    CHECK(model_lay(&space, shape, sequences, context, memory, back) == bytes);
+    CHECK(model_lay(&counted, shape, sequences, context, nullptr, back) == bytes);
+
+    const size_t fields_count = fields_of(fields, &space, shape, sequences, context, back);
+
+    for (size_t i = 0; i < fields_count; i++) {
+        const struct field *const field = &fields[i];
+
+        if (field->floats != nullptr) {
+            spans[count++] = (struct span){(const uint8_t *)(const void *)*field->floats,
+                                           field->count * sizeof(float)};
+        }
+        for (size_t term = 0; field->terms != nullptr && term < field->count; term++) {
+            const struct nvfp4 *const matrix = &field->terms[term];
+
+            right &= matrix->rows == field->rows && matrix->length == field->length;
+            spans[count++] = (struct span){matrix->elements, field->rows * field->length / 2};
+            spans[count++] = (struct span){matrix->scales, field->rows * field->length / 16};
+        }
+    }
     CHECK(right);
 
     // The arrays lie one after another, in the order in which they were
@@ -279,26 +382,52 @@ static void test_laid(void)
     // between the two matrices, for a head, for the scores of a head and
     // for those of the tokens.
     struct model_shape shape = {.tokens = 448, .width = 128, .hidden = 320, .blocks = 3};
-
     // And sizes in another order: there what is between the two matrices
     // and the scores of the tokens take less than the vectors, here more.
     const struct model_shape other = {.tokens = 64, .width = 192, .hidden = 64, .blocks = 1};
     struct model_shape smallest = other;
 
     // One term for every kind, two for every kind, and two for one kind
-    // at a time, which no other kind is to be taken for.
+    // at a time, which no other kind is to be taken for: on the way
+    // forward and on both ways.
     for (size_t two = 0; two <= MODEL_KINDS + 1; two++) {
         for (size_t kind = 0; kind < MODEL_KINDS; kind++) {
             shape.terms[kind] = (uint8_t)(two == MODEL_KINDS + 1 || two == kind ? 2 : 1);
         }
-        check_laid(&shape, 2, 192);
         memcpy(smallest.terms, shape.terms, sizeof smallest.terms);
-        check_laid(&smallest, 5, 128);
-        check_laid(&smallest, 1, 64);
+        for (size_t back = 0; back < 2; back++) {
+            check_laid(&shape, 2, 192, back != 0);
+            check_laid(&smallest, 5, 128, back != 0);
+            check_laid(&smallest, 1, 64, back != 0);
+        }
     }
-    // The smallest shape.
+    // The smallest shape, and one whose matrices are larger than what a
+    // run of one sequence has for its places.
     smallest.width = 64;
-    check_laid(&smallest, 1, 64);
+    check_laid(&smallest, 1, 64, false);
+    check_laid(&smallest, 1, 64, true);
+    // A context whose scores for a head are the largest gradient.
+    check_laid(&smallest, 1, 192, true);
+    smallest.hidden = 448;
+    smallest.tokens = 320;
+    check_laid(&smallest, 1, 64, true);
+
+    // The bytes of a shape that are no member of it count for nothing: a
+    // shape with all of them set, and then every member as before, takes
+    // the same bytes both ways.
+    struct model_shape filled;
+
+    memset(&filled, 0xff, sizeof filled);
+    filled.tokens = smallest.tokens;
+    filled.width = smallest.width;
+    filled.hidden = smallest.hidden;
+    filled.blocks = smallest.blocks;
+    for (size_t kind = 0; kind < MODEL_KINDS; kind++) {
+        filled.terms[kind] = 1;
+        smallest.terms[kind] = 1;
+    }
+    CHECK(model_forward_bytes(&filled, 1, 64) == model_forward_bytes(&smallest, 1, 64));
+    CHECK(model_back_bytes(&filled, 1, 64) == model_back_bytes(&smallest, 1, 64));
 }
 
 enum : size_t { ROWS = 128, LENGTH = 192, FLOATS = ROWS * LENGTH };
@@ -528,7 +657,7 @@ static void test_multiply(void)
 
 // Memory of its own for an array, followed by bytes that nothing is to
 // write.
-enum : size_t { OWNED_MAX = 96, AFTER = 256 };
+enum : size_t { OWNED_MAX = 160, AFTER = 256 };
 
 static struct span owned[OWNED_MAX];
 static size_t owned_count;
@@ -543,14 +672,6 @@ static void *own(size_t bytes)
     return at;
 }
 
-static void own_terms(struct nvfp4 *terms, size_t count)
-{
-    for (size_t term = 0; term < count; term++) {
-        terms[term].elements = own(nvfp4_elements_bytes(terms[term].rows, terms[term].length));
-        terms[term].scales = own(nvfp4_scales_bytes(terms[term].rows, terms[term].length));
-    }
-}
-
 // Whether the bytes after every such array are as they were, and the end
 // of them all.
 static bool owned_kept(void)
@@ -563,6 +684,31 @@ static bool owned_kept(void)
     }
     owned_count = 0;
     return all;
+}
+
+// A space with every array in memory of its own, of the size that the
+// steps of model.h take.
+static void own_space(struct model_space *space, const struct model_shape *shape,
+                      size_t sequences, size_t context, bool back)
+{
+    struct field fields[FIELDS_MAX];
+    const size_t count = fields_of(fields, space, shape, sequences, context, back);
+
+    for (size_t i = 0; i < count; i++) {
+        const struct field *const field = &fields[i];
+
+        if (field->floats != nullptr) {
+            *field->floats = own(field->count * sizeof(float));
+        }
+        for (size_t term = 0; field->terms != nullptr && term < field->count; term++) {
+            field->terms[term] = (struct nvfp4){
+                .elements = own(nvfp4_elements_bytes(field->rows, field->length)),
+                .scales = own(nvfp4_scales_bytes(field->rows, field->length)),
+                .rows = field->rows,
+                .length = field->length,
+            };
+        }
+    }
 }
 
 // The terms of a matrix of a model, of drawn floats.
@@ -587,8 +733,9 @@ static void make_terms(struct nvfp4 *terms, size_t count, size_t rows, size_t le
 }
 
 // A block with every array that it works in in memory of its own, of the
-// size that the steps of model.h take: it writes what the block of a
-// whole run writes, and nothing after any of the arrays. With the
+// size that the steps of model.h take: on the way forward it writes what
+// the block of a whole run writes, on the way back the gradients that a
+// whole way back writes, and nothing after any of the arrays. With the
 // sanitizer, which knows where each of them ends, it reads nothing there
 // either.
 static void test_block(void)
@@ -600,7 +747,9 @@ static void test_block(void)
         SEQUENCES = 2,
         CONTEXT = 64,
         PLACES = SEQUENCES * CONTEXT,
+        WIDE_FLOATS = PLACES * WIDTH,
     };
+    static const uint8_t key[NVFP4_KEY_BYTES] = {7, 1, 3};
 
     for (uint8_t two = 0; two < 2; two++) {
         struct model_shape shape = {
@@ -608,13 +757,15 @@ static void test_block(void)
         struct model_block block;
         struct model model;
         struct model_space space;
+        struct model_block_floats whole_block;
+        struct model_block_floats own_block;
         uint32_t tokens[PLACES];
+        uint32_t targets[PLACES];
 
         for (size_t kind = 0; kind < MODEL_KINDS; kind++) {
             shape.terms[kind] = (uint8_t)(1 + two);
         }
         const size_t count = shape.terms[0];
-        const struct sizes sizes = sizes_of(&shape, SEQUENCES, CONTEXT);
 
         make_terms(block.query, count, WIDTH, WIDTH, 40, false);
         make_terms(block.key, count, WIDTH, WIDTH, 42, false);
@@ -627,54 +778,80 @@ static void test_block(void)
         make_terms(model.output, count, TOKENS_COUNT, WIDTH, 54, false);
         for (size_t place = 0; place < PLACES; place++) {
             tokens[place] = (uint32_t)(place * 37 % TOKENS_COUNT);
+            targets[place] = (uint32_t)((place * 11 + 5) % TOKENS_COUNT);
         }
 
-        // The whole run, in memory that is laid out as a run lays it.
+        // The whole run and the whole way back, in memory that is laid
+        // out as a run lays it.
+        const size_t sizes[6] = {WIDTH * WIDTH, WIDTH * WIDTH, WIDTH * WIDTH,
+                                 WIDTH * WIDTH, HIDDEN_WIDTH * WIDTH, WIDTH * HIDDEN_WIDTH};
         float *const shares = taken(PLACES * TOKENS_COUNT * sizeof(float));
-        float *const vectors = taken(2 * PLACES * WIDTH * sizeof(float));
-        void *const memory = taken(model_forward_bytes(&shape, SEQUENCES, CONTEXT));
+        float *const vectors = taken(2 * WIDE_FLOATS * sizeof(float));
+        void *const memory = taken(model_back_bytes(&shape, SEQUENCES, CONTEXT));
+        float *whole[8];
+        float *alone[8];
+
+        for (size_t i = 0; i < 8; i++) {
+            const size_t floats = i < 6 ? sizes[i] : TOKENS_COUNT * WIDTH;
+
+            whole[i] = taken(floats * sizeof(float));
+            alone[i] = own(floats * sizeof(float));
+        }
+        whole_block = (struct model_block_floats){whole[0], whole[1], whole[2],
+                                                  whole[3], whole[4], whole[5]};
+        own_block = (struct model_block_floats){alone[0], alone[1], alone[2],
+                                                alone[3], alone[4], alone[5]};
+        const struct model_floats gradients = {
+            .embedding = whole[6], .output = whole[7], .blocks = &whole_block};
 
         CHECK(model_valid(&model));
         model_forward(shares, vectors, &model, tokens, SEQUENCES, CONTEXT, memory);
+        model_back(&gradients, &model, tokens, targets, shares, vectors, SEQUENCES, CONTEXT, key,
+                   memory);
 
-        // The block alone. The sizes of its matrices are those of a
-        // layout that is only counted.
-        model_lay(&space, &shape, SEQUENCES, CONTEXT, nullptr);
-        space.given = own(sizes.of[WIDE] * sizeof(float));
-        space.queries = own(sizes.of[WIDE] * sizeof(float));
-        space.keys = own(sizes.of[WIDE] * sizeof(float));
-        space.values = own(sizes.of[WIDE] * sizeof(float));
-        space.reading = own(sizes.of[WIDE] * sizeof(float));
-        space.between = own(sizes.of[WIDE] * sizeof(float));
-        space.given_again = own(sizes.of[WIDE] * sizeof(float));
-        space.added = own(sizes.of[WIDE] * sizeof(float));
-        space.hidden = own(sizes.of[HIDDEN] * sizeof(float));
-        space.squares = own(sizes.of[HIDDEN] * sizeof(float));
-        space.head_queries = own(sizes.of[HEAD] * sizeof(float));
-        space.head_keys = own(sizes.of[HEAD] * sizeof(float));
-        space.head_values = own(sizes.of[HEAD] * sizeof(float));
-        space.head_reading = own(sizes.of[HEAD] * sizeof(float));
-        space.scores = own(sizes.of[SQUARE] * sizeof(float));
-        space.row = own(WIDTH * sizeof(float));
-        space.spare = own(sizes.spare * sizeof(float));
-        own_terms(space.given_terms, count);
-        own_terms(space.queries_terms, count);
-        own_terms(space.keys_terms, count);
-        own_terms(space.shares_terms, count);
-        own_terms(space.values_terms, count);
-        own_terms(space.across_terms, count);
-        own_terms(space.reading_terms, count);
-        own_terms(space.given_again_terms, count);
-        own_terms(space.squares_terms, count);
-        own_terms(space.given_last_terms, count);
+        // The block alone, on the way forward.
+        own_space(&space, &shape, SEQUENCES, CONTEXT, true);
 
-        float *const in = own(sizes.of[WIDE] * sizeof(float));
-        float *const out = own(sizes.of[WIDE] * sizeof(float));
+        float *const in = own(WIDE_FLOATS * sizeof(float));
+        float *const out = own(WIDE_FLOATS * sizeof(float));
 
-        memcpy(in, vectors, sizes.of[WIDE] * sizeof(float));
+        memcpy(in, vectors, WIDE_FLOATS * sizeof(float));
         model_block_forward(out, in, &shape, &block, &space, SEQUENCES, CONTEXT);
-        CHECK(memcmp(out, vectors + sizes.of[WIDE], sizes.of[WIDE] * sizeof(float)) == 0);
-        CHECK(memcmp(in, vectors, sizes.of[WIDE] * sizeof(float)) == 0);
+        CHECK(memcmp(out, vectors + WIDE_FLOATS, WIDE_FLOATS * sizeof(float)) == 0);
+        CHECK(memcmp(in, vectors, WIDE_FLOATS * sizeof(float)) == 0);
+
+        // And the way back as model_back() goes it: through the output
+        // matrix, through the block, and to the vectors of the tokens.
+        const uint8_t *const terms = shape.terms;
+        const float less = -1;
+
+        memcpy(space.back_scores, shares, PLACES * TOKENS_COUNT * sizeof(float));
+        for (size_t place = 0; place < PLACES; place++) {
+            float *const share = &space.back_scores[place * TOKENS_COUNT + targets[place]];
+
+            float32_add(share, share, &less, 1);
+        }
+        float32_norm(space.given, space.scales, out, PLACES, WIDTH);
+        model_quantize(space.given_last_terms, terms[MODEL_GIVEN_LAST], space.given, space.spare);
+        model_through(alone[7], space.back_part, space.back_scores, PLACES,
+                      space.given_last_terms, terms[MODEL_GIVEN_LAST], model.output,
+                      terms[MODEL_OUTPUT], &space, terms[MODEL_GRADIENTS], key,
+                      model_number(1, 0, 0));
+        float32_norm_back(space.back, space.given, space.scales, space.back_part, PLACES, WIDTH);
+        model_block_back(&own_block, space.back, in, &shape, &block, &space, SEQUENCES, CONTEXT,
+                         key, 0);
+        memset(alone[6], 0, TOKENS_COUNT * WIDTH * sizeof(float));
+        for (size_t place = 0; place < PLACES; place++) {
+            float *const row = alone[6] + tokens[place] * WIDTH;
+
+            float32_add(row, row, space.back + place * WIDTH, WIDTH);
+        }
+        for (size_t i = 0; i < 8; i++) {
+            const size_t floats = i < 6 ? sizes[i] : TOKENS_COUNT * WIDTH;
+
+            CHECK(memcmp(alone[i], whole[i], floats * sizeof(float)) == 0);
+            free(whole[i]);
+        }
         CHECK(owned_kept());
 
         free(shares);
@@ -691,6 +868,87 @@ static void test_block(void)
             free_matrix(&model.output[term]);
         }
     }
+}
+
+// Floats the other way round, and the numbers under which gradients are
+// quantized at random.
+static void test_turn(void)
+{
+    enum : size_t { TURN_ROWS = 5, TURN_LENGTH = 7 };
+    float floats[TURN_ROWS * TURN_LENGTH];
+    float turned[TURN_ROWS * TURN_LENGTH + 1];
+    bool right = true;
+
+    for (size_t i = 0; i < TURN_ROWS * TURN_LENGTH; i++) {
+        floats[i] = (float)(100 * (i / TURN_LENGTH) + i % TURN_LENGTH);
+    }
+    memset(turned, UNWRITTEN, sizeof turned);
+    model_turn(turned, floats, TURN_ROWS, TURN_LENGTH);
+    for (size_t j = 0; j < TURN_LENGTH; j++) {
+        for (size_t i = 0; i < TURN_ROWS; i++) {
+            right &= turned[j * TURN_ROWS + i] == (float)(100 * i + j);
+        }
+    }
+    CHECK(right);
+    CHECK(all_bytes((const uint8_t *)(const void *)&turned[TURN_ROWS * TURN_LENGTH],
+                    sizeof(float), UNWRITTEN));
+
+    CHECK(model_number(0, 0, 0) == 0 && model_number(0, 0, 11) == 11);
+    CHECK(model_number(0, 1, 0) == 256 && model_number(1, 0, 0) == UINT64_C(1) << 40);
+    CHECK(model_number(65536, 0x7fffffff, 3) == (UINT64_C(65536) << 40 | UINT64_C(0x7fffffff03)));
+}
+
+// The terms of a gradient.
+static void test_random(void)
+{
+    static const uint8_t key[NVFP4_KEY_BYTES] = {9, 9, 9, 1};
+    float *const values = taken(FLOATS * sizeof(float));
+    float *const rest = taken((FLOATS + 1) * sizeof(float));
+    float *const first_values = taken(FLOATS * sizeof(float));
+    float *const left = taken(FLOATS * sizeof(float));
+    struct nvfp4 terms[2] = {fresh_matrix(ROWS, LENGTH), fresh_matrix(ROWS, LENGTH)};
+    struct nvfp4 expected = fresh_matrix(ROWS, LENGTH);
+    bool right = true;
+
+    draw(values, FLOATS, 60, 16);
+    // One term: the matrix that nvfp4_quantize_random() writes under the
+    // key and the number, and nothing else is written.
+    memset(rest, UNWRITTEN, (FLOATS + 1) * sizeof(float));
+    terms[1].exponent = 77;
+    model_quantize_random(terms, 1, values, rest, key, 12345);
+    nvfp4_quantize_random(&expected, values, key, 12345);
+    CHECK(same_matrix(&terms[0], &expected) && terms[1].exponent == 77);
+    CHECK(all_bytes((const uint8_t *)(const void *)rest, (FLOATS + 1) * sizeof(float),
+                    UNWRITTEN));
+    nvfp4_quantize_random(&expected, values, key, 12346);
+    CHECK(!same_matrix(&terms[0], &expected));
+
+    // Two terms: the nearest matrix, and what it leaves of the floats at
+    // random, under the same number.
+    model_quantize_random(terms, 2, values, rest, key, 12345);
+    nvfp4_quantize(&expected, values);
+    CHECK(same_matrix(&terms[0], &expected));
+    CHECK(all_bytes((const uint8_t *)(const void *)(rest + FLOATS), sizeof(float), UNWRITTEN));
+    nvfp4_values(first_values, &terms[0]);
+    for (size_t i = 0; i < FLOATS; i++) {
+        volatile double difference = (double)values[i] - (double)first_values[i];
+        volatile float rounded = (float)difference;
+
+        left[i] = rounded;
+        right &= bits_of(rest[i]) == bits_of(rounded) || (rounded == 0 && rest[i] == 0);
+    }
+    CHECK(right);
+    nvfp4_quantize_random(&expected, left, key, 12345);
+    CHECK(same_matrix(&terms[1], &expected));
+    CHECK(matrix_kept(&terms[0]) && matrix_kept(&terms[1]));
+
+    free_matrix(&terms[0]);
+    free_matrix(&terms[1]);
+    free_matrix(&expected);
+    free(values);
+    free(rest);
+    free(first_values);
+    free(left);
 }
 
 // The vector of one token, as a matrix.
@@ -784,6 +1042,8 @@ void test_model_parts(void)
     test_quantize();
     test_multiply();
     test_block();
+    test_turn();
+    test_random();
     test_vector();
     test_heads();
 }

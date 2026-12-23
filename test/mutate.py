@@ -480,7 +480,7 @@ def compile_unit(directory, kind, unit):
 
 
 def link(directory, kind, objects):
-    command = ["gcc"] + FLAGS[kind] + objects + ["-pthread", "-ldl", "-o", "test_" + kind]
+    command = ["gcc"] + FLAGS[kind] + objects + ["-pthread", "-ldl", "-lm", "-o", "test_" + kind]
     result = subprocess.run(command, cwd=directory, capture_output=True, text=True, env=ENGLISH)
     return None if result.returncode == 0 else "does not link: " + result.stderr.strip()[:160]
 

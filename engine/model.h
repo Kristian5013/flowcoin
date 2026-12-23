@@ -12,8 +12,9 @@
 
 // The model of text that the engine trains and runs: from the tokens
 // before a place it says which token is likely to follow there. This is
-// its way forward, from tokens to what the model says, on the processor.
-// The result is defined to the bit, by the operations of nvfp4.h and of
+// its way forward, from tokens to what the model says, and its way back,
+// from what it said to the gradients of its weights, on the processor.
+// Every result is defined to the bit, by the operations of nvfp4.h and of
 // float32.h in the order that is given below, and every machine returns
 // the same bytes.
 //
@@ -76,6 +77,8 @@ enum model_kind {
     MODEL_GIVEN_AGAIN,
     MODEL_SQUARES,
     MODEL_GIVEN_LAST,
+    // What training brings back, wherever the way back multiplies it.
+    MODEL_GRADIENTS,
     MODEL_KINDS,
 };
 
@@ -119,7 +122,7 @@ struct model {
     // `tokens` vectors of `width`: the score of each token.
     struct nvfp4 output[MODEL_TERMS_MAX];
     // shape.blocks blocks.
-    const struct model_block *blocks;
+    struct model_block *blocks;
 };
 
 // Whether a model is one that the way forward takes: its shape is valid,
@@ -189,5 +192,108 @@ struct model {
 // largest numbers of the other sequences.
 void model_forward(float *shares, float *vectors, const struct model *model,
                    const uint32_t *tokens, size_t sequences, size_t context, void *memory);
+
+// A float for every weight of a model, each matrix as its vectors one
+// after another: the weights that are kept exactly while a model is
+// trained, and their gradients.
+struct model_block_floats {
+    float *query;
+    float *key;
+    float *value;
+    float *read;
+    float *first;
+    float *second;
+};
+
+struct model_floats {
+    float *embedding;
+    float *output;
+    // shape.blocks blocks.
+    const struct model_block_floats *blocks;
+};
+
+// Writes the matrices of a model from its weights. The caller sets the
+// shape, and the arrays and the two sizes of every term of every matrix.
+// The embedding is the matrix nearest to its weights, nvfp4_quantize(),
+// and every other matrix the nearest whose transpose is a matrix as well,
+// nvfp4_quantize_transposable(); a second term is such a matrix of the
+// weights less the values of the first, by float32_add(). The model is
+// valid then. `memory` is as many floats as the largest matrix has
+// weights, which a model with a second term needs.
+void model_set(struct model *model, const struct model_floats *weights, float *memory);
+
+// The bytes of memory that model_back() works in.
+[[nodiscard]] size_t model_back_bytes(const struct model_shape *shape, size_t sequences,
+                                      size_t context);
+
+// The way back: writes the gradient of every weight of a valid model, how
+// much the loss changes with it. The loss is the sum, over all places, of
+// minus the natural logarithm of the share that the model gave the token
+// in `targets` for the place: the token that follows there. `tokens`,
+// `sequences` and `context` are those of model_forward(), and `shares`
+// and `vectors` are what it wrote. `key` decides how gradients are
+// rounded: one key gives one result, and a step of training takes a key
+// of its own. `memory` is model_back_bytes() bytes, aligned as memory for
+// any object is.
+//
+// The steps. A gradient is quantized at random: with one term by
+// nvfp4_quantize_random() under the key and a number that is given below,
+// and with two terms as the matrix nearest to it, nvfp4_quantize(), and
+// then at random what that leaves of it. Floats that are given as r
+// vectors of l are quantized as they are, or the other way round: as l
+// vectors of r, element j of vector i as element i of vector j.
+//
+// - The gradient of the scores of the tokens is the shares, less one at
+//   the token of `targets`, by float32_add().
+// - The way back through the product of a matrix of the model with what
+//   it was given, from the gradient of the product, which is n vectors of
+//   as many floats as the matrix has vectors. The gradient of the matrix
+//   is the product of that gradient, quantized the other way round, with
+//   the transposes of the terms of what was given. The gradient of what
+//   was given is the product of that gradient, quantized as it is, with
+//   the transposes of the terms of the matrix.
+// - So through the output matrix, and float32_norm_back() of the
+//   gradient of what it was given is the gradient of the vectors that
+//   come out of the last block.
+// - A block is computed again from the vectors that went into it, and
+//   the way back goes through its second half first. Through the second
+//   matrix; float32_square_back(); through the first matrix; and
+//   float32_norm_back() of that, added to the gradient of the vectors
+//   that come out, is the gradient of the vectors between the halves.
+// - Then through the read matrix, to the gradient of what the heads
+//   read. For each sequence and each head, with the queries, keys, shares
+//   and values that the head has on the way forward, and with d the
+//   gradient of what it read, `context` vectors of 64: the gradient of
+//   the shares is the product of d, quantized as it is, with the values;
+//   that of the values is the product of the transposes of the shares
+//   with d, quantized the other way round. float32_softmax_back() with
+//   the power -3 and `causal` makes the gradient of the shares that of
+//   the scores. That of the queries is the product of it, quantized as it
+//   is, with the transposes of the keys, and that of the keys the product
+//   of it, quantized the other way round, with the transposes of the
+//   queries.
+// - The gradients of the queries and of the keys of all heads are turned
+//   back by float32_turn(). Through the query, the key and the value
+//   matrix; the three gradients of what they were given are added up in
+//   this order, and float32_norm_back() of the sum, added to the gradient
+//   of the vectors between the halves, is that of the vectors that go
+//   into the block.
+// - The gradient of the vector of a token is the sum of those of the
+//   places where the token stands, added up in the order of the places.
+//
+// The number under which a gradient is quantized at random is
+// block * 2^40 + part * 2^8 + which. `block` is the number of the block,
+// from zero, and for the output matrix the number of blocks. `part` is
+// zero for a product with a matrix of the model, and one more than
+// sequence * heads + head within a head. `which` is, as the gradient is
+// and the other way round: 0 and 1 for the second matrix and for the
+// output matrix, 2 and 3 for the first, 4 and 5 for the read matrix, 6
+// and 7 for the query, 8 and 9 for the key, 10 and 11 for the value
+// matrix; and within a head 0 and 1 for what it read, 2 and 3 for its
+// scores.
+void model_back(const struct model_floats *gradients, const struct model *model,
+                const uint32_t *tokens, const uint32_t *targets, const float *shares,
+                const float *vectors, size_t sequences, size_t context,
+                const uint8_t key[static NVFP4_KEY_BYTES], void *memory);
 
 #endif
