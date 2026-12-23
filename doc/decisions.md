@@ -253,12 +253,13 @@ returns that result.
   sixteen places of a sequence, and the format keeps the scales of four
   tiles close together: so a sequence is a multiple of 64 tokens, and the
   numbers of a place depend a little on the places that share its tiles,
-  later ones among them. The model does not come to rely on that.
-  The small model, in the form that the engine has, came to 1.660 so,
-  where it came to 1.647 and 1.654 in two runs without such tiles; and
-  the model that was trained with them came to 1.647 as well when it was
-  run without them, every vector quantized by itself. What the tiles cost
-  is in the numbers of a run, not in the weights that it leaves.
+  later ones among them. The model does not come to rely on that. Six
+  runs of the small model, in the form that the engine has, came to 1.660
+  on average so, where two runs without such tiles came to 1.647 and
+  1.654. The six models came to 1.663 when they were run without the
+  tiles that they were trained with, every vector quantized by itself: a
+  single one up to 0.02 more or less than with them, about as far as two
+  runs of one kind are apart.
 - The code for the processor is the definition. It is portable C that
   computes in integers, and what a graphics card computes is right if it
   is what that code computes.
@@ -331,6 +332,15 @@ up to 0.015.
   matrices of the format that are made of them for every step. A model
   that had the matrices alone, and rounded every change of a weight into
   them at random, did not learn at all.
+- The weights that are kept, and the two means that training keeps for
+  each of them, are floats of 32 bits. A step changes them by the rule
+  that is known as Adam, in twelve operations for a weight, each the
+  float nearest to the exact number: sums, products, a quotient and a
+  square root. The quotient and the root of floats are found exactly in
+  integers of 64 bits, so nothing in a step is left to steps of some
+  accuracy. Three runs of the small model came to 1.657, 1.662 and 1.673
+  so, and three with doubles in their place to 1.649, 1.660 and 1.660:
+  no further apart than runs of one kind are.
 
 ## Code
 
