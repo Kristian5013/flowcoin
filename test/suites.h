@@ -19,6 +19,8 @@ void test_float32_parts(void);
 void test_keccak(void);
 void test_mlkem(void);
 void test_mlkem_parts(void);
+void test_model(void);
+void test_model_parts(void);
 void test_nvfp4(void);
 void test_nvfp4_parts(void);
 void test_slhdsa(void);

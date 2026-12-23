@@ -26,6 +26,8 @@ static const struct suite suites[] = {
     {"float32_parts", test_float32_parts},
     {"mlkem", test_mlkem},
     {"mlkem_parts", test_mlkem_parts},
+    {"model", test_model},
+    {"model_parts", test_model_parts},
     {"nvfp4", test_nvfp4},
     {"nvfp4_parts", test_nvfp4_parts},
     {"slhdsa", test_slhdsa},

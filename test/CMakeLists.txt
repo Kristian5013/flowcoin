@@ -24,6 +24,8 @@ set(test_sources
   keccak/tests.c
   mlkem/parts.c
   mlkem/tests.c
+  model/parts.c
+  model/tests.c
   nvfp4/parts.c
   nvfp4/tests.c
   slhdsa/parts.c
@@ -92,6 +94,7 @@ add_executable(bench_flowcoin
   float32/bench.c
   keccak/bench.c
   mlkem/bench.c
+  model/bench.c
   nvfp4/bench.c
   slhdsa/bench.c
   transport/bench.c

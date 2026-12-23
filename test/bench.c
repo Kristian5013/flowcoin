@@ -85,6 +85,7 @@ int main(int argc, char **argv)
         {"chachapoly", bench_chachapoly},
         {"float32", bench_float32},
         {"mlkem", bench_mlkem},
+        {"model", bench_model},
         {"nvfp4", bench_nvfp4},
         {"slhdsa", bench_slhdsa},
         {"transport", bench_transport},

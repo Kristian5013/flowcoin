@@ -20,6 +20,7 @@ void bench_chachapoly(void);
 void bench_float32(void);
 void bench_keccak(void);
 void bench_mlkem(void);
+void bench_model(void);
 void bench_nvfp4(void);
 void bench_slhdsa(void);
 void bench_transport(void);
