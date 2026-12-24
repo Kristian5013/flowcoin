@@ -2,8 +2,8 @@
 # Distributed under the MIT software license, see the accompanying
 # file LICENSE or https://opensource.org/license/mit.
 
-"""The mutants of float32 for mutate.py: float32.c, changed mechanically,
-and the limits in float32.h."""
+"""The mutants of float32 for mutate.py: float32.c and the numbers of
+float32_backend.h, changed mechanically, and the limits in float32.h."""
 
 import mutate
 
@@ -172,6 +172,7 @@ EQUIVALENT = [
 ]
 
 mutate.mechanical("engine/float32.c", STAGES, SUITES, NAMES, EQUIVALENT)
+mutate.mechanical("engine/float32_backend.h", STAGES, SUITES, NAMES, [])
 
 # The limits of the interface.
 HEADER = mutate.Region("engine/float32.h")
