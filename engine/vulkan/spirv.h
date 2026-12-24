@@ -16,9 +16,9 @@
 
 enum : size_t {
     // The most words of a module. A step of a description becomes 50
-    // words at most, in all parts of a module, and what every module
-    // begins with and declares is fewer than 8192.
-    CARD_SPIRV_WORDS = 50 * CARD_CODE_STEPS + 8192,
+    // words at most, in all parts of a module, a word of a table 14 more,
+    // and what every module begins with and declares is fewer than 8192.
+    CARD_SPIRV_WORDS = 50 * CARD_CODE_STEPS + 14 * CARD_TABLES + 8192,
 };
 
 enum : uint32_t {

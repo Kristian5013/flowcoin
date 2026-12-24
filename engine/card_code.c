@@ -34,7 +34,8 @@ static enum card_type card_code_value(const struct card_code *code, uint32_t val
            step->kind == CARD_CODE_DOT || step->kind == CARD_CODE_TOP ||
            step->kind == CARD_CODE_PARAMETER || step->kind == CARD_CODE_THREAD ||
            step->kind == CARD_CODE_BLOCK || step->kind == CARD_CODE_GET ||
-           step->kind == CARD_CODE_LOAD || step->kind == CARD_CODE_SHARED_LOAD);
+           step->kind == CARD_CODE_LOAD || step->kind == CARD_CODE_SHARED_LOAD ||
+           step->kind == CARD_CODE_TABLE_LOAD);
     for (size_t i = 0; i < code->nested; i++) {
         known |= code->nest[i] == step->within;
     }
@@ -233,12 +234,7 @@ uint32_t card_code_shared(struct card_code *code, size_t words)
     const uint32_t count = (uint32_t)words;
 
     code->shared += count;
-    const uint32_t shared = card_code_add(code, CARD_CODE_SHARED, CARD_WORD, &count, 1);
-
-    // The words are those of the whole entry, wherever they were asked
-    // for.
-    code->steps[shared - 1].within = 0;
-    return shared;
+    return card_code_add(code, CARD_CODE_SHARED, CARD_WORD, &count, 1);
 }
 
 uint32_t card_code_shared_load(struct card_code *code, uint32_t shared, uint32_t index)
@@ -259,6 +255,25 @@ void card_code_shared_store(struct card_code *code, uint32_t shared, uint32_t in
            card_code_counts(card_code_value(code, index)) &&
            card_code_value(code, value) == CARD_WORD);
     card_code_add(code, CARD_CODE_SHARED_STORE, CARD_WORD, values, 3);
+}
+
+uint32_t card_code_table(struct card_code *code, const uint32_t *words, size_t count)
+{
+    assert(count >= 1 && count <= CARD_TABLES - code->tables_count);
+    const uint32_t values[2] = {(uint32_t)code->tables_count, (uint32_t)count};
+
+    memcpy(code->tables + code->tables_count, words, count * sizeof words[0]);
+    code->tables_count += count;
+    return card_code_add(code, CARD_CODE_TABLE, CARD_WORD, values, 2);
+}
+
+uint32_t card_code_table_load(struct card_code *code, uint32_t table, uint32_t index)
+{
+    const uint32_t values[2] = {table, index};
+
+    assert(card_code_at(code, table)->kind == CARD_CODE_TABLE &&
+           card_code_counts(card_code_value(code, index)));
+    return card_code_add(code, CARD_CODE_TABLE_LOAD, CARD_WORD, values, 2);
 }
 
 void card_code_barrier(struct card_code *code)
@@ -347,6 +362,7 @@ const struct card_code *card_code_take(const struct card_program *program, const
     code->threads = threads;
     code->parameters = 0;
     code->shared = 0;
+    code->tables_count = 0;
     code->nested = 0;
     program->build(code, entry, threads);
     // Every loop and every condition has ended.

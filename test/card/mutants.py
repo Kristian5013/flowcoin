@@ -249,8 +249,8 @@ SHIFTED = "a number is shifted to one of its own type"
 ROOMY = "the longest text has room in less than this many bytes, and so in more"
 WORDY = ("the parts of a module have room in fewer words than this, and an assertion of"
          " spirv.c holds every value to that")
-DECLARED = ("the entry that declares the most outside its function, 4096 shared words and as"
-            " many wide numbers, takes 69741 words of this room")
+DECLARED = ("the entry that declares the most outside its function, 4096 shared words, 1024"
+            " tables of a word and wide numbers, takes 86125 words of this room")
 FULL = ("no description comes to more words than a part has room for: the assertion has"
         " nothing to refuse")
 SHARED = ("an entry has a variable for each of its shared words at most, 4096 of them, beside"
@@ -284,6 +284,11 @@ EQUIVALENT_CODE = [
     ("const uint32_t values[2] = {shared, index};", "2 -> 3", LONGER),
     ("const uint32_t values[3] = {shared, index, value};", "3 -> 4", LONGER),
     ("const uint32_t values[2] = {condition, code->nest[innermost]};", "2 -> 3", LONGER),
+    ("const uint32_t values[2] = {(uint32_t)code->tables_count, (uint32_t)count};", "2 -> 3",
+     LONGER),
+    ("memcpy(code->tables + code->tables_count, words, count * sizeof words[0]);", "0 -> 1",
+     SAME_SIZE),
+    ("const uint32_t values[2] = {table, index};", "2 -> 3", LONGER),
     ("assert(made == thrd_success);", "removed", LOCKED),
     ("call_once(&card_code_lockable, card_code_lock);", "removed",
      "with the C library that the tests run on, a lock of zeros is one that has been made"),
@@ -302,11 +307,17 @@ EQUIVALENT_BACKEND = [
 
 EQUIVALENT_SPIRV = [
     ("CARD_SPIRV_NOTES = 115,", "115 -> 116", LONGER),
-    ("CARD_SPIRV_TYPES = 12 * CARD_CODE_STEPS + 1024,", "12 -> 13", DECLARED),
-    ("CARD_SPIRV_TYPES = 12 * CARD_CODE_STEPS + 1024,", "12 -> 11", DECLARED),
-    ("CARD_SPIRV_TYPES = 12 * CARD_CODE_STEPS + 1024,", "1024 -> 1025", DECLARED),
-    ("CARD_SPIRV_TYPES = 12 * CARD_CODE_STEPS + 1024,", "1024 -> 1023", DECLARED),
-    ("CARD_SPIRV_TYPES = 12 * CARD_CODE_STEPS + 1024,", "+ -> -", DECLARED),
+    ("CARD_SPIRV_TYPES = 12 * CARD_CODE_STEPS + 1024 + 13 * CARD_TABLES,", "12 -> 13", DECLARED),
+    ("CARD_SPIRV_TYPES = 12 * CARD_CODE_STEPS + 1024 + 13 * CARD_TABLES,", "12 -> 11", DECLARED),
+    ("CARD_SPIRV_TYPES = 12 * CARD_CODE_STEPS + 1024 + 13 * CARD_TABLES,", "1024 -> 1025", DECLARED),
+    ("CARD_SPIRV_TYPES = 12 * CARD_CODE_STEPS + 1024 + 13 * CARD_TABLES,", "1024 -> 1023", DECLARED),
+    ("CARD_SPIRV_TYPES = 12 * CARD_CODE_STEPS + 1024 + 13 * CARD_TABLES,", "+ -> - #1",
+     DECLARED),
+    ("CARD_SPIRV_TYPES = 12 * CARD_CODE_STEPS + 1024 + 13 * CARD_TABLES,", "13 -> 14", DECLARED),
+    ("CARD_SPIRV_TYPES = 12 * CARD_CODE_STEPS + 1024 + 13 * CARD_TABLES,", "13 -> 12", DECLARED),
+    ("CARD_SPIRV_TYPES = 12 * CARD_CODE_STEPS + 1024 + 13 * CARD_TABLES,", "* -> + #2",
+     DECLARED),
+    ("uint32_t table[2 + CARD_TABLES];", "2 -> 3", LONGER),
     ("CARD_SPIRV_FUNCTION = 30 * CARD_CODE_STEPS,", "30 -> 31", LONGER),
     ("CARD_SPIRV_VALUES = 3,", "3 -> 4", LONGER),
     ("uint32_t notes[CARD_SPIRV_NOTES];", "CARD_SPIRV_NOTES -> CARD_SPIRV_TYPES", LONGER),
@@ -369,11 +380,14 @@ EQUIVALENT_SPIRV = [
 ]
 
 EQUIVALENT_SPIRV_HEADER = [
-    ("CARD_SPIRV_WORDS = 50 * CARD_CODE_STEPS + 8192,", "50 -> 51", WORDY),
-    ("CARD_SPIRV_WORDS = 50 * CARD_CODE_STEPS + 8192,", "50 -> 49", WORDY),
-    ("CARD_SPIRV_WORDS = 50 * CARD_CODE_STEPS + 8192,", "8192 -> 8193", WORDY),
-    ("CARD_SPIRV_WORDS = 50 * CARD_CODE_STEPS + 8192,", "8192 -> 8191", WORDY),
-    ("CARD_SPIRV_WORDS = 50 * CARD_CODE_STEPS + 8192,", "+ -> -", WORDY),
+    ("CARD_SPIRV_WORDS = 50 * CARD_CODE_STEPS + 14 * CARD_TABLES + 8192,", "50 -> 51", WORDY),
+    ("CARD_SPIRV_WORDS = 50 * CARD_CODE_STEPS + 14 * CARD_TABLES + 8192,", "50 -> 49", WORDY),
+    ("CARD_SPIRV_WORDS = 50 * CARD_CODE_STEPS + 14 * CARD_TABLES + 8192,", "8192 -> 8193", WORDY),
+    ("CARD_SPIRV_WORDS = 50 * CARD_CODE_STEPS + 14 * CARD_TABLES + 8192,", "8192 -> 8191", WORDY),
+    ("CARD_SPIRV_WORDS = 50 * CARD_CODE_STEPS + 14 * CARD_TABLES + 8192,", "+ -> -", WORDY),
+    ("CARD_SPIRV_WORDS = 50 * CARD_CODE_STEPS + 14 * CARD_TABLES + 8192,", "14 -> 15", WORDY),
+    ("CARD_SPIRV_WORDS = 50 * CARD_CODE_STEPS + 14 * CARD_TABLES + 8192,", "14 -> 13", WORDY),
+    ("CARD_SPIRV_WORDS = 50 * CARD_CODE_STEPS + 14 * CARD_TABLES + 8192,", "* -> + #2", WORDY),
 ]
 
 EQUIVALENT_PTX = [
@@ -391,9 +405,10 @@ EQUIVALENT_PTX = [
 ]
 
 EQUIVALENT_PTX_HEADER = [
-    ("CARD_PTX_BYTES = 128 * CARD_CODE_STEPS + 4096,", "128 -> 129", ROOMY),
-    ("CARD_PTX_BYTES = 128 * CARD_CODE_STEPS + 4096,", "4096 -> 4097", ROOMY),
-    ("CARD_PTX_BYTES = 128 * CARD_CODE_STEPS + 4096,", "4096 -> 4095", ROOMY),
+    ("CARD_PTX_BYTES = 128 * CARD_CODE_STEPS + 12 * CARD_TABLES + 4096,", "128 -> 129", ROOMY),
+    ("CARD_PTX_BYTES = 128 * CARD_CODE_STEPS + 12 * CARD_TABLES + 4096,", "12 -> 13", ROOMY),
+    ("CARD_PTX_BYTES = 128 * CARD_CODE_STEPS + 12 * CARD_TABLES + 4096,", "4096 -> 4097", ROOMY),
+    ("CARD_PTX_BYTES = 128 * CARD_CODE_STEPS + 12 * CARD_TABLES + 4096,", "4096 -> 4095", ROOMY),
 ]
 
 EQUIVALENT_CUDA = [

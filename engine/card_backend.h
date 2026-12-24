@@ -143,6 +143,11 @@ enum card_code_kind : uint8_t {
     CARD_CODE_SHARED,
     CARD_CODE_SHARED_LOAD,
     CARD_CODE_SHARED_STORE,
+    // A table: where its words begin among those of the tables of the
+    // entry, and how many they are; and a word of a table, by the table
+    // and an index.
+    CARD_CODE_TABLE,
+    CARD_CODE_TABLE_LOAD,
     CARD_CODE_BARRIER,
     // Where a loop begins; its condition, with the number of that step;
     // a condition; and the end of a loop or of a condition, with the
@@ -181,6 +186,9 @@ struct card_code {
     // share.
     size_t parameters;
     size_t shared;
+    // The words of its tables, one table after another.
+    uint32_t tables[CARD_TABLES];
+    size_t tables_count;
     // The loops and conditions that are open, by the numbers of the steps
     // where they began, and whether a loop among them has its condition.
     uint16_t nest[CARD_CODE_NEST];

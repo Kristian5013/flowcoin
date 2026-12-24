@@ -670,6 +670,47 @@ static void build_nested(struct card_code *code, size_t threads)
     card_code_store(code, CARD_WIDE, out, index, card_code_get(code, CARD_WIDE, sum));
 }
 
+// The words of two tables: 256 that are made here, and four.
+static const uint32_t tabled_few[4] = {0x80000001, 5, 0xffffffff, 0x7f7f7f7f};
+
+static uint32_t tabled_many(uint32_t at)
+{
+    return 0x9e3779b9 * (at + 1) ^ at;
+}
+
+// Words of tables: thread i of a run stores the word of the larger table
+// at the low byte of i + x, an index that is a word, and above it the
+// word of the smaller at the two lowest bits of i / 8 + y, an index that
+// is a wide number.
+static void build_tables(struct card_code *code, size_t threads)
+{
+    uint32_t many[256];
+    const uint32_t out = card_code_parameter(code, 0);
+    const uint32_t x = card_code_parameter(code, 1);
+    const uint32_t y = card_code_parameter(code, 2);
+    const uint32_t index = place(code, threads);
+
+    for (uint32_t i = 0; i < COUNT(many); i++) {
+        many[i] = tabled_many(i);
+    }
+    const uint32_t large = card_code_table(code, many, COUNT(many));
+    const uint32_t small = card_code_table(code, tabled_few, COUNT(tabled_few));
+    const uint32_t moved = two(code, CARD_OP_I_ADD, CARD_WIDE, index, x);
+    const uint32_t at = two(code, CARD_OP_BITWISE_AND, CARD_WORD,
+                            one(code, CARD_OP_U_CONVERT, CARD_WORD, moved), word(code, 255));
+    const uint32_t eighth = two(code, CARD_OP_SHIFT_RIGHT_LOGICAL, CARD_WIDE, index,
+                                word(code, 3));
+    const uint32_t which = two(code, CARD_OP_BITWISE_AND, CARD_WIDE,
+                               two(code, CARD_OP_I_ADD, CARD_WIDE, eighth, y), wide(code, 3));
+    const uint32_t low = widened(code, card_code_table_load(code, large, at));
+    const uint32_t high = two(code, CARD_OP_SHIFT_LEFT_LOGICAL, CARD_WIDE,
+                              widened(code, card_code_table_load(code, small, which)),
+                              word(code, 32));
+
+    card_code_store(code, CARD_WIDE, out, index,
+                    two(code, CARD_OP_BITWISE_OR, CARD_WIDE, high, low));
+}
+
 // Numbers that lie far after the address that the entry is given: from
 // wide number `far` after it on there are rows of numbers, each of as many
 // wide numbers as a block has threads. Thread t reads number t of the
@@ -727,6 +768,8 @@ static void build_built(struct card_code *code, const char *entry, size_t thread
         build_shared(code, threads);
     } else if (strcmp(entry, "far") == 0) {
         build_far(code, threads);
+    } else if (strcmp(entry, "tables") == 0) {
+        build_tables(code, threads);
     } else {
         assert(strcmp(entry, "nested") == 0);
         build_nested(code, threads);
@@ -1297,6 +1340,19 @@ static void test_built(struct card *card)
             }
         }
         CHECK(run(card, &built, "nested", 3, 96, out, turns[c][0], turns[c][1]));
+        CHECK(numbers_are(card, out));
+    }
+
+    // The tables, from several places on.
+    static const uint64_t from[][2] = {{0, 0}, {1, 1}, {255, 3}, {77, 2}, {UINT64_MAX, 7}};
+
+    for (size_t c = 0; c < COUNT(from); c++) {
+        CHECK(unwritten(card, out));
+        for (size_t i = 0; i < 3 * 96; i++) {
+            expected[i] = tabled_many((uint32_t)((i + from[c][0]) & 255)) |
+                          (uint64_t)tabled_few[(i / 8 + from[c][1]) & 3] << 32;
+        }
+        CHECK(run(card, &built, "tables", 3, 96, out, from[c][0], from[c][1]));
         CHECK(numbers_are(card, out));
     }
     card_free(card, out);

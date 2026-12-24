@@ -30,7 +30,8 @@
 // A thread of the entry reads and writes the memory of the card at the
 // addresses that it was given as parameters, and words that the threads of
 // its block share. A word that one thread wrote is there for another when
-// both have passed card_code_barrier() since.
+// both have passed card_code_barrier() since. It reads tables of words that
+// the entry declares, as well.
 //
 // What a function is given is looked at where the entry is described, on
 // whatever machine that is: a value of another type than the function
@@ -51,6 +52,8 @@ enum : size_t {
     CARD_CODE_NEST = 8,
     // The bytes that the threads of a block share.
     CARD_SHARED = 16384,
+    // The words of the tables of an entry.
+    CARD_TABLES = 1024,
 };
 
 // What a value is: true or false, or a number of 32 or of 64 bits. Whether
@@ -176,6 +179,13 @@ uint32_t card_code_shared(struct card_code *code, size_t words);
 uint32_t card_code_shared_load(struct card_code *code, uint32_t shared, uint32_t index);
 void card_code_shared_store(struct card_code *code, uint32_t shared, uint32_t index,
                             uint32_t value);
+
+// A table: `count` words that the entry declares, which with all others of
+// its tables are CARD_TABLES at most, and the word at an index among them,
+// a number of either width below `count`. The words are copied where the
+// table is declared, and stay what they are.
+uint32_t card_code_table(struct card_code *code, const uint32_t *words, size_t count);
+uint32_t card_code_table_load(struct card_code *code, uint32_t table, uint32_t index);
 
 // Where every thread of a block waits for the others. Every thread of a
 // block comes to it, and as many times as the others.

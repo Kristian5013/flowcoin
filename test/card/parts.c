@@ -56,6 +56,8 @@ static void *library_function(void *library, const char *name);
 #define card_code_shared card_parts_code_shared
 #define card_code_shared_load card_parts_code_shared_load
 #define card_code_shared_store card_parts_code_shared_store
+#define card_code_table card_parts_code_table
+#define card_code_table_load card_parts_code_table_load
 #define card_code_barrier card_parts_code_barrier
 #define card_code_loop card_parts_code_loop
 #define card_code_while card_parts_code_while
@@ -1982,8 +1984,9 @@ static void build_nested(struct card_code *code)
 
     card_code_while(code, less);
     card_code_if(code, less);
-    // A number and shared words are those of the whole entry, wherever
-    // they are first asked for.
+    // A number is that of the whole entry, wherever it is first asked
+    // for; shared words lie where they are declared, and are known
+    // everywhere all the same.
     const uint32_t wide = card_code_number(code, CARD_WIDE, (UINT64_C(256) << 32) + 1);
     const uint32_t shared = card_code_shared(code, 5);
 
@@ -2029,6 +2032,42 @@ static void build_deep(struct card_code *code)
     }
 }
 
+// The words of the tables of the tests: three, and 256 that are made here.
+static const uint32_t table_three[3] = {0x80000001, 5, 0xffffffff};
+
+static uint32_t table_word(uint32_t at)
+{
+    return 0x9e3779b9 * (at + 1);
+}
+
+// Tables: one of three words, one of 256 and one of a single word that
+// nothing loads. A word of the second is loaded at an index that is a
+// word, and one of the first at an index that is a wide number.
+static void build_tables(struct card_code *code)
+{
+    uint32_t many[256];
+    const uint32_t out = card_code_parameter(code, 0);
+    const uint32_t thread = card_code_thread(code);
+
+    for (uint32_t i = 0; i < COUNT(many); i++) {
+        many[i] = table_word(i);
+    }
+    const uint32_t small = card_code_table(code, table_three, COUNT(table_three));
+    const uint32_t large = card_code_table(code, many, COUNT(many));
+
+    card_code_table(code, table_three + 1, 1);
+    // The words of a table are those that it was declared with, whatever
+    // becomes of the array that they were given in.
+    memset(many, 0, sizeof many);
+    const uint32_t low = card_code_two(code, CARD_OP_BITWISE_AND, CARD_WORD, thread,
+                                       card_code_number(code, CARD_WORD, 255));
+    const uint32_t a = card_code_table_load(code, large, low);
+    const uint32_t b = card_code_table_load(code, small, card_code_number(code, CARD_WIDE, 2));
+
+    card_code_store(code, CARD_WORD, out, thread,
+                    card_code_two(code, CARD_OP_BITWISE_XOR, CARD_WORD, a, b));
+}
+
 // The largest entries: as many steps as an entry has, of the kind that a
 // part of what a back end writes has the least room for.
 static void build_most(struct card_code *code, const char *entry)
@@ -2048,14 +2087,29 @@ static void build_most(struct card_code *code, const char *entry)
         }
     } else if (strcmp(entry, "shared") == 0) {
         // Words that are shared, one at a time, as many as a block
-        // shares, and then wide numbers: the most words of what a module
-        // in SPIR-V declares outside its function.
+        // shares, then tables of a word each, as many as an entry has
+        // words of tables, and then wide numbers: the most variables that
+        // a module in SPIR-V declares outside its function.
         for (size_t i = 0; i < CARD_SHARED / 4; i++) {
             card_code_shared(code, 1);
+        }
+        for (uint32_t i = 0; i < CARD_TABLES; i++) {
+            const uint32_t word = (UINT32_C(1) << 20) + i;
+
+            card_code_table(code, &word, 1);
         }
         for (uint64_t i = 0; code->count < CARD_CODE_STEPS; i++) {
             card_code_number(code, CARD_WIDE, (UINT64_C(1) << 40) + i);
         }
+    } else if (strcmp(entry, "table") == 0) {
+        // One table of as many words as the tables of an entry have: the
+        // longest instruction of a module, and the longest line of a text.
+        static uint32_t words[CARD_TABLES];
+
+        for (uint32_t i = 0; i < CARD_TABLES; i++) {
+            words[i] = (UINT32_C(1) << 30) + i;
+        }
+        card_code_table(code, words, CARD_TABLES);
     } else {
         // Choices between two values that are true or false: the most
         // bytes of a text in PTX.
@@ -2084,6 +2138,8 @@ static void build(struct card_code *code, const char *entry, size_t threads)
         build_nested(code);
     } else if (strcmp(entry, "deep") == 0) {
         build_deep(code);
+    } else if (strcmp(entry, "tables") == 0) {
+        build_tables(code);
     } else if (strcmp(entry, "three") == 0) {
         // Each parameter by itself: the order in which a compiler
         // computes what a call is given is its own. And neither the first
@@ -2097,7 +2153,8 @@ static void build(struct card_code *code, const char *entry, size_t threads)
     } else if (strcmp(entry, "sixteen") == 0) {
         card_code_parameter(code, CARD_PARAMETERS - 1);
     } else if (strcmp(entry, "loads") == 0 || strcmp(entry, "variables") == 0 ||
-               strcmp(entry, "shared") == 0 || strcmp(entry, "choices") == 0) {
+               strcmp(entry, "shared") == 0 || strcmp(entry, "table") == 0 ||
+               strcmp(entry, "choices") == 0) {
         build_most(code, entry);
     }
 }
@@ -2211,6 +2268,7 @@ static const struct {
     {"forms", 64, 590, "9836cb2dd2803f620a445ef046458a0f5d99a70564de4ef20d815964f0c18b98"},
     {"nested", 8, 368, "f0c6301771448cf5f9199a1d0ee947a131555c029ea25eaa0e78f5b3f56cfd31"},
     {"deep", 1, 630, "edd66160f09605fa61e6c4535c7f3b2a28c49be7de14ac7e7607d79990c2958a"},
+    {"tables", 64, 1723, "9e7d1b2dd0247807cf2143489ed992da58c586db144ded2d58361f1795deb095"},
 };
 
 // The words of a text in a module: as many as hold its bytes and a zero
@@ -2263,11 +2321,25 @@ static void test_described(void)
         {CARD_CODE_WHILE, CARD_BOOL, 0, 2, 4, {6, 4}},
         {CARD_CODE_IF, CARD_BOOL, 0, 1, 4, {6}},
         {CARD_CODE_NUMBER, CARD_WIDE, 0, 2, 0, {1, 256}},
-        {CARD_CODE_SHARED, CARD_WORD, 0, 1, 0, {5}},
+        {CARD_CODE_SHARED, CARD_WORD, 0, 1, 8, {5}},
         {CARD_CODE_SHARED_STORE, CARD_WORD, 0, 3, 8, {10, 5, 1}},
         {CARD_CODE_END, CARD_BOOL, 0, 1, 4, {8}},
         {CARD_CODE_BARRIER, CARD_BOOL, 0, 0, 4, {0}},
         {CARD_CODE_END, CARD_BOOL, 0, 1, 0, {4}},
+    };
+    static const struct card_code_step tables[] = {
+        {CARD_CODE_PARAMETER, CARD_WIDE, 0, 1, 0, {0}},
+        {CARD_CODE_THREAD, CARD_WORD, 0, 0, 0, {0}},
+        {CARD_CODE_TABLE, CARD_WORD, 0, 2, 0, {0, 3}},
+        {CARD_CODE_TABLE, CARD_WORD, 0, 2, 0, {3, 256}},
+        {CARD_CODE_TABLE, CARD_WORD, 0, 2, 0, {259, 1}},
+        {CARD_CODE_NUMBER, CARD_WORD, 0, 2, 0, {255, 0}},
+        {CARD_CODE_DO, CARD_WORD, CARD_OP_BITWISE_AND, 2, 0, {2, 6}},
+        {CARD_CODE_TABLE_LOAD, CARD_WORD, 0, 2, 0, {4, 7}},
+        {CARD_CODE_NUMBER, CARD_WIDE, 0, 2, 0, {2, 0}},
+        {CARD_CODE_TABLE_LOAD, CARD_WORD, 0, 2, 0, {3, 9}},
+        {CARD_CODE_DO, CARD_WORD, CARD_OP_BITWISE_XOR, 2, 0, {8, 10}},
+        {CARD_CODE_STORE, CARD_WORD, 0, 3, 0, {1, 2, 11}},
     };
     static const struct {
         const char *entry;
@@ -2276,11 +2348,13 @@ static void test_described(void)
         size_t count;
         size_t parameters;
         size_t shared;
+        size_t tables;
     } cases[] = {
-        {"none", 7, nullptr, 0, 0, 0},
-        {"three", 1024, three, COUNT(three), 3, 0},
-        {"nested", 1, nested, COUNT(nested), 0, 5},
-        {"sixteen", 96, nullptr, 1, CARD_PARAMETERS, 0},
+        {"none", 7, nullptr, 0, 0, 0, 0},
+        {"three", 1024, three, COUNT(three), 3, 0, 0},
+        {"nested", 1, nested, COUNT(nested), 0, 5, 0},
+        {"tables", 64, tables, COUNT(tables), 1, 0, 260},
+        {"sixteen", 96, nullptr, 1, CARD_PARAMETERS, 0, 0},
     };
 
     for (size_t c = 0; c < COUNT(cases); c++) {
@@ -2296,6 +2370,13 @@ static void test_described(void)
         CHECK(code->entry == cases[c].entry && code->threads == cases[c].threads);
         CHECK(code->count == cases[c].count && code->parameters == cases[c].parameters &&
               code->shared == cases[c].shared && code->nested == 0);
+        CHECK(code->tables_count == cases[c].tables);
+        // The words of the tables, one table after another, as they were
+        // when each was declared.
+        for (size_t i = 0; i < cases[c].tables; i++) {
+            same &= code->tables[i] ==
+                    (i < 3 ? table_three[i] : i < 259 ? table_word((uint32_t)i - 3) : 5);
+        }
         for (size_t i = 0; i < cases[c].count && cases[c].steps != nullptr; i++) {
             const struct card_code_step *const step = &code->steps[i];
             const struct card_code_step *const right = &cases[c].steps[i];
@@ -2370,8 +2451,10 @@ static void test_most(void)
          637979, "82c55eeabb3769d96262a1ee3be39caecb4115f37a33047c460cafda99255c16"},
         {"variables", 33035, "cc43d44ed35c7db83f94c2349ce602aa3ee9e98a30fe0bd995e43f4272d5811a",
          205, "e01f8b343fa268a8700e3fb06aab4284bd370d8651860d35bb67f38473d2e135"},
-        {"shared", 73999, "e0d1c93dd9af871a45611a033640e458525f318391c27711cd50ca638d1d9d63",
-         257143, "b87377519af7803b39557764c8db53009aaa04a0f389409370edfff175d3545d"},
+        {"shared", 91407, "e2447cc4484afa3dab2632f0733ceb34aced17e0af375b47c1effe54a958e0fa",
+         271479, "189e33fd2ad2b35129b6ff8196740f53c63f34542c35ab8ecd023f2922f8e5ae"},
+        {"table", 5408, "04932f8a891b35997e238c544f460ceb269ddcec2f27b85129f4637e7dbaa58c",
+         12515, "40e79edf2ee8177c6e9b1438748c4768555db3d7ae46ddd3ee67c670ecc9da44"},
         {"choices", 49418, "06895beaafb2deac3e1be93a438e279eba5feac4a8cb0ab0637ba28aa3523918",
          831083, "b683ca08c7e2c76122aa2c1a52306f1526f90dcae3761b5aa4dff90498110a01"},
     };
@@ -2401,15 +2484,27 @@ static void test_most(void)
     CHECK(count == none + 4 * CARD_CODE_STEPS);
     CHECK(card_spirv_written.variables_count == CARD_SPIRV_VARIABLES);
     CHECK(words[count] == 0x5c5c5c5c);
-    // The number one, an array, a pointer to it and a variable for every
-    // word that is shared, with the variable among those that the module
-    // names where it starts; and five words for every wide number.
+    // The number one, and an array, a pointer to it and a variable for
+    // every word that is shared, with the variable among those that the
+    // module names where it starts: 13 words. The same for a table of one
+    // word, with that word, the whole of the table and where the variable
+    // begins from: 22. And five words for every wide number.
     memset(words, 0x5c, sizeof words);
     count = spirv_of(&program, "shared", 1, words);
-    CHECK(count == none + 4 + 13 * (CARD_SHARED / 4) + 5 * (CARD_CODE_STEPS - CARD_SHARED / 4));
+    CHECK(count == none + 4 + 13 * (CARD_SHARED / 4) + 22 * CARD_TABLES +
+                       5 * (CARD_CODE_STEPS - CARD_SHARED / 4 - CARD_TABLES));
     CHECK(card_spirv_written.globals_count == CARD_SPIRV_GLOBALS &&
           card_spirv_written.types_count <= CARD_SPIRV_TYPES);
     CHECK(words[count] == 0x5c5c5c5c && count <= CARD_SPIRV_WORDS);
+    // One table of as many words as the tables of an entry have: how many
+    // they are, the array and the pointer to it, four words each; four
+    // for each of its words; the whole of it, three words and one for
+    // each; and the variable, five words and one where the module starts.
+    memset(words, 0x5c, sizeof words);
+    count = spirv_of(&program, "table", 1, words);
+    CHECK(count == none + 4 + 4 + 4 + 4 * CARD_TABLES + 3 + CARD_TABLES + 5 + 1);
+    CHECK(words[count] == 0x5c5c5c5c);
+    static_assert(CARD_TABLES == 1024);
 
     // The longest step of a text is a choice of what is true or false:
     // 86 bytes and the digits of its numbers, three times those of the
@@ -2424,15 +2519,24 @@ static void test_most(void)
     CHECK(bytes < 105 * CARD_CODE_STEPS + 500 && bytes < CARD_PTX_BYTES);
     CHECK(written[bytes] == 0 && strlen(written) == bytes);
     CHECK(all_bytes((const uint8_t *)written + bytes + 1, BEHIND, 0x5c));
-    static_assert(128 * CARD_CODE_STEPS + 500 + 3000 < CARD_PTX_BYTES);
+    static_assert(128 * CARD_CODE_STEPS + 12 * CARD_TABLES + 500 + 3000 < CARD_PTX_BYTES);
     // The words that are shared are declared before the entry, 28 bytes
-    // and the digits of its number for each, and a wide number of eleven
-    // digits is moved into its register in 31 bytes. What the text has
-    // beside those is 202 bytes.
+    // and the digits of its number for each; a table of one word of six
+    // digits is 45 bytes where its number has four; and a wide number of
+    // eleven digits is moved into its register in 31 bytes. What the text
+    // has beside those is 202 bytes.
     memset(written, 0x5c, sizeof written);
     bytes = ptx_of(&program, "shared", 1, written);
-    CHECK(bytes == 202 + 28 * (CARD_SHARED / 4) + 15277 + 31 * (CARD_CODE_STEPS - CARD_SHARED / 4));
+    CHECK(bytes == 202 + 28 * (CARD_SHARED / 4) + 15277 + 45 * CARD_TABLES +
+                       31 * (CARD_CODE_STEPS - CARD_SHARED / 4 - CARD_TABLES));
     CHECK(written[bytes] == 0 && strlen(written) == bytes);
+    // A table of the most words: each of them ten bytes and two between
+    // it and the next, in a text of 229 bytes beside them.
+    memset(written, 0x5c, sizeof written);
+    bytes = ptx_of(&program, "table", 1, written);
+    CHECK(bytes == 229 + 12 * CARD_TABLES - 2);
+    CHECK(written[bytes] == 0 && strlen(written) == bytes);
+    CHECK(bytes < 12 * CARD_TABLES + 500);
 
     // What the four are, to the last word and byte: the modules that the
     // validator took, and the texts that the driver of the RTX 5090
@@ -2466,11 +2570,13 @@ enum {
     MISUSE_WHILE,
     MISUSE_LOOP_END,
     MISUSE_FINISH,
-    // So many words that are shared, at once and after five others; a
-    // parameter of an index; a word of a value; a number and a variable of
-    // a type; and so many steps.
+    // So many words that are shared, at once and after five others, and
+    // so many words of a table; a parameter of an index; a word of a
+    // value; a number and a variable of a type; and so many steps.
     MISUSE_SHARED,
     MISUSE_SHARED_TWICE,
+    MISUSE_TABLE,
+    MISUSE_TABLE_TWICE,
     MISUSE_PARAMETER,
     MISUSE_NUMBER,
     MISUSE_NUMBER_TYPE,
@@ -2489,6 +2595,7 @@ enum {
     MISUSE_STORE,
     MISUSE_SHARED_LOAD,
     MISUSE_SHARED_STORE,
+    MISUSE_TABLE_LOAD,
     MISUSE_WHILE_ON,
     MISUSE_IF_ON,
 };
@@ -2497,12 +2604,12 @@ enum {
 // w a word that the entry declares and W one that it computes, d and D
 // wide numbers likewise, t a value that is true or false, v a variable of
 // a word, p one of what is true or false, q one of a wide number, s words
-// that are shared, i a word that was computed under a condition that has
-// ended, l the number that the entry gives out next, z the number zero,
-// which stands for nothing, and b one beyond all numbers. A digit names a
-// step that makes nothing: from 0 on a variable that is set, a number that
-// is stored, a shared word that is stored, a barrier, where a loop begins,
-// its condition, its end, and where a condition begins.
+// that are shared, T a table, i a word that was computed under a condition
+// that has ended, l the number that the entry gives out next, z the number
+// zero, which stands for nothing, and b one beyond all numbers. A digit
+// names a step that makes nothing: from 0 on a variable that is set, a
+// number that is stored, a shared word that is stored, a barrier, where a
+// loop begins, its condition, its end, and where a condition begins.
 struct misuse {
     int what;
     uint64_t amount;
@@ -2524,6 +2631,9 @@ static void build_misuse(struct card_code *code, const char *entry, size_t threa
     const uint32_t truths = card_code_variable(code, CARD_BOOL);
     const uint32_t wides = card_code_variable(code, CARD_WIDE);
     const uint32_t shared = card_code_shared(code, 4);
+    // The words of a table: as many as an entry has of them, and one more.
+    static const uint32_t of_table[CARD_TABLES + 1] = {7};
+    const uint32_t table = card_code_table(code, of_table, 1);
     uint32_t nothing[8];
     uint32_t values[4] = {0};
     size_t count = 0;
@@ -2561,6 +2671,7 @@ static void build_misuse(struct card_code *code, const char *entry, size_t threa
                           : *letter == 'p' ? truths
                           : *letter == 'q' ? wides
                           : *letter == 's' ? shared
+                          : *letter == 'T' ? table
                           : *letter == 'i' ? inner
                           : *letter == 'l' ? (uint32_t)code->count + 1
                           : *letter == 'z' ? 0
@@ -2626,6 +2737,13 @@ static void build_misuse(struct card_code *code, const char *entry, size_t threa
     case MISUSE_SHARED_TWICE:
         card_code_shared(code, 5);
         card_code_shared(code, misuse->amount);
+        break;
+    case MISUSE_TABLE:
+        card_code_table(code, of_table, misuse->amount);
+        break;
+    case MISUSE_TABLE_TWICE:
+        card_code_table(code, of_table, 5);
+        card_code_table(code, of_table, misuse->amount);
         break;
     case MISUSE_PARAMETER:
         card_code_parameter(code, misuse->amount);
@@ -2706,6 +2824,9 @@ static void build_misuse(struct card_code *code, const char *entry, size_t threa
     case MISUSE_SHARED_STORE:
         card_code_shared_store(code, values[0], values[1], values[2]);
         break;
+    case MISUSE_TABLE_LOAD:
+        card_code_table_load(code, values[0], values[1]);
+        break;
     case MISUSE_WHILE_ON:
         card_code_loop(code);
         card_code_while(code, values[0]);
@@ -2769,6 +2890,14 @@ static void test_misused(void)
         {{MISUSE_SHARED_TWICE, 4087, 0, nullptr}, false},
         {{MISUSE_SHARED_TWICE, 4088, 0, nullptr}, true},
         {{MISUSE_SHARED_TWICE, 0, 0, nullptr}, true},
+        // And one word of a table.
+        {{MISUSE_TABLE, 1, 0, nullptr}, false},
+        {{MISUSE_TABLE, 0, 0, nullptr}, true},
+        {{MISUSE_TABLE, CARD_TABLES - 1, 0, nullptr}, false},
+        {{MISUSE_TABLE, CARD_TABLES, 0, nullptr}, true},
+        {{MISUSE_TABLE_TWICE, CARD_TABLES - 6, 0, nullptr}, false},
+        {{MISUSE_TABLE_TWICE, CARD_TABLES - 5, 0, nullptr}, true},
+        {{MISUSE_TABLE_TWICE, 0, 0, nullptr}, true},
         {{MISUSE_PARAMETER, 15, 0, nullptr}, false},
         {{MISUSE_PARAMETER, 16, 0, nullptr}, true},
         {{MISUSE_NUMBER, UINT32_MAX, 0, nullptr}, false},
@@ -2850,6 +2979,16 @@ static void test_misused(void)
         {{MISUSE_SHARED_LOAD, 0, 0, "vw"}, true},
         {{MISUSE_SHARED_LOAD, 0, 0, "st"}, true},
         {{MISUSE_SHARED_LOAD, 0, 0, "ss"}, true},
+        {{MISUSE_SHARED_LOAD, 0, 0, "Tw"}, true},
+        {{MISUSE_TABLE_LOAD, 0, 0, "Tw"}, false},
+        {{MISUSE_TABLE_LOAD, 0, 0, "Td"}, false},
+        {{MISUSE_TABLE_LOAD, 0, 0, "ww"}, true},
+        {{MISUSE_TABLE_LOAD, 0, 0, "sw"}, true},
+        {{MISUSE_TABLE_LOAD, 0, 0, "vw"}, true},
+        {{MISUSE_TABLE_LOAD, 0, 0, "Tt"}, true},
+        {{MISUSE_TABLE_LOAD, 0, 0, "TT"}, true},
+        {{MISUSE_TABLE_LOAD, 0, 0, "Ti"}, true},
+        {{MISUSE_TOP, 0, 0, "T"}, true},
         {{MISUSE_SHARED_STORE, 0, 0, "swW"}, false},
         {{MISUSE_SHARED_STORE, 0, 0, "sdw"}, false},
         {{MISUSE_SHARED_STORE, 0, 0, "swd"}, true},
@@ -3003,6 +3142,7 @@ static const struct {
     {"forms", 64, 2269, "15912c8cee0ce448bac2e035fc839b4bd3a45d45a4375d833dd7002663d650f6"},
     {"nested", 8, 488, "67eb5a25867a6a4a780cdf59af94e215390a40ecdeaff39c176e44960fc40437"},
     {"deep", 1, 1325, "290e9c56a64bb087ecb20e5d3b87bd12d01520d6c3750607814f8a2928f16e1e"},
+    {"tables", 64, 3783, "f327bba34dc41d80e7de2be090af038a787973ed0e47fa3d5b31df5b5fccacac"},
 };
 
 // What a text is written with: each mark of card_ptx_write() by itself.
@@ -3034,8 +3174,9 @@ static void test_ptx_marks(void)
 
 // An entry in PTX. The text is as many bytes as card_ptx() returns, with
 // a zero after them and nothing written behind that; it has less than 128
-// bytes for each step of its description, beside what it begins and ends
-// with, which is what ptx.h takes the room of a text from.
+// bytes for each step of its description and twelve for each word of its
+// tables, beside what it begins and ends with, which is what ptx.h takes
+// the room of a text from.
 static void test_ptx(void)
 {
     enum : size_t { BEHIND = 64 };
@@ -3050,7 +3191,8 @@ static void test_ptx(void)
 
         CHECK(bytes == texts[c].bytes && written[bytes] == 0 && strlen(written) == bytes);
         CHECK(all_bytes((const uint8_t *)written + bytes + 1, BEHIND, 0x5c));
-        CHECK(bytes < 128 * card_code_described.count + 500 + strlen(texts[c].entry));
+        CHECK(bytes < 128 * card_code_described.count + 12 * card_code_described.tables_count +
+                          500 + strlen(texts[c].entry));
         digest_of(digest, written, bytes);
         CHECK(unhex(expected, sizeof expected, texts[c].digest) == sizeof expected);
         CHECK_BYTES(digest, expected, sizeof digest);

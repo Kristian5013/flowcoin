@@ -9,9 +9,10 @@
 #include <string.h>
 
 // The steps of a description are gone through three times: for the words
-// that a block shares, which a text declares before its entry; for the
-// numbers that the entry declares, which are moved into their registers
-// where it begins; and then for what each of the other steps is in PTX.
+// that a block shares and for the tables, which a text declares before
+// its entry; for the numbers that the entry declares, which are moved into
+// their registers where it begins; and then for what each of the other
+// steps is in PTX.
 // The driver's compiler makes of the registers what it would of any
 // others: it keeps those that are needed.
 
@@ -126,6 +127,13 @@ static void card_ptx_shared(struct card_ptx *ptx, const struct card_code_step *s
 {
     card_ptx_from(ptx, step->values[1], 2);
     card_ptx_write(ptx, "mov.u64 %da, s$n;\nadd.s64 %da, %da, %db;\n", step->values[0]);
+}
+
+// And of a word of a table: the table, and the index.
+static void card_ptx_table(struct card_ptx *ptx, const struct card_code_step *step)
+{
+    card_ptx_from(ptx, step->values[1], 2);
+    card_ptx_write(ptx, "mov.u64 %da, t$n;\nadd.s64 %da, %da, %db;\n", step->values[0]);
 }
 
 // An operation: the instruction of PTX by its name, with the type that it
@@ -287,6 +295,10 @@ static void card_ptx_step(struct card_ptx *ptx, const struct card_code_step *ste
         card_ptx_shared(ptx, step);
         card_ptx_write(ptx, "st.shared.u32 [%da], $r;\n", values[2]);
         break;
+    case CARD_CODE_TABLE_LOAD:
+        card_ptx_table(ptx, step);
+        card_ptx_write(ptx, "ld.global.u32 $r, [%da];\n", made);
+        break;
     case CARD_CODE_BARRIER:
         card_ptx_write(ptx, "bar.sync 0;\n");
         break;
@@ -309,8 +321,8 @@ static void card_ptx_step(struct card_ptx *ptx, const struct card_code_step *ste
         card_ptx_write(ptx, "E$n:\n", values[0]);
         break;
     default:
-        // A number, a variable and shared words are nothing where they
-        // stand among the steps.
+        // A number, a variable, shared words and a table are nothing where
+        // they stand among the steps.
         break;
     }
 }
@@ -322,9 +334,17 @@ size_t card_ptx(char *text, const struct card_code *code)
 
     card_ptx_write(&ptx, ".version 8.8\n.target sm_120a\n.address_size 64\n");
     for (uint32_t at = 0; at < count; at++) {
-        if (code->steps[at].kind == CARD_CODE_SHARED) {
-            card_ptx_write(&ptx, ".shared .align 4 .b32 s$n[$n];\n", at + 1,
-                           code->steps[at].values[0]);
+        const struct card_code_step *const step = &code->steps[at];
+
+        if (step->kind == CARD_CODE_SHARED) {
+            card_ptx_write(&ptx, ".shared .align 4 .b32 s$n[$n];\n", at + 1, step->values[0]);
+        } else if (step->kind == CARD_CODE_TABLE) {
+            card_ptx_write(&ptx, ".global .align 4 .b32 t$n[$n] = {", at + 1, step->values[1]);
+            for (uint32_t i = 0; i < step->values[1]; i++) {
+                card_ptx_write(&ptx, "$s$x", i == 0 ? "" : ", ",
+                               (uint64_t)code->tables[step->values[0] + i]);
+            }
+            card_ptx_write(&ptx, "};\n");
         }
     }
     card_ptx_write(&ptx, ".visible .entry $s(", code->entry);

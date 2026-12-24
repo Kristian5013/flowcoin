@@ -33,16 +33,19 @@ enum : size_t {
     // variables outside the function, which is words that are shared;
     // beside those the module declares what every module does, the few
     // numbers that its own instructions need, and how many words are
-    // shared, in fewer than 91 different numbers: under 1024 words. And a
-    // variable of the function is four words.
+    // shared, in fewer than 91 different numbers: under 1024 words. A
+    // table adds 20 words and five for each of its words, which is eight
+    // more than the twelve of a step and a word of its own for each: 13
+    // for every word that the tables may have. And a variable of the
+    // function is four words.
     CARD_SPIRV_NOTES = 115,
-    CARD_SPIRV_TYPES = 12 * CARD_CODE_STEPS + 1024,
+    CARD_SPIRV_TYPES = 12 * CARD_CODE_STEPS + 1024 + 13 * CARD_TABLES,
     CARD_SPIRV_VARIABLES = 4 * CARD_CODE_STEPS,
     CARD_SPIRV_FUNCTION = 30 * CARD_CODE_STEPS,
-    // The variables outside the function: the three of every module, and
-    // the words that are shared, of which there are no more than they
-    // have words.
-    CARD_SPIRV_GLOBALS = 3 + CARD_SHARED / 4,
+    // The variables outside the function: the three of every module, the
+    // words that are shared, of which there are no more than they have
+    // words, and the tables likewise.
+    CARD_SPIRV_GLOBALS = 3 + CARD_SHARED / 4 + CARD_TABLES,
     // The values that an instruction takes at most.
     CARD_SPIRV_VALUES = 3,
 };
@@ -96,6 +99,11 @@ struct card_spirv {
     uint32_t number[3];
     uint32_t shared_word;
     uint32_t variable[3];
+    // A pointer to a word of a table, which a module declares where it
+    // first loads one, or nothing; and what a table is declared from, its
+    // type, its number and the numbers of its words.
+    uint32_t table_word;
+    uint32_t table[2 + CARD_TABLES];
     uint32_t library;
     uint32_t function_made;
     uint32_t function_type;
@@ -128,6 +136,7 @@ enum : uint32_t {
     CARD_SPIRV_OP_TYPE_POINTER = 32,
     CARD_SPIRV_OP_TYPE_FUNCTION = 33,
     CARD_SPIRV_OP_CONSTANT = 43,
+    CARD_SPIRV_OP_CONSTANT_COMPOSITE = 44,
     CARD_SPIRV_OP_FUNCTION = 54,
     CARD_SPIRV_OP_FUNCTION_END = 56,
     CARD_SPIRV_OP_VARIABLE = 59,
@@ -163,10 +172,12 @@ enum : uint32_t {
     CARD_SPIRV_MODEL_GL_COMPUTE = 5,
     CARD_SPIRV_MODE_LOCAL_SIZE = 17,
 
-    // Where a variable lies: given to the thread, shared by its block, in
-    // the function, among the parameters, in the memory of the card.
+    // Where a variable lies: given to the thread, shared by its block,
+    // with the module, in the function, among the parameters, in the
+    // memory of the card.
     CARD_SPIRV_CLASS_INPUT = 1,
     CARD_SPIRV_CLASS_WORKGROUP = 4,
+    CARD_SPIRV_CLASS_PRIVATE = 6,
     CARD_SPIRV_CLASS_FUNCTION = 7,
     CARD_SPIRV_CLASS_PUSH_CONSTANT = 9,
     CARD_SPIRV_CLASS_PHYSICAL_STORAGE_BUFFER = 5349,
@@ -318,6 +329,7 @@ static void card_spirv_begin(struct card_spirv *spirv)
     spirv->globals_count = 0;
     spirv->next = 1;
     spirv->nested = 0;
+    spirv->table_word = 0;
 
     spirv->nothing = card_spirv_type(spirv, CARD_SPIRV_OP_TYPE_VOID, nullptr, 0);
     spirv->type[CARD_BOOL] = card_spirv_type(spirv, CARD_SPIRV_OP_TYPE_BOOL, nullptr, 0);
@@ -681,6 +693,48 @@ static void card_spirv_step(struct card_spirv *spirv, const struct card_code *co
                                              CARD_SPIRV_LIST(made[of[0]], made[of[1]]));
 
         card_spirv_add(spirv, CARD_SPIRV_OP_STORE, CARD_SPIRV_LIST(at, made[of[2]]));
+        break;
+    }
+    case CARD_CODE_TABLE: {
+        // A table is a variable of the module that begins as its words:
+        // their numbers, the whole of them, and the variable.
+        const uint32_t *const words = &code->tables[of[0]];
+        const uint32_t count = card_spirv_number(spirv, CARD_WORD, of[1]);
+        const uint32_t array = card_spirv_type(spirv, CARD_SPIRV_OP_TYPE_ARRAY,
+                                               CARD_SPIRV_LIST(spirv->type[CARD_WORD], count));
+        const uint32_t pointer = card_spirv_type(
+            spirv, CARD_SPIRV_OP_TYPE_POINTER, CARD_SPIRV_LIST(CARD_SPIRV_CLASS_PRIVATE, array));
+
+        for (uint32_t i = 0; i < of[1]; i++) {
+            spirv->table[2 + i] = card_spirv_number(spirv, CARD_WORD, words[i]);
+        }
+        const uint32_t whole = spirv->next++;
+        const uint32_t variable = spirv->next++;
+
+        spirv->table[0] = array;
+        spirv->table[1] = whole;
+        card_spirv_put(spirv->types, &spirv->types_count, CARD_SPIRV_TYPES,
+                       CARD_SPIRV_OP_CONSTANT_COMPOSITE, spirv->table, 2 + of[1]);
+        assert(spirv->globals_count < CARD_SPIRV_GLOBALS);
+        card_spirv_put(spirv->types, &spirv->types_count, CARD_SPIRV_TYPES,
+                       CARD_SPIRV_OP_VARIABLE,
+                       CARD_SPIRV_LIST(pointer, variable, CARD_SPIRV_CLASS_PRIVATE, whole));
+        spirv->globals[spirv->globals_count++] = variable;
+        made[number] = variable;
+        break;
+    }
+    case CARD_CODE_TABLE_LOAD: {
+        if (spirv->table_word == 0) {
+            spirv->table_word = card_spirv_type(
+                spirv, CARD_SPIRV_OP_TYPE_POINTER,
+                CARD_SPIRV_LIST(CARD_SPIRV_CLASS_PRIVATE, spirv->type[CARD_WORD]));
+        }
+        const uint32_t at = card_spirv_value(spirv, CARD_SPIRV_OP_ACCESS_CHAIN,
+                                             spirv->table_word,
+                                             CARD_SPIRV_LIST(made[of[0]], made[of[1]]));
+
+        made[number] = card_spirv_value(spirv, CARD_SPIRV_OP_LOAD, spirv->type[CARD_WORD],
+                                        CARD_SPIRV_LIST(at));
         break;
     }
     case CARD_CODE_BARRIER: {
