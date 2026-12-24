@@ -160,10 +160,10 @@ static bool card_cuda_read(struct card *card, void *to, struct card_memory from,
 }
 
 // Makes an entry of a program ready. The driver translates the text of
-// the program unless the card has an entry of it already. A program
-// without a text is built, and the driver translates what the entry that
-// its function builds becomes in PTX: a text for each entry. Null if the
-// card fails over it.
+// the program unless the card has an entry of it already. Of a program
+// without a text the entry is described, and the driver translates the
+// text that ptx.c writes from the description: one for each entry. Null
+// if the card fails over it.
 static void *card_cuda_prepare(struct card *card, const struct card_program *program,
                                const char *name, size_t threads, size_t parameters)
 {
@@ -172,16 +172,17 @@ static void *card_cuda_prepare(struct card *card, const struct card_program *pro
     size_t count;
 
     if (program->ptx == nullptr) {
-        // One entry is built at a time, and that long the text is the
-        // builder's as well.
+        // One entry is described at a time, and whoever has the
+        // description has the text.
         static char text[CARD_PTX_BYTES];
-        const struct card_module built = card_module_take(program, name, threads);
+        const struct card_code *const code = card_code_take(program, name, threads);
 
-        assert(built.parameters == parameters);
-        card_ptx(text, &built, name);
+        // The entry reads the parameters that it is given, up to the last.
+        assert(code->parameters == parameters);
+        card_ptx(text, code);
         const int answer = card_cuda.module_load(&module, text, 0, nullptr, nullptr);
 
-        card_module_give();
+        card_code_give();
         if (!card_check(card, answer)) {
             return nullptr;
         }

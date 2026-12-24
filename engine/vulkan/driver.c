@@ -647,9 +647,10 @@ static bool card_vulkan_read(struct card *card, void *to, struct card_memory fro
     return true;
 }
 
-// Makes an entry of a program ready: the entry is built, and the driver
-// translates it into a pipeline for blocks of so many threads. Null if the
-// card fails over it.
+// Makes an entry of a program ready: the entry is described, and the
+// driver translates the module that spirv.c writes from the description
+// into a pipeline for blocks of so many threads. Null if the card fails
+// over it.
 static void *card_vulkan_prepare(struct card *card, const struct card_program *program,
                                  const char *name, size_t threads, size_t parameters)
 {
@@ -663,20 +664,23 @@ static void *card_vulkan_prepare(struct card *card, const struct card_program *p
         },
         .layout = card->layout,
     };
+    // One entry is described at a time, and whoever has the description
+    // has the words.
+    static uint32_t words[CARD_SPIRV_WORDS];
     void *made = nullptr;
-    const struct card_module module = card_module_take(program, name, threads);
+    const struct card_code *const code = card_code_take(program, name, threads);
     const struct card_vulkan_module_info info = {
         .type = CARD_VULKAN_TYPE_SHADER_MODULE_CREATE_INFO,
-        .bytes = module.count * sizeof module.words[0],
-        .words = module.words,
+        .bytes = card_spirv(words, code) * sizeof words[0],
+        .words = words,
     };
 
     // The entry reads the parameters that it is given, up to the last.
-    assert(module.parameters == parameters);
+    assert(code->parameters == parameters);
     const int answer = card_vulkan.module_create(card->device, &info, nullptr,
                                                  &pipeline.stage.module);
 
-    card_module_give();
+    card_code_give();
     if (!card_check(card, answer)) {
         return nullptr;
     }

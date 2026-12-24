@@ -12,7 +12,7 @@
 
 static const struct card_program nvfp4_card_program = {
     .ptx = nvfp4_card_ptx,
-    .spirv = nvfp4_card_spirv,
+    .build = nvfp4_card_spirv,
 };
 
 // The records that pass through the stack at a time on their way to a card

@@ -4,7 +4,7 @@
 
 #include "engine/card.h"
 
-#include "engine/vulkan/spirv.h"
+#include "engine/card_code.h"
 #include "test/check.h"
 #include "test/suites.h"
 
@@ -18,7 +18,8 @@
 // The numbers of the module.
 static_assert(CARD_NAME_BYTES == 64 && CARD_ENTRIES == 16 && CARD_PARAMETERS == 16);
 static_assert(CARD_THREADS == 1024 && CARD_BLOCKS == 2147483647);
-static_assert(CARD_PIECES == 256 && CARD_RUNS == 8 && CARD_WORDS == 32768 && CARD_SHARED == 16384);
+static_assert(CARD_PIECES == 256 && CARD_RUNS == 8 && CARD_SHARED == 16384);
+static_assert(CARD_CODE_STEPS == 8192 && CARD_CODE_NEST == 8);
 static_assert(CARD_PTX == 1 && CARD_SPIRV == 2 && CARD_SOFTWARE == 4 && CARD_NVIDIA == 0x10de);
 static_assert(CARD_BOOL == 0 && CARD_WORD == 1 && CARD_WIDE == 2);
 
@@ -36,7 +37,7 @@ enum : size_t {
     ROW = 65535,
     MANY = 2 * ROW + 3,
     // What every thread of the entry "operations" computes.
-    RESULTS = 36,
+    RESULTS = 37,
 };
 
 enum : uint64_t { UNWRITTEN = 0x5c5c5c5c5c5c5c5c };
@@ -145,11 +146,12 @@ static const char other_ptx[] =
 // The entries of the second program that do nothing.
 static const char *const empty[] = {"e0", "e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8", "e9"};
 
-// The same programs in SPIR-V, and what they are written with: a constant
-// of either width, and an operation on one value, on two and on three.
-// Calls below are given two values that are built on the spot, and in
-// which order is the compiler's: that decides the words of these entries
-// and nothing of what they compute, and no test here looks at the words.
+// The same programs as functions describe them, and what those are written
+// with: a number of either width, and an operation on one value, on two
+// and on three. Calls below are given two values that are computed on the
+// spot, and in which order is the compiler's: that decides the numbers of
+// the steps of these entries and nothing of what they compute, and no test
+// here looks at the steps.
 static uint32_t word(struct card_code *code, uint32_t value)
 {
     return card_code_number(code, CARD_WORD, value);
@@ -260,8 +262,8 @@ static void build_other(struct card_code *code, const char *entry, size_t thread
                         two(code, CARD_OP_I_MUL, CARD_WIDE, y, index)));
 }
 
-static const struct card_program program = {.ptx = program_ptx, .spirv = build_program};
-static const struct card_program other = {.ptx = other_ptx, .spirv = build_other};
+static const struct card_program program = {.ptx = program_ptx, .build = build_program};
+static const struct card_program other = {.ptx = other_ptx, .build = build_other};
 
 // A value that is true as a wide number with one bit set, and zero for one
 // that is false.
@@ -282,10 +284,10 @@ static uint32_t widened(struct card_code *code, uint32_t a)
     return one(code, CARD_OP_U_CONVERT, CARD_WIDE, a);
 }
 
-// Every operation that an entry is built of, on two wide numbers a and b
-// that thread i reads at `in`, and on their low words p and q. The results
-// are the wide numbers from RESULTS * i on at `out`; operation() below
-// says what each is.
+// Every operation that an entry is described by, on two wide numbers a and
+// b that thread i reads at `in`, and on their low words p and q. The
+// results are the wide numbers from RESULTS * i on at `out`; operation()
+// below says what each is.
 static void build_operations(struct card_code *code, size_t threads)
 {
     const uint32_t out = card_code_parameter(code, 0);
@@ -390,6 +392,18 @@ static void build_operations(struct card_code *code, size_t threads)
                   two(code, CARD_OP_SHIFT_RIGHT_LOGICAL, CARD_WORD, p, widened(code, by_word)),
                   word(code, 0x80000001)));
     results[35] = widened(code, two(code, CARD_OP_I_ADD, CARD_WORD, p, word(code, UINT32_MAX)));
+    // Numbers that are compared with their signs, and whether just one of
+    // two comparisons holds.
+    results[36] = flag(code, two(code, CARD_OP_S_LESS_THAN, CARD_BOOL, a, b), 0);
+    results[36] = either(code, results[36],
+                         flag(code, two(code, CARD_OP_S_GREATER_THAN, CARD_BOOL, a, b), 1));
+    results[36] = either(code, results[36],
+                         flag(code, two(code, CARD_OP_S_LESS_THAN, CARD_BOOL, p, q), 2));
+    results[36] = either(code, results[36],
+                         flag(code, two(code, CARD_OP_S_GREATER_THAN, CARD_BOOL, p, q), 3));
+    results[36] = either(
+        code, results[36],
+        flag(code, two(code, CARD_OP_LOGICAL_NOT_EQUAL, CARD_BOOL, less, less_word), 4));
 
     const uint32_t first = two(code, CARD_OP_I_MUL, CARD_WIDE, index, wide(code, RESULTS));
 
@@ -502,8 +516,12 @@ static uint64_t operation(size_t r, uint64_t a, uint64_t b)
         return a + UINT64_MAX;
     case 34:
         return (p >> by_word) ^ 0x80000001;
-    default:
+    case 35:
         return (uint32_t)(p + UINT32_MAX);
+    default:
+        return (uint64_t)((int64_t)a < (int64_t)b) | (uint64_t)((int64_t)a > (int64_t)b) << 1 |
+               (uint64_t)((int32_t)p < (int32_t)q) << 2 |
+               (uint64_t)((int32_t)p > (int32_t)q) << 3 | (uint64_t)((a < b) != (p < q)) << 4;
     }
 }
 
@@ -717,7 +735,7 @@ static void build_built(struct card_code *code, const char *entry, size_t thread
 
 // A program that is written once, for both kinds of card: it has no text
 // in PTX of its own.
-static const struct card_program built = {.spirv = build_built};
+static const struct card_program built = {.build = build_built};
 
 static uint64_t numbers[NUMBERS + GUARD];
 static uint64_t expected[NUMBERS + GUARD];
@@ -1140,7 +1158,7 @@ static bool does_nothing(struct card *card)
 // A card of the PTX kind fails over what its driver does not take, and
 // does nothing after that. Another object for the same card is none the
 // worse. A card of the SPIR-V kind is given nothing that its driver could
-// refuse: an entry is built by the functions of the module.
+// refuse: the module of an entry is written by the code of this library.
 static void test_failure(size_t index, struct card *beside)
 {
     static const struct card_program none = {.ptx = "this is no program"};
@@ -1165,10 +1183,10 @@ static void test_failure(size_t index, struct card *beside)
     }
 }
 
-// The entries that are built, on a card of either kind, which is given
-// their words or a text in PTX that says the same: every operation gives
-// what it gives on the processor, whatever the numbers, and so do the
-// words that a block shares and the loops.
+// The entries that a function describes, on a card of either kind, which
+// is given them as a module in SPIR-V or as a text in PTX: every operation
+// gives what it gives on the processor, whatever the numbers, and so do
+// the words that a block shares and the loops.
 static void test_built(struct card *card)
 {
     enum : size_t { PAIRS = NUMBERS };

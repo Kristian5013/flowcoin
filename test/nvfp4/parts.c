@@ -46,6 +46,7 @@
 #include "engine/vulkan/nvfp4.c"
 
 #include "crypto/keccak.h"
+#include "engine/vulkan/spirv.h"
 #include "test/check.h"
 #include "test/suites.h"
 
@@ -482,7 +483,7 @@ static void floats_build(struct card_code *code, const char *entry, size_t threa
         nvfp4_code_nearest(code, card_code_load(code, CARD_WIDE, sums, place), exponent));
 }
 
-static const struct card_program floats_program = {.spirv = floats_build};
+static const struct card_program floats_program = {.build = floats_build};
 
 // The sums are those on which the float turns. Of each number of bits
 // that a sum has, in either sign: the power of two itself; a mantissa
@@ -610,15 +611,16 @@ static void test_card_entries(void)
         {"nvfp4_product", 256, 12862,
          "36d3472b62a25e618889a1b62bc5300ff15507b61991e9a0aac0153d351c02b4"},
     };
-    static uint32_t words[CARD_WORDS];
-    static uint8_t bytes[4 * CARD_WORDS];
+    static uint32_t words[CARD_SPIRV_WORDS];
+    static uint8_t bytes[4 * CARD_SPIRV_WORDS];
 
     for (size_t e = 0; e < COUNT(entries); e++) {
         uint8_t expected[32];
         uint8_t digest[32];
-        const size_t count = card_words(&nvfp4_card_program, entries[e].entry,
-                                        entries[e].threads, words);
+        const size_t count = card_spirv(
+            words, card_code_take(&nvfp4_card_program, entries[e].entry, entries[e].threads));
 
+        card_code_give();
         CHECK(unhex(expected, sizeof expected, entries[e].digest) == sizeof expected);
         CHECK(count == entries[e].count);
         for (size_t i = 0; i < count; i++) {
@@ -649,16 +651,16 @@ static void shaped_build(struct card_code *code, const char *entry, size_t threa
     nvfp4_code_entry(code, shaped, false);
 }
 
-static const struct card_program shaped_program = {.spirv = shaped_build};
+static const struct card_program shaped_program = {.build = shaped_build};
 
 static void run_asked(void *argument)
 {
-    static uint32_t words[CARD_WORDS];
     const struct asked *const asked = argument;
 
-    if (card_words(asked->program, asked->entry, asked->threads, words) == 0) {
+    if (card_code_take(asked->program, asked->entry, asked->threads) == nullptr) {
         abort();
     }
+    card_code_give();
 }
 
 // What the program is not built as. It has the two entries, each for

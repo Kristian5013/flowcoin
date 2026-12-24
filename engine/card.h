@@ -28,16 +28,15 @@
 // and a machine without them has no cards.
 //
 // A program is what a module has for the cards. It is written once, as a
-// function of the module that builds an entry from the operations of
-// vulkan/spirv.h: a card of the SPIR-V kind is given the words that the
-// function builds, and a card of the PTX kind a text that says the same,
-// instruction for instruction (cuda/ptx.h). Beside the function a program
-// may have a text in PTX of its own, for what PTX alone reaches, the
-// tensor cores: a card of the PTX kind then runs that text. Either is made
-// ready when an entry is first run on a card, and kept. A program is told
-// from another by its address, and an entry of it by its name: the program
-// and the name stay where they are, and as they are, while a card that ran
-// them is open.
+// function of the module that describes an entry by the functions of
+// card_code.h, in the language of no card. Each kind of card has code of
+// its own that writes the description out in the language of the kind.
+// Beside the function a program may have a text in PTX of its own, for
+// what PTX alone reaches, the tensor cores: a card of the PTX kind then
+// runs that text. Either is made ready when an entry is first run on a
+// card, and kept. A program is told from another by its address, and an
+// entry of it by its name: the program and the name stay where they are,
+// and as they are, while a card that ran them is open.
 //
 // A card fails when its driver reports what the caller could not have
 // avoided: a program that it does not translate, a fault of the card. A
@@ -96,19 +95,19 @@ struct card_memory {
     size_t bytes;
 };
 
-// An entry in SPIR-V while it is built.
+// An entry while its program describes it (card_code.h).
 struct card_code;
 
 // A program.
 struct card_program {
     // The text of the program in PTX, or null. A card of the PTX kind runs
-    // the text where there is one, and what the function builds where
+    // the text where there is one, and what the function describes where
     // there is none.
     const char *ptx;
-    // Builds the entry of the given name in SPIR-V, for blocks of so many
+    // Describes the entry of the given name, for blocks of so many
     // threads, or null: then the program is for the cards of the PTX kind
     // alone. It knows every name that it is asked for.
-    void (*spirv)(struct card_code *code, const char *entry, size_t threads);
+    void (*build)(struct card_code *code, const char *entry, size_t threads);
 };
 
 // An entry of a program, ready to run on a card in blocks of `threads`

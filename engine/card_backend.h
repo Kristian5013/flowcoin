@@ -6,6 +6,7 @@
 #define CARD_BACKEND_H
 
 #include "engine/card.h"
+#include "engine/card_code.h"
 
 #include <stdbit.h>
 #include <stddef.h>
@@ -110,5 +111,90 @@ static inline bool card_check(struct card *card, int answer)
     }
     return answer == 0;
 }
+
+// An entry as its program described it (card_code.h), which the back end
+// of a kind writes out in the language of its cards: the steps, in the
+// order in which the program added them.
+
+// What a step is: what a function of card_code.h added to the entry.
+enum card_code_kind : uint8_t {
+    // A number that the entry declares: its low word and its high one.
+    CARD_CODE_NUMBER,
+    // An operation on the values that it takes; the product of the bytes
+    // of two words; the place of the highest bit of a word.
+    CARD_CODE_DO,
+    CARD_CODE_DOT,
+    CARD_CODE_TOP,
+    // The parameter of an index; the number of the thread, and that of
+    // its block.
+    CARD_CODE_PARAMETER,
+    CARD_CODE_THREAD,
+    CARD_CODE_BLOCK,
+    // A variable; what a variable holds; a variable set to a value.
+    CARD_CODE_VARIABLE,
+    CARD_CODE_GET,
+    CARD_CODE_SET,
+    // A number of the memory of the card, by its address and an index,
+    // and one that is stored there, by those and its value.
+    CARD_CODE_LOAD,
+    CARD_CODE_STORE,
+    // So many words that a block shares; one of them, by the words and an
+    // index, and one that is stored, by those and its value.
+    CARD_CODE_SHARED,
+    CARD_CODE_SHARED_LOAD,
+    CARD_CODE_SHARED_STORE,
+    CARD_CODE_BARRIER,
+    // Where a loop begins; its condition, with the number of that step;
+    // a condition; and the end of a loop or of a condition, with the
+    // number of the step where that began.
+    CARD_CODE_LOOP,
+    CARD_CODE_WHILE,
+    CARD_CODE_IF,
+    CARD_CODE_END,
+};
+
+// A step. What a step makes, the entry knows by a number: one more than
+// the place of the step among the steps.
+struct card_code_step {
+    enum card_code_kind kind;
+    // The type of what the step makes, loads, stores or sets, as
+    // enum card_type has it.
+    uint8_t type;
+    // Of an operation: which it is, as enum card_op has it, and how many
+    // values it takes.
+    uint8_t op;
+    uint8_t count;
+    // The loop or the condition that the step lies in: the number of the
+    // step where that began, or zero.
+    uint16_t within;
+    // What the step takes, in the order in which its kind names it above.
+    uint32_t values[3];
+};
+
+struct card_code {
+    struct card_code_step steps[CARD_CODE_STEPS];
+    size_t count;
+    // The name of the entry, and the threads of its blocks.
+    const char *entry;
+    size_t threads;
+    // The parameters that the entry reads, and the words that its threads
+    // share.
+    size_t parameters;
+    size_t shared;
+    // The loops and conditions that are open, by the numbers of the steps
+    // where they began, and whether a loop among them has its condition.
+    uint16_t nest[CARD_CODE_NEST];
+    bool tested[CARD_CODE_NEST];
+    size_t nested;
+};
+
+// Has a program describe an entry for blocks of `threads` threads, from 1
+// to CARD_THREADS. One entry is described at a time: the description
+// stays until card_code_give(), and a thread that asks for another waits
+// until then. What a back end writes out of a description, it writes
+// while it has the description.
+const struct card_code *card_code_take(const struct card_program *program, const char *entry,
+                                       size_t threads);
+void card_code_give(void);
 
 #endif
