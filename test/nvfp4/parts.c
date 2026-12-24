@@ -601,14 +601,14 @@ static void test_card_entries(void)
         size_t count;
         const char *digest;
     } entries[] = {
-        {"nvfp4_sums", 128, 17428,
-         "2fb6886b2e856815e86bf2ff3934752d16dc8c111e3c8057c8940df36e1f1e57"},
-        {"nvfp4_product", 128, 22455,
-         "159e6afaf7b9cc7238ed5a1c777213d2731105e81ec58fabe3d7ccbc3d4c576e"},
-        {"nvfp4_sums", 256, 10092,
-         "4a671516232903ccb566e8573af2863ed1b7c22be441b11d5fc81cc1e9a85260"},
-        {"nvfp4_product", 256, 12627,
-         "6d84545e63eba0496ee332ccbcbb2b06bc1e9826e5b5e7f72f40fe3fc6ef65fd"},
+        {"nvfp4_sums", 128, 17884,
+         "d6f2da0abf8fd20464875207fb283d5c8d4257ecafcb723d6120acfdd1214926"},
+        {"nvfp4_product", 128, 22906,
+         "e89c783b39f9e314d3aa7a088a7c10d8d9f30f4bd702d1919a6a578796d2388a"},
+        {"nvfp4_sums", 256, 10332,
+         "6d52cbf5e23c88a422ec2520ae51c87375732351af1343380595b1b8daa300a0"},
+        {"nvfp4_product", 256, 12862,
+         "36d3472b62a25e618889a1b62bc5300ff15507b61991e9a0aac0153d351c02b4"},
     };
     static uint32_t words[CARD_WORDS];
     static uint8_t bytes[4 * CARD_WORDS];

@@ -2106,6 +2106,130 @@ static void test_card_empty(struct card *card)
     }
 }
 
+// A matrix of `times` times the vectors of another, one after the other.
+// Null without memory for it.
+static struct nvfp4 *repeated(struct nvfp4 *to, const struct nvfp4 *of, size_t times)
+{
+    const size_t elements = nvfp4_elements_bytes(of->rows, of->length);
+    const size_t scales = nvfp4_scales_bytes(of->rows, of->length);
+
+    *to = (struct nvfp4){malloc(times * elements), malloc(times * scales), times * of->rows,
+                         of->length, of->exponent};
+    if (to->elements == nullptr || to->scales == nullptr) {
+        return nullptr;
+    }
+    for (size_t i = 0; i < times; i++) {
+        memcpy(to->elements + i * elements, of->elements, elements);
+        memcpy(to->scales + i * scales, of->scales, scales);
+    }
+    return to;
+}
+
+// Products of more than 4 GiB: the sums and the floats that lie that far
+// after the first are the processor's as well, and so are the first, which
+// a card that counted the place of a result in 32 bits would write over.
+// Only a card that gives a piece that large shows it. The matrices are the
+// vectors of two small ones, over and over, so that every result is one of
+// the small product: of the large ones the first vectors are read back,
+// those around the place 4 GiB after the first result, and the last.
+static void test_card_far(struct card *card)
+{
+    enum : size_t {
+        SMALL_A = 128,
+        SMALL_B = 96,
+        TIMES_A = 256,
+        // The vectors of the second matrix where the results are sums, of
+        // eight bytes, and where they are floats, of four.
+        TIMES_B = 171,
+        TIMES_B_FLOATS = 342,
+        LENGTH = 64,
+        // The vectors of the first matrix that are read back: so many from
+        // each of the three places, and the first of those in the middle.
+        READ = 3,
+        MIDDLE = 32703,
+    };
+    static const size_t from[3] = {0, MIDDLE, SMALL_A * TIMES_A - READ};
+    const struct nvfp4 *const small_a = draw_matrix(&first, 18, SMALL_A, LENGTH);
+    const struct nvfp4 *const small_b = draw_matrix(&second, 19, SMALL_B, LENGTH);
+    const size_t bytes = SMALL_A * TIMES_A * SMALL_B * TIMES_B * sizeof(int64_t);
+    const size_t part = READ * SMALL_B * TIMES_B * sizeof(int64_t);
+    struct nvfp4 large_a;
+    struct nvfp4 large_b;
+    struct nvfp4 large_floats;
+    struct nvfp4_card on_a = {0};
+    struct nvfp4_card on_b = {0};
+    struct nvfp4_card on_floats = {0};
+    struct card_memory out;
+    uint8_t *const read = malloc(part);
+    bool same = true;
+
+    static_assert(SMALL_B * TIMES_B_FLOATS * sizeof(float) == SMALL_B * TIMES_B * sizeof(int64_t));
+    static_assert(SMALL_A * SMALL_B <= CARD_SUMS);
+    // The place 4 GiB after the first result lies in the second of the
+    // vectors that are read from the middle.
+    static_assert((MIDDLE + 1) * SMALL_B * TIMES_B * sizeof(int64_t) < UINT64_C(1) << 32 &&
+                  (MIDDLE + 2) * SMALL_B * TIMES_B * sizeof(int64_t) > UINT64_C(1) << 32);
+    if (read == nullptr || repeated(&large_a, small_a, TIMES_A) == nullptr ||
+        repeated(&large_b, small_b, TIMES_B) == nullptr ||
+        repeated(&large_floats, small_b, TIMES_B_FLOATS) == nullptr) {
+        CHECK(false);
+        return;
+    }
+    if (!card_allocate(card, &out, bytes)) {
+        CHECK(card->failure == 0);
+        printf("skip the products beyond 4 GiB on %s: it has no piece that large\n",
+               card->name);
+    } else if (!card_allocate(card, &on_a.memory, nvfp4_card_bytes(large_a.rows, LENGTH)) ||
+               !card_allocate(card, &on_b.memory, nvfp4_card_bytes(large_b.rows, LENGTH)) ||
+               !card_allocate(card, &on_floats.memory,
+                              nvfp4_card_bytes(large_floats.rows, LENGTH))) {
+        CHECK(false);
+    } else {
+        nvfp4_sums(wide_sums, small_a, small_b);
+        nvfp4_product(wide_product, small_a, small_b);
+        CHECK(nvfp4_card_put(card, &on_a, &large_a) && nvfp4_card_put(card, &on_b, &large_b) &&
+              nvfp4_card_put(card, &on_floats, &large_floats));
+        for (size_t which = 0; which < 2; which++) {
+            const size_t columns = which != 0 ? large_floats.rows : large_b.rows;
+            const size_t each = which != 0 ? sizeof(float) : sizeof(int64_t);
+
+            // What the card is to write over.
+            memset(read, UNWRITTEN, part);
+            for (size_t p = 0; p < 3; p++) {
+                CHECK(card_write(card, card_part(out, from[p] * columns * each, part), read,
+                                 part));
+            }
+            CHECK(which != 0 ? nvfp4_card_product(card, out, &on_a, &on_floats)
+                              : nvfp4_card_sums(card, out, &on_a, &on_b));
+            for (size_t p = 0; p < 3; p++) {
+                CHECK(card_read(card, read, card_part(out, from[p] * columns * each, part),
+                                part));
+                for (size_t i = 0; i < READ * columns; i++) {
+                    const size_t small = (from[p] + i / columns) % SMALL_A * SMALL_B +
+                                         i % columns % SMALL_B;
+
+                    same &= which != 0
+                                ? memcmp(read + i * each, &wide_product[small], each) == 0
+                                : memcmp(read + i * each, &wide_sums[small], each) == 0;
+                }
+            }
+        }
+        CHECK(same);
+    }
+    card_free(card, on_floats.memory);
+    card_free(card, on_b.memory);
+    card_free(card, on_a.memory);
+    card_free(card, out);
+    CHECK(card->failure == 0);
+    free(large_floats.elements);
+    free(large_floats.scales);
+    free(large_b.elements);
+    free(large_b.scales);
+    free(large_a.elements);
+    free(large_a.scales);
+    free(read);
+}
+
 // Whether the memory of a card is memory of this process: a piece lies
 // here at its address, with its bytes, whatever is written to it. It does
 // where the programs are computed on the processor.
@@ -2481,6 +2605,7 @@ static void test_cards(void)
             test_card_shapes(&card);
             test_card_exponents(&card);
             test_card_empty(&card);
+            test_card_far(&card);
             if (here) {
                 test_card_fenced(&card);
             }

@@ -618,12 +618,59 @@ static void build_nested(struct card_code *code, size_t threads)
     card_code_store(code, CARD_WIDE, out, index, card_code_get(code, CARD_WIDE, sum));
 }
 
+// Numbers that lie far after the address that the entry is given: from
+// wide number `far` after it on there are rows of numbers, each of as many
+// wide numbers as a block has threads. Thread t reads number t of the
+// first row at an index that is a wide number, number t of the second at
+// an index that is a word, and word t of the third, at an index that is a
+// word. What it read it stores, changed, at the same place of the three
+// rows after those, at indexes of the same kinds.
+static void build_far(struct card_code *code, size_t threads)
+{
+    const uint32_t base = card_code_parameter(code, 0);
+    const uint32_t far = card_code_parameter(code, 1);
+    const uint32_t thread = card_code_thread(code);
+    const uint32_t row = wide(code, threads);
+    const uint32_t row_word = word(code, (uint32_t)threads);
+    const uint32_t far_word = one(code, CARD_OP_U_CONVERT, CARD_WORD, far);
+    // The places of the thread in the six rows: as wide numbers, as
+    // words, and for the rows of words twice those.
+    uint32_t at[6];
+    uint32_t at_word[6];
+
+    at[0] = two(code, CARD_OP_I_ADD, CARD_WIDE, far, widened(code, thread));
+    at_word[0] = two(code, CARD_OP_I_ADD, CARD_WORD, far_word, thread);
+    for (size_t r = 1; r < 6; r++) {
+        at[r] = two(code, CARD_OP_I_ADD, CARD_WIDE, at[r - 1], row);
+        at_word[r] = two(code, CARD_OP_I_ADD, CARD_WORD, at_word[r - 1], row_word);
+    }
+    const uint32_t read_at = two(code, CARD_OP_I_SUB, CARD_WORD,
+                                 two(code, CARD_OP_I_MUL, CARD_WORD, at_word[2], word(code, 2)),
+                                 thread);
+    const uint32_t stored_at = two(code, CARD_OP_I_SUB, CARD_WORD,
+                                   two(code, CARD_OP_I_MUL, CARD_WORD, at_word[5], word(code, 2)),
+                                   thread);
+    const uint32_t x = card_code_load(code, CARD_WIDE, base, at[0]);
+    const uint32_t y = card_code_load(code, CARD_WIDE, base, at_word[1]);
+    const uint32_t z = card_code_load(code, CARD_WORD, base, read_at);
+
+    card_code_store(code, CARD_WIDE, base, at[3],
+                    two(code, CARD_OP_I_ADD, CARD_WIDE, x, wide(code, 1)));
+    card_code_store(code, CARD_WIDE, base, at_word[4],
+                    two(code, CARD_OP_BITWISE_XOR, CARD_WIDE, y,
+                        wide(code, UINT64_C(0x5a5a5a5a5a5a5a5a))));
+    card_code_store(code, CARD_WORD, base, stored_at,
+                    two(code, CARD_OP_I_ADD, CARD_WORD, z, thread));
+}
+
 static void build_built(struct card_code *code, const char *entry, size_t threads)
 {
     if (strcmp(entry, "operations") == 0) {
         build_operations(code, threads);
     } else if (strcmp(entry, "shared") == 0) {
         build_shared(code, threads);
+    } else if (strcmp(entry, "far") == 0) {
+        build_far(code, threads);
     } else {
         assert(strcmp(entry, "nested") == 0);
         build_nested(code, threads);
@@ -1192,6 +1239,57 @@ static void test_built(struct card *card)
     CHECK(card->failure == 0);
 }
 
+// Numbers that lie more than 4 GiB after the address that an entry is
+// given: they are read and stored where they are, at an index that is a
+// wide number and at one that is a word, and nothing lands near the
+// address. A driver that counts the place of a number in 32 bits puts it
+// there. Only a card that gives a piece that large shows it.
+static void test_far(struct card *card)
+{
+    enum : size_t { THREADS = 96, ROWS = 6, COUNT_FAR = ROWS * THREADS };
+    // The index of the wide number that lies 4 GiB after the address.
+    const uint64_t far = UINT64_C(1) << 29;
+    static uint64_t there[COUNT_FAR];
+    static uint64_t found[COUNT_FAR];
+    static uint32_t words[THREADS];
+    struct card_memory memory;
+    uint64_t drawn = 0x243f6a8885a308d3;
+
+    if (!card_allocate(card, &memory, 8 * far + sizeof there)) {
+        CHECK(card->failure == 0);
+        printf("skip the numbers beyond 4 GiB on %s: it has no piece that large\n", card->name);
+        return;
+    }
+    const struct card_memory near = card_part(memory, 0, sizeof there);
+    const struct card_memory end = card_part(memory, 8 * far, sizeof there);
+    const uint64_t parameters[2] = {memory.address, far};
+
+    for (size_t i = 0; i < COUNT_FAR; i++) {
+        drawn = drawn * UINT64_C(6364136223846793005) + UINT64_C(1442695040888963407);
+        there[i] = i < 3 * THREADS ? drawn ^ drawn >> 31 : UNWRITTEN;
+        found[i] = UNWRITTEN;
+    }
+    CHECK(card_write(card, near, found, sizeof found));
+    CHECK(card_write(card, end, there, sizeof there));
+    CHECK(card_run(card, &built, "far", 1, THREADS, parameters, 2));
+    // What the rows hold after the run: the three that were read as they
+    // were, and the three that were stored, of which the last is words,
+    // one for each thread, before words that no thread stores.
+    memcpy(words, &there[2 * THREADS], THREADS * sizeof words[0]);
+    for (size_t t = 0; t < THREADS; t++) {
+        there[3 * THREADS + t] = there[t] + 1;
+        there[4 * THREADS + t] = there[THREADS + t] ^ UINT64_C(0x5a5a5a5a5a5a5a5a);
+        words[t] += (uint32_t)t;
+    }
+    memcpy(&there[5 * THREADS], words, THREADS * sizeof words[0]);
+    CHECK(card_read(card, found, end, sizeof found));
+    CHECK(memcmp(found, there, sizeof there) == 0);
+    CHECK(card_read(card, found, near, sizeof found));
+    CHECK(all_bytes((const uint8_t *)found, sizeof found, 0x5c));
+    card_free(card, memory);
+    CHECK(card->failure == 0);
+}
+
 static void test_card_at(size_t index, bool strict)
 {
     struct card card;
@@ -1237,6 +1335,7 @@ static void test_card_at(size_t index, bool strict)
     }
     if (card.kind == CARD_SPIRV) {
         test_built(&card);
+        test_far(&card);
     }
     card_close(&card);
 }

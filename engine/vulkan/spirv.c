@@ -68,6 +68,12 @@ struct card_code {
     size_t variables_count;
     uint32_t globals[CARD_CODE_GLOBALS];
     size_t globals_count;
+    // Which of the numbers that the entry gives out stand for a number of
+    // 32 or of 64 bits: for each of those its type, and zero for all
+    // others, which is the type of no number. An entry gives out fewer
+    // numbers than it has words, since each comes with an instruction of
+    // two words or more.
+    uint8_t widths[CARD_WORDS];
     // The number that the next instruction gives to what it makes.
     uint32_t next;
     size_t threads;
@@ -230,7 +236,20 @@ static uint32_t card_code_value(struct card_code *code, uint32_t instruction, ui
         all[2 + i] = operands[i];
     }
     card_code_add(code, instruction, all, 2 + count);
+    for (enum card_type of = CARD_WORD; of <= CARD_WIDE; of++) {
+        if (type == code->type[of]) {
+            code->widths[all[1]] = (uint8_t)of;
+        }
+    }
     return all[1];
+}
+
+// Whether what an entry was given as a value is a number of the given
+// type, which is one of 32 or of 64 bits.
+static bool card_code_is(const struct card_code *code, uint32_t value, enum card_type type)
+{
+    static_assert(CARD_WORD != 0 && CARD_WIDE != 0);
+    return value < code->next && code->widths[value] == type;
 }
 
 // A type. Returns its number.
@@ -281,6 +300,7 @@ static void card_code_begin(struct card_code *code, size_t threads)
     uint32_t members[CARD_PARAMETERS];
 
     code->count = 0;
+    memset(code->widths, 0, sizeof code->widths);
     code->notes_count = 0;
     code->types_count = 0;
     code->variables_count = 0;
@@ -476,6 +496,7 @@ uint32_t card_code_number(struct card_code *code, enum card_type type, uint64_t 
 
     card_code_put(code->types, &code->types_count, CARD_CODE_TYPES, CARD_SPIRV_OP_CONSTANT,
                   declaration, 2 + count);
+    code->widths[constant] = (uint8_t)type;
     return constant;
 }
 
@@ -558,14 +579,32 @@ void card_code_set(struct card_code *code, uint32_t variable, uint32_t value)
 }
 
 // Where a number lies in the memory of the card: a pointer to it.
+//
+// The entry computes the place itself, in wide numbers, and the chain that
+// leads to the number has no index but zero. What a driver makes of the
+// index of a chain is its own: NVIDIA's counts the bytes that it comes to
+// in 32 bits, also where the index is a wide number, and so reaches no
+// further than 4 GiB after the address.
 static uint32_t card_code_at(struct card_code *code, enum card_type type, uint32_t address,
                              uint32_t index)
 {
+    const bool word = card_code_is(code, index, CARD_WORD);
+
+    assert(card_code_is(code, address, CARD_WIDE));
+    assert(word || card_code_is(code, index, CARD_WIDE));
+    const uint32_t zero = card_code_number(code, CARD_WORD, 0);
+    const uint32_t bytes = card_code_number(code, CARD_WIDE, card_code_bytes(type));
+    const uint32_t wide = word ? card_code_do(code, CARD_OP_U_CONVERT, CARD_WIDE, &index, 1)
+                               : index;
+    const uint32_t after = card_code_do(code, CARD_OP_I_MUL, CARD_WIDE,
+                                        CARD_CODE_LIST(wide, bytes));
+    const uint32_t at = card_code_do(code, CARD_OP_I_ADD, CARD_WIDE,
+                                     CARD_CODE_LIST(address, after));
     const uint32_t memory = card_code_value(code, CARD_SPIRV_OP_CONVERT_U_TO_PTR,
-                                            code->memory[type], CARD_CODE_LIST(address));
+                                            code->memory[type], CARD_CODE_LIST(at));
 
     return card_code_value(code, CARD_SPIRV_OP_ACCESS_CHAIN, code->number[type],
-                           CARD_CODE_LIST(memory, card_code_number(code, CARD_WORD, 0), index));
+                           CARD_CODE_LIST(memory, zero, zero));
 }
 
 uint32_t card_code_load(struct card_code *code, enum card_type type, uint32_t address,

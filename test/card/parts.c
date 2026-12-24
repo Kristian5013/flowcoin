@@ -2025,9 +2025,9 @@ static const uint32_t module_none[] = {
 // what they are made of runs on the cards in tests.c. Here they are known
 // by their digests: an instruction that changes is to be seen.
 static const char module_three[] =
-    "76d578e3ce58d5fce4032eb44d5a9d3dd4a17c8a7ebac43e95e553dc3a1c2b1d";
+    "95bc644edb3c3e21a83a9313530544b8a8532828aa139e1dfbec36ce7f3088ab";
 static const char module_every[] =
-    "a289134d8466946b4897d26f09aa01003b41877d8d4e3d93eafcb82e046fdf04";
+    "b2a54dc3dd24ecca5de8515f80de951f9eea7a93841d762bf6f5f11c7c4af115";
 static const char module_most[] =
     "7ba1bc163a886c0d958ea33178286d4becc2d10d17d7d21271e64f015a705518";
 
@@ -2153,6 +2153,9 @@ enum {
     MISUSE_NUMBER,
     MISUSE_NUMBER_TYPE,
     MISUSE_LOAD_TYPE,
+    MISUSE_LOAD_ADDRESS,
+    MISUSE_LOAD_INDEX,
+    MISUSE_STORE_INDEX,
     MISUSE_VALUES,
     MISUSE_GLOBALS,
     MISUSE_WORDS,
@@ -2171,12 +2174,23 @@ static void run_misuse(void *argument)
     const struct misuse *const misuse = argument;
     struct card_code *const code = &card_code_built;
 
+    // The entry before this one took every number for a word: an entry
+    // knows nothing of that.
+    memset(code->widths, CARD_WORD, sizeof code->widths);
     card_code_begin(code, 8);
     const uint32_t word = card_code_number(code, CARD_WORD, 1);
+    const uint32_t wide = card_code_number(code, CARD_WIDE, 4096);
     const uint32_t truth = card_code_do(code, CARD_OP_I_EQUAL, CARD_BOOL,
                                         (const uint32_t[]){word, word}, 2);
     const uint32_t variable = card_code_variable(code, CARD_WORD);
+    const uint32_t computed = card_code_do(code, CARD_OP_I_ADD, CARD_WORD,
+                                           (const uint32_t[]){word, word}, 2);
     const uint32_t values[4] = {truth, word, word, word};
+    // What a number in memory is looked for by: a word that is declared,
+    // one that is computed, a wide number; and what is none of these: a
+    // value that is true or false, a variable, a number that the entry
+    // has not given out, and one beyond all that it could.
+    const uint32_t indexes[7] = {word, computed, wide, truth, variable, code->next, UINT32_MAX};
 
     switch (misuse->what) {
     case MISUSE_CONDITIONS:
@@ -2249,8 +2263,17 @@ static void run_misuse(void *argument)
         card_code_number(code, (enum card_type)misuse->amount, 1);
         break;
     case MISUSE_LOAD_TYPE:
-        card_code_load(code, (enum card_type)misuse->amount,
-                       card_code_number(code, CARD_WIDE, 4096), word);
+        card_code_load(code, (enum card_type)misuse->amount, wide, word);
+        break;
+    case MISUSE_LOAD_ADDRESS:
+        // An address is a wide number, and nothing else that an index is.
+        card_code_load(code, CARD_WORD, indexes[misuse->amount], word);
+        break;
+    case MISUSE_LOAD_INDEX:
+        card_code_load(code, CARD_WIDE, wide, indexes[misuse->amount]);
+        break;
+    case MISUSE_STORE_INDEX:
+        card_code_store(code, CARD_WORD, wide, indexes[misuse->amount], word);
         break;
     case MISUSE_VALUES:
         card_code_do(code, CARD_OP_SELECT, CARD_WORD, values, misuse->amount);
@@ -2334,6 +2357,24 @@ static void test_misused(void)
         {{MISUSE_LOAD_TYPE, CARD_WORD}, false},
         {{MISUSE_LOAD_TYPE, CARD_BOOL}, true},
         {{MISUSE_LOAD_TYPE, 3}, true},
+        {{MISUSE_LOAD_ADDRESS, 2}, false},
+        {{MISUSE_LOAD_ADDRESS, 0}, true},
+        {{MISUSE_LOAD_ADDRESS, 1}, true},
+        {{MISUSE_LOAD_ADDRESS, 3}, true},
+        {{MISUSE_LOAD_ADDRESS, 4}, true},
+        {{MISUSE_LOAD_ADDRESS, 5}, true},
+        {{MISUSE_LOAD_ADDRESS, 6}, true},
+        {{MISUSE_LOAD_INDEX, 0}, false},
+        {{MISUSE_LOAD_INDEX, 1}, false},
+        {{MISUSE_LOAD_INDEX, 2}, false},
+        {{MISUSE_LOAD_INDEX, 3}, true},
+        {{MISUSE_LOAD_INDEX, 4}, true},
+        {{MISUSE_LOAD_INDEX, 5}, true},
+        {{MISUSE_LOAD_INDEX, 6}, true},
+        {{MISUSE_STORE_INDEX, 0}, false},
+        {{MISUSE_STORE_INDEX, 2}, false},
+        {{MISUSE_STORE_INDEX, 3}, true},
+        {{MISUSE_STORE_INDEX, 4}, true},
         {{MISUSE_VALUES, 3}, false},
         {{MISUSE_VALUES, 4}, true},
         {{MISUSE_GLOBALS, 13}, false},
@@ -2358,7 +2399,7 @@ static void test_misused(void)
             CHECK(false);
         }
     }
-    CHECK(COUNT(cases) == 43);
+    CHECK(COUNT(cases) == 61);
 }
 
 #if defined(CARD_LIBRARIES)

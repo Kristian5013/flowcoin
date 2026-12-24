@@ -199,6 +199,11 @@ EQUIVALENT_VULKAN_API = [
 
 EQUIVALENT_BUILDER = [
     ("uint32_t notes[CARD_CODE_NOTES];", "CARD_CODE_NOTES -> CARD_CODE_TYPES", LONGER),
+    ("uint8_t widths[CARD_WORDS];", "CARD_WORDS -> CARD_SHARED",
+     "the parts that an entry is built in have room for 32576 words, and a number that it"
+     " gives out takes two of them at least: there are fewer than 16384"),
+    ("return value < code->next && code->widths[value] == type;", "< -> <=",
+     "of a number that the entry has not given out the table holds zero"),
     ("uint32_t variables[CARD_CODE_VARIABLES];", "CARD_CODE_VARIABLES -> CARD_CODE_TYPES",
      LONGER),
     ("uint32_t type[3];", "3 -> 4", LONGER),

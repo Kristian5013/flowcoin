@@ -106,9 +106,9 @@ uint32_t card_code_get(struct card_code *code, enum card_type type, uint32_t var
 void card_code_set(struct card_code *code, uint32_t variable, uint32_t value);
 
 // A number in the memory of the card: the one of the given type that is
-// `index` numbers of that type after an address. The address is a wide
-// number and a multiple of the bytes of the type; the index is a number of
-// either width.
+// `index` numbers of that type after an address, however far that is. The
+// address is a wide number and a multiple of the bytes of the type; the
+// index is a number of either width, and a word counts without a sign.
 uint32_t card_code_load(struct card_code *code, enum card_type type, uint32_t address,
                         uint32_t index);
 void card_code_store(struct card_code *code, enum card_type type, uint32_t address,
