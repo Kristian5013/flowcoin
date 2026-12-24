@@ -164,10 +164,12 @@ enum : size_t {
 
 static struct card *card;
 // Floats and others, the two means of weights, their gradients, and what
-// a function writes.
-static struct card_memory on[6];
-// The floats that the functions are given, of every array.
+// a function writes; the scales of vectors, and what comes back to them.
+static struct card_memory on[8];
+// The floats that the functions are given, of every array, and the length
+// of the vectors that they are taken as.
 static size_t on_card;
+static size_t on_card_length;
 
 // A function is timed from its start until the card has what it wrote.
 static void run_card_add(void)
@@ -200,11 +202,31 @@ static void run_card_adam(void)
     }
 }
 
+static void run_card_norm(void)
+{
+    if (!float32_card_norm(card, on[5], on[6], on[0], on_card / on_card_length,
+                           on_card_length) ||
+        !card_wait(card)) {
+        abort();
+    }
+}
+
+static void run_card_norm_back(void)
+{
+    if (!float32_card_norm_back(card, on[7], on[5], on[6], on[4], on_card / on_card_length,
+                                on_card_length) ||
+        !card_wait(card)) {
+        abort();
+    }
+}
+
 // The floats of the benchmarks above, over and over, in arrays of 4096
 // vectors, and then in arrays of the 64 vectors that the processor was
 // given: the time of the first is that of the floats, and the time of the
 // second is mostly that of a call of the card. The weights of a step are
-// the others, with means of nothing before the first step.
+// the others, with means of nothing before the first step. The norm takes
+// the same floats as vectors of other lengths as well, and its way back
+// what the norm before it left.
 void bench_float32_card(struct card *with)
 {
     const size_t bytes = BATCH * LENGTH * sizeof(float);
@@ -216,8 +238,9 @@ void bench_float32_card(struct card *with)
     for (size_t i = 0; i < BATCH * LENGTH; i++) {
         means[i] = mean_squares[i] = 0;
     }
-    for (size_t i = 0; i < 6 && placed; i++) {
-        placed = card_allocate(card, &on[i], TIMES * bytes);
+    for (size_t i = 0; i < 8 && placed; i++) {
+        // The shortest vectors of the floats have 64 of them.
+        placed = card_allocate(card, &on[i], i == 6 ? TIMES * bytes / 64 : TIMES * bytes);
         for (size_t time = 0; time < TIMES && placed && i < 5; time++) {
             placed = card_write(card, card_part(on[i], time * bytes, bytes), from[i], bytes);
         }
@@ -231,11 +254,26 @@ void bench_float32_card(struct card *with)
         bench("float32_card_square_back, 4096 of 4096", run_card_square_back, on_card,
               TIMES * bytes);
         bench("float32_card_adam, 4096 of 4096", run_card_adam, on_card, TIMES * bytes);
+        on_card_length = 64;
+        bench("float32_card_norm, 262144 of 64", run_card_norm, on_card, TIMES * bytes);
+        bench("float32_card_norm_back, 262144 of 64", run_card_norm_back, on_card,
+              TIMES * bytes);
+        on_card_length = 256;
+        bench("float32_card_norm, 65536 of 256", run_card_norm, on_card, TIMES * bytes);
+        on_card_length = 1024;
+        bench("float32_card_norm, 16384 of 1024", run_card_norm, on_card, TIMES * bytes);
+        bench("float32_card_norm_back, 16384 of 1024", run_card_norm_back, on_card,
+              TIMES * bytes);
+        on_card_length = LENGTH;
+        bench("float32_card_norm, 4096 of 4096", run_card_norm, on_card, TIMES * bytes);
+        bench("float32_card_norm_back, 4096 of 4096", run_card_norm_back, on_card,
+              TIMES * bytes);
         on_card = BATCH * LENGTH;
         bench("float32_card_add, 64 of 4096", run_card_add, on_card, bytes);
         bench("float32_card_adam, 64 of 4096", run_card_adam, on_card, bytes);
+        bench("float32_card_norm, 64 of 4096", run_card_norm, on_card, bytes);
     }
-    for (size_t i = 0; i < 6; i++) {
+    for (size_t i = 0; i < 8; i++) {
         card_free(card, on[i]);
     }
 }

@@ -68,6 +68,10 @@ NAMES = pairs(
     ("to_mean", "to_squares"),
     ("first_part", "second_part"),
     ("before", "with"),
+    ("start", "step"),
+    ("normed", "gradients"),
+    ("rows", "length"),
+    ("FLOAT32_CARD_THREADS", "FLOAT32_CARD_TOLD"),
     ("true", "false"),
 )
 NAMES.update({
@@ -101,6 +105,12 @@ NAMES.update({
     "odd": ["even"],
     "blocks": ["parameters"],
     "threads": ["count"],
+    "there": ["first"],
+    "most": ["held"],
+    "scales": ["normed"],
+    "total": ["sum"],
+    "shift": ["each"],
+    "largest": ["false"],
 })
 
 EQUIVALENT = [

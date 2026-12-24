@@ -994,6 +994,61 @@ UNDER = ([(down, small, sign, length)
           for small in (0x7FFFFF, 0x000000, 0x35A7C3)
           for sign in (0, 1)])
 
+
+
+def tied(length, mantissa, left):
+    """A vector whose products come to a sum that, over its length, lies
+    above the middle between two floats by less than the division shows:
+    with the highest bit of the sum at the top of 64 bits, the whole
+    quotient is `mantissa` with a half below it, and what is left over is
+    `left` times the unit of the sum there. All but three of its pairs are
+    1.5 with one gradient; two are 1 with gradients that bring the sum to
+    what it is to be; and the last is 1 with the gradient nothing, to
+    which the mean itself comes back. Returns the pairs as floats."""
+    total = length * (2 * mantissa + 1) * (1 << 13) + left
+    assert total.bit_length() == 52 and mantissa % 2 == 0
+    whole, rest = divmod(total << 12, length)
+    assert whole == mantissa << 26 | 1 << 25 and rest == left << 12 != 0
+    # What the many pairs come to, each 3 * 2^12 times the mantissa of its
+    # gradient, and what is left for the two.
+    each = (total - (1 << 25)) // ((length - 3) * 3 * (1 << 12))
+    rest = total - (length - 3) * 3 * (1 << 12) * each
+    assert 1 << 23 <= each < 1 << 24
+    for down in (12, 11, 10, 9):
+        unit = 1 << (13 - down)
+        fine = (1 << 23) + (rest - (1 << 23)) % unit
+        coarse, none = divmod(rest - fine, unit)
+        if none == 0 and 1 << 23 <= coarse < 1 << 24:
+            break
+    else:
+        raise AssertionError("no two gradients for the rest")
+    pairs = ([(0x3FC00000, 127 << 23 | each & 0x7FFFFF)] * (length - 3)
+             + [(ONE_FLOAT, (127 - down) << 23 | coarse & 0x7FFFFF),
+                (ONE_FLOAT, (127 - 13) << 23 | fine & 0x7FFFFF), (ONE_FLOAT, 0)])
+    assert products([y for y, g in pairs], [g for y, g in pairs]) == (total, 254)
+    # The mean is the float above the middle, and without what is left
+    # over it would be the one below.
+    mean = made(Fraction(total, length) * power(254 - 290))
+    assert parts(mean)[1] == mantissa + 1
+    assert parts(made(whole * power(254 - 290 - 12)))[1] == mantissa
+    return pairs
+
+
+# Vectors for the way back of the norm that are made for what the sum of
+# their products is, each as all its pairs but three, which are the same,
+# and the three. The first two have a mean on the middle between two floats
+# with something left over, which only a vector of more than 8192 floats
+# can have. In the third the products come to one unit of the sum: two
+# that are equal with the two signs, and one 47 bits below them. In the
+# last two a pair with a zero has larger exponents than every product.
+ALONG = [(16385, tied(16385, (1 << 23) + 2, 1)), (16385, tied(16385, 0xB504F4, 3)),
+         (4, [(0x3FC00000, 0x3FC00000), (0x3FC00000, 0xBFC00000), (0x3FC00000, 0x2D400000),
+              (ONE_FLOAT, 0)]),
+         (4, [(0x3FC00000, 0x32C8A6E3), (0, LARGEST), (0x3F9E3779, 0x32B504F3),
+              (ONE_FLOAT, 0)]),
+         (4, [(0x3FC00000, 0x32C8A6E3), (LARGEST, 0), (0x3F9E3779, 0x32B504F3),
+              (ONE_FLOAT, 0)])]
+
 # Sums of products for the parts of float32.c: two rows of drawn floats,
 # the number of the first, the length and the parameters of the two.
 TOTALS = [
@@ -1674,6 +1729,29 @@ static const struct float32_under float32_under[] = {""")
         assert shared[1:] == shared[1:2] * (length - 1)
         out.append(f"    {{0x{y[1]:08x}, 0x{g[1]:08x}, {length}, 0x{normed[0]:08x}, "
                    f"0x{normed[1]:08x}, 0x{shared[0]:08x}, 0x{shared[1]:08x}}},")
+    out.append("};\n")
+
+    out.append("""// Vectors for the way back of the norm that are made for what the sum of
+// their products is: `length` - 3 pairs of the float `normed` with the
+// gradient `gradient`, then three pairs of their own, each a float and its
+// gradient. `back` is the digest of what float32_norm_back() writes for
+// such a vector with the scale one.
+struct float32_along {
+    size_t length;
+    uint32_t normed;
+    uint32_t gradient;
+    uint32_t others[3][2];
+    const char *back;
+};
+
+static const struct float32_along float32_along[] = {""")
+    for length, pairs in ALONG:
+        assert len(pairs) == length and pairs[:length - 3] == pairs[:1] * (length - 3)
+        back = norm_back([y for y, g in pairs], ONE_FLOAT, [g for y, g in pairs])
+        others = ", ".join(f"{{0x{y:08x}, 0x{g:08x}}}" for y, g in pairs[length - 3:])
+        out.append(f"    {{{length}, 0x{pairs[0][0]:08x}, 0x{pairs[0][1]:08x},")
+        out.append(f"     {{{others}}},")
+        out.append(f'     "{digest(back)}"}},')
     out.append("};\n")
 
     out.append("""// The sums of the products of two rows of `length` drawn floats, the

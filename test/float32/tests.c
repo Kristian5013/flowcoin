@@ -983,6 +983,18 @@ static void check_normed_back(const float *back, const float *normed, float scal
     CHECK(right);
 }
 
+// A vector of float32_along[] and its gradients.
+static void along_floats(float *normed, float *slopes, const struct float32_along *along)
+{
+    for (size_t at = 0; at < along->length; at++) {
+        const bool other = at + 3 >= along->length;
+        const size_t which = at + 3 - along->length;
+
+        normed[at] = float_of(other ? along->others[which][0] : along->normed);
+        slopes[at] = float_of(other ? along->others[which][1] : along->gradient);
+    }
+}
+
 static void test_normed_back(void)
 {
     for (size_t i = 0; i < COUNT(float32_normed_back); i++) {
@@ -1038,6 +1050,18 @@ static void test_normed_back(void)
                           below->length);
         CHECK(kept(backs, below->length) && bits_of(backs[0]) == below->normed);
         CHECK(all_floats(backs + 1, below->length - 1, below->normed_others));
+    }
+
+    // Vectors that are made for what the sum of their products is.
+    for (size_t i = 0; i < COUNT(float32_along); i++) {
+        const struct float32_along *const along = &float32_along[i];
+        const float scale = 1;
+
+        along_floats(inputs, gradients, along);
+        float32_norm_back(fresh(backs, along->length), inputs, &scale, gradients, 1,
+                          along->length);
+        CHECK(kept(backs, along->length));
+        check_floats_digest(backs, along->length, along->back);
     }
 }
 
@@ -2397,13 +2421,192 @@ static void test_card_stepped(struct card *card)
     }
 }
 
+// A norm of `rows` vectors of `length` floats on a card and on the
+// processor: apart, with the scales; where the vectors lie, without
+// scales; and where they lie, with them. The vectors that a card reads
+// stay as they are.
+static void card_normed(struct card *card, const float *values, size_t rows, size_t length)
+{
+    const size_t count = rows * length;
+    struct on_card on_values;
+    struct on_card on[5];
+
+    if (!put(card, &on_values, values, count) || !put(card, &on[0], nullptr, count) ||
+        !put(card, &on[1], nullptr, rows) || !put(card, &on[2], values, count) ||
+        !put(card, &on[3], values, count) || !put(card, &on[4], nullptr, rows)) {
+        CHECK(false);
+        return;
+    }
+    CHECK(float32_card_norm(card, on[0].floats, on[1].floats, on_values.floats, rows, length));
+    CHECK(float32_card_norm(card, on[2].floats, (struct card_memory){0}, on[2].floats, rows,
+                            length));
+    CHECK(float32_card_norm(card, on[3].floats, on[4].floats, on[3].floats, rows, length));
+    float32_norm(outputs, scales, values, rows, length);
+    CHECK(fetch(card, again, &on[0]) && same(again, outputs, count));
+    CHECK(fetch(card, scales_again, &on[1]) && same(scales_again, scales, rows));
+    CHECK(fetch(card, again, &on[2]) && same(again, outputs, count));
+    CHECK(fetch(card, again, &on[3]) && same(again, outputs, count));
+    CHECK(fetch(card, scales_again, &on[4]) && same(scales_again, scales, rows));
+    CHECK(fetch(card, again, &on_values) && same(again, values, count));
+    for (size_t i = 0; i < COUNT(on); i++) {
+        card_free(card, on[i].all);
+    }
+    card_free(card, on_values.all);
+    CHECK(card->failure == 0);
+}
+
+// The way back of a norm on a card and on the processor: apart, where the
+// gradients lie, and where the normed floats lie. What a card reads and
+// does not write stays as it is.
+static void card_normed_back(struct card *card, const float *normed, const float *of_scales,
+                             const float *slopes, size_t rows, size_t length)
+{
+    const size_t count = rows * length;
+    struct on_card on_normed;
+    struct on_card on_scales;
+    struct on_card on_slopes;
+    struct on_card on[3];
+
+    if (!put(card, &on_normed, normed, count) || !put(card, &on_scales, of_scales, rows) ||
+        !put(card, &on_slopes, slopes, count) || !put(card, &on[0], nullptr, count) ||
+        !put(card, &on[1], slopes, count) || !put(card, &on[2], normed, count)) {
+        CHECK(false);
+        return;
+    }
+    CHECK(float32_card_norm_back(card, on[0].floats, on_normed.floats, on_scales.floats,
+                                 on_slopes.floats, rows, length));
+    CHECK(float32_card_norm_back(card, on[1].floats, on_normed.floats, on_scales.floats,
+                                 on[1].floats, rows, length));
+    CHECK(float32_card_norm_back(card, on[2].floats, on[2].floats, on_scales.floats,
+                                 on_slopes.floats, rows, length));
+    float32_norm_back(outputs, normed, of_scales, slopes, rows, length);
+    for (size_t i = 0; i < COUNT(on); i++) {
+        CHECK(fetch(card, again, &on[i]) && same(again, outputs, count));
+        card_free(card, on[i].all);
+    }
+    CHECK(fetch(card, again, &on_normed) && same(again, normed, count));
+    CHECK(fetch(card, again, &on_scales) && same(again, of_scales, rows));
+    CHECK(fetch(card, again, &on_slopes) && same(again, slopes, count));
+    card_free(card, on_slopes.all);
+    card_free(card, on_scales.all);
+    card_free(card, on_normed.all);
+    CHECK(card->failure == 0);
+}
+
+// The norm and its way back on a card. A vector has more threads of a
+// block from 65 floats on, from 257, from 1025 and from 4097, and a block
+// has 16 vectors, 8, 4, 2 and one: vectors of the lengths around those,
+// in numbers around what a block has of them, and the cases of the tests
+// above, which were set against the model.
+static void test_card_normed(struct card *card)
+{
+    static const size_t shapes[][2] = {
+        {1, 1},     {1000, 1}, {65536, 1}, {17, 2},    {300, 7},   {16, 8},    {33, 63},
+        {15, 64},   {16, 64},  {17, 64},   {1000, 64}, {7, 65},    {8, 65},    {9, 65},
+        {300, 77},  {40, 255}, {8, 256},   {255, 257}, {3, 257},   {4, 257},   {5, 257},
+        {31, 1023}, {4, 1024}, {63, 1025}, {1, 1025},  {2, 1025},  {3, 1025},  {7, 4095},
+        {2, 4096},  {3, 4096}, {15, 4097}, {1, 4097},  {2, 4097},  {8, 8191},  {1, 65536},
+    };
+    static const uint32_t zeros[] = {0, SIGN, 0x00000001, 0x807fffff, 0x007fffff, 0};
+
+    for (size_t s = 0; s < COUNT(shapes); s++) {
+        const size_t rows = shapes[s][0];
+        const size_t length = shapes[s][1];
+        const size_t count = rows * length;
+
+        // Exponents that lie close, further apart and anywhere, with a
+        // zero now and then, and a vector of zeros.
+        draw_floats(inputs, count, (uint8_t)(100 + s), s % 3 == 0 ? 120 : s % 3 == 1 ? 100 : 1,
+                    s % 3 == 0 ? 4 : s % 3 == 1 ? 40 : 254, s % 2 == 0 ? 16 : 0);
+        if (rows > 2) {
+            memset(inputs + 2 * length, 0, length * sizeof(float));
+        }
+        card_normed(card, inputs, rows, length);
+        // What comes back to what the norm left, and to any floats in its
+        // place.
+        float32_norm(others, spare, inputs, rows, length);
+        draw_floats(gradients, count, (uint8_t)(150 + s), s % 2 == 0 ? 110 : 1,
+                    s % 2 == 0 ? 20 : 254, s % 4 == 0 ? 16 : 0);
+        card_normed_back(card, others, spare, gradients, rows, length);
+        draw_floats(spare, rows, (uint8_t)(200 + s), 100, 60, 4);
+        card_normed_back(card, inputs, spare, gradients, rows, length);
+    }
+
+    for (size_t i = 0; i < COUNT(float32_normed); i++) {
+        const struct float32_normed *const normed = &float32_normed[i];
+
+        draw_floats(inputs, normed->rows * normed->length, normed->number, normed->low,
+                    normed->span, normed->zeros);
+        card_normed(card, inputs, normed->rows, normed->length);
+    }
+    for (size_t i = 0; i < COUNT(float32_same); i++) {
+        for (size_t at = 0; at < float32_same[i].length; at++) {
+            inputs[at] = float_of(float32_same[i].value);
+        }
+        card_normed(card, inputs, 1, float32_same[i].length);
+    }
+    for (size_t i = 0; i < COUNT(float32_among); i++) {
+        const struct float32_among *const among = &float32_among[i];
+
+        draw_floats(inputs, among->length, among->number, among->low, among->span, 0);
+        inputs[0] = float_of(among->one);
+        card_normed(card, inputs, 1, among->length);
+    }
+    for (size_t i = 0; i < COUNT(float32_mixed); i++) {
+        inputs[0] = float_of(float32_mixed[i].one);
+        for (size_t at = 1; at < float32_mixed[i].length; at++) {
+            inputs[at] = float_of(float32_mixed[i].others);
+        }
+        card_normed(card, inputs, 1, float32_mixed[i].length);
+    }
+    // Zeros of every kind.
+    for (size_t i = 0; i < COUNT(zeros); i++) {
+        inputs[i] = float_of(zeros[i]);
+    }
+    card_normed(card, inputs, 2, COUNT(zeros) / 2);
+
+    for (size_t i = 0; i < COUNT(float32_normed_back); i++) {
+        const struct float32_normed_back *const made = &float32_normed_back[i];
+        const size_t count = made->rows * made->length;
+
+        draw_floats(inputs, count, made->number, made->low, made->span, made->zeros);
+        draw_floats(gradients, count, (uint8_t)(made->number + 1), made->gradients_low,
+                    made->gradients_span, made->gradients_zeros);
+        if (made->normed) {
+            float32_norm(inputs, spare, inputs, made->rows, made->length);
+        } else {
+            draw_floats(spare, made->rows, (uint8_t)(made->number + 2), 120, 10, 0);
+        }
+        card_normed_back(card, inputs, spare, gradients, made->rows, made->length);
+    }
+    for (size_t i = 0; i < COUNT(float32_under); i++) {
+        const struct float32_under *const below = &float32_under[i];
+
+        inputs[0] = 1;
+        gradients[0] = float_of(0x40490fdb);
+        for (size_t at = 1; at < below->length; at++) {
+            inputs[at] = float_of(below->others);
+            gradients[at] = float_of(below->gradients);
+        }
+        spare[0] = 1;
+        card_normed_back(card, inputs, spare, gradients, 1, below->length);
+    }
+    for (size_t i = 0; i < COUNT(float32_along); i++) {
+        along_floats(inputs, gradients, &float32_along[i]);
+        spare[0] = 1;
+        card_normed_back(card, inputs, spare, gradients, 1, float32_along[i].length);
+    }
+}
+
 // Floats that lie more than 4 GiB after the first of their array, and
 // more than 2^32 floats after it: squared where they lie, they and the
-// first floats of the array are what the processor makes of them. Only a
-// card that gives a piece that large shows it.
+// first floats of the array are what the processor makes of them, and so
+// they are as vectors of 1024 floats that are normed where they lie, and
+// with what comes back to them written there. Only a card that gives a
+// piece that large shows it.
 static void test_card_far(struct card *card)
 {
-    enum : size_t { SOME = 4096 };
+    enum : size_t { SOME = 4096, LENGTH = 1024, VECTORS = SOME / LENGTH };
     static const uint64_t before[] = {UINT64_C(1) << 30, UINT64_C(1) << 32};
 
     draw_floats(inputs, 2 * SOME, 94, 100, 56, 16);
@@ -2429,6 +2632,35 @@ static void test_card_far(struct card *card)
         CHECK(same(again, outputs, SOME));
         CHECK(card_read(card, again, end, SOME * sizeof(float)));
         CHECK(same(again, outputs + SOME, SOME));
+
+        // The squares as vectors: the first of them and the last, with
+        // their scales, and whatever lies between.
+        const size_t rows = count / LENGTH;
+        struct card_memory of_scales;
+
+        if (card_allocate(card, &of_scales, rows * sizeof(float))) {
+            const struct card_memory last = card_part(
+                of_scales, (rows - VECTORS) * sizeof(float), VECTORS * sizeof(float));
+
+            float32_norm(others, scales, outputs, 2 * VECTORS, LENGTH);
+            CHECK(float32_card_norm(card, all, of_scales, all, rows, LENGTH));
+            CHECK(card_read(card, again, start, SOME * sizeof(float)));
+            CHECK(same(again, others, SOME));
+            CHECK(card_read(card, again, end, SOME * sizeof(float)));
+            CHECK(same(again, others + SOME, SOME));
+            CHECK(card_read(card, scales_again, of_scales, VECTORS * sizeof(float)));
+            CHECK(same(scales_again, scales, VECTORS));
+            CHECK(card_read(card, scales_again, last, VECTORS * sizeof(float)));
+            CHECK(same(scales_again, scales + VECTORS, VECTORS));
+            // The normed floats are their own gradients here.
+            float32_norm_back(spare, others, scales, others, 2 * VECTORS, LENGTH);
+            CHECK(float32_card_norm_back(card, all, all, of_scales, all, rows, LENGTH));
+            CHECK(card_read(card, again, start, SOME * sizeof(float)));
+            CHECK(same(again, spare, SOME));
+            CHECK(card_read(card, again, end, SOME * sizeof(float)));
+            CHECK(same(again, spare + SOME, SOME));
+            card_free(card, of_scales);
+        }
         card_free(card, all);
         CHECK(card->failure == 0);
     }
@@ -2553,11 +2785,165 @@ static void test_card_refused(void)
     }
 }
 
+// The calls for rows that are refused, made as those above. The arrays of
+// a norm are the normed floats, the floats and the scales; those of its
+// way back are what comes back, the normed floats, the gradients and the
+// scales.
+struct card_rows_call {
+    int function;
+    struct card_memory arrays[4];
+    size_t rows;
+    size_t length;
+};
+
+static void run_card_rows(void *argument)
+{
+    const struct card_rows_call *const call = argument;
+    const struct card_memory *const of = call->arrays;
+    struct card card = {.kind = CARD_PTX, .threads = CARD_THREADS, .failure = 1};
+    bool started;
+
+    if (call->function == 0) {
+        started = float32_card_norm(&card, of[0], of[2], of[1], call->rows, call->length);
+    } else {
+        started = float32_card_norm_back(&card, of[0], of[1], of[3], of[2], call->rows,
+                                         call->length);
+    }
+    if (started) {
+        abort();
+    }
+}
+
+// A vector has one float at least and FLOAT32_LENGTH_MAX at most. An array
+// has room for the floats of all vectors, at a multiple of four, and the
+// scales for one of each. The array that is written overlaps one that is
+// read wholly or not at all. The scales overlap nothing that is written,
+// and where they are written themselves, nothing at all; a norm may be
+// asked for none. A run has no more blocks than a card takes.
+static void test_card_rows_refused(void)
+{
+    enum : size_t { ROWS = 5, LENGTH = 20, BYTES = ROWS * LENGTH * sizeof(float) };
+    // The arrays of floats of each function, the first of which is the
+    // one that is written, and the place of its scales after them.
+    static const size_t arrays[2] = {2, 3};
+
+    for (int function = 0; function < 2; function++) {
+        const size_t of_scales = arrays[function];
+        struct card_rows_call good = {.function = function, .rows = ROWS, .length = LENGTH};
+
+        for (size_t i = 0; i < arrays[function]; i++) {
+            good.arrays[i] = (struct card_memory){4096 + 1000 * i, BYTES};
+        }
+        good.arrays[of_scales] = (struct card_memory){8192, ROWS * sizeof(float)};
+        struct card_rows_call call = good;
+
+        CHECK(!check_aborts(run_card_rows, &call));
+        call.rows = 0;
+        CHECK(!check_aborts(run_card_rows, &call));
+        // A vector of no floats, and of one more than the longest: the
+        // arrays have room for either.
+        call = good;
+        call.rows = 1;
+        for (size_t i = 0; i < arrays[function]; i++) {
+            call.arrays[i] = (struct card_memory){UINT64_C(1) << (30 + i), UINT64_C(1) << 29};
+        }
+        call.length = 0;
+        CHECK(check_aborts(run_card_rows, &call));
+        call.length = 1;
+        CHECK(!check_aborts(run_card_rows, &call));
+        call.length = FLOAT32_LENGTH_MAX;
+        CHECK(!check_aborts(run_card_rows, &call));
+        call.length = FLOAT32_LENGTH_MAX + 1;
+        CHECK(check_aborts(run_card_rows, &call));
+        for (size_t i = 0; i < arrays[function]; i++) {
+            // One vector more than the array has room for, an array one
+            // byte short, and one that is not at a multiple of four.
+            call = good;
+            call.arrays[i].bytes = BYTES + LENGTH * sizeof(float) - 1;
+            CHECK(!check_aborts(run_card_rows, &call));
+            call.rows = ROWS + 1;
+            call.arrays[of_scales].bytes += sizeof(float);
+            for (size_t j = 0; j < arrays[function]; j++) {
+                call.arrays[j].bytes = j == i ? call.arrays[j].bytes
+                                              : BYTES + LENGTH * sizeof(float);
+            }
+            CHECK(check_aborts(run_card_rows, &call));
+            call = good;
+            call.arrays[i].bytes = BYTES - 1;
+            CHECK(check_aborts(run_card_rows, &call));
+            for (uint64_t off = 1; off < 4; off++) {
+                call = good;
+                call.arrays[i].address += off;
+                CHECK(check_aborts(run_card_rows, &call));
+            }
+            for (size_t j = 0; j < arrays[function]; j++) {
+                // Two arrays that are one, that overlap by a float at
+                // either end, and that lie against each other.
+                const bool written = i == 0 || j == 0;
+
+                if (i == j) {
+                    continue;
+                }
+                call = good;
+                call.arrays[i].address = good.arrays[j].address;
+                CHECK(!check_aborts(run_card_rows, &call));
+                call.arrays[i].address = good.arrays[j].address + BYTES - 4;
+                CHECK(check_aborts(run_card_rows, &call) == written);
+                call.arrays[i].address = good.arrays[j].address - BYTES + 4;
+                CHECK(check_aborts(run_card_rows, &call) == written);
+                call.arrays[i].address = good.arrays[j].address + BYTES;
+                CHECK(!check_aborts(run_card_rows, &call));
+                call.arrays[i].address = good.arrays[j].address - BYTES;
+                CHECK(!check_aborts(run_card_rows, &call));
+            }
+            // The scales by a float within the array at either end, and
+            // against it.
+            const bool apart = function == 0 || i == 0;
+
+            call = good;
+            call.arrays[of_scales].address = good.arrays[i].address + BYTES - 4;
+            CHECK(check_aborts(run_card_rows, &call) == apart);
+            call.arrays[of_scales].address = good.arrays[i].address - ROWS * sizeof(float) + 4;
+            CHECK(check_aborts(run_card_rows, &call) == apart);
+            call.arrays[of_scales].address = good.arrays[i].address + BYTES;
+            CHECK(!check_aborts(run_card_rows, &call));
+            call.arrays[of_scales].address = good.arrays[i].address - ROWS * sizeof(float);
+            CHECK(!check_aborts(run_card_rows, &call));
+        }
+        // Scales for one vector less, a byte short, and not at a multiple
+        // of four; and none at all, which a norm takes.
+        call = good;
+        call.arrays[of_scales].bytes = ROWS * sizeof(float) + 3;
+        CHECK(!check_aborts(run_card_rows, &call));
+        call.arrays[of_scales].bytes = ROWS * sizeof(float) - 1;
+        CHECK(check_aborts(run_card_rows, &call));
+        for (uint64_t off = 1; off < 4; off++) {
+            call = good;
+            call.arrays[of_scales].address += off;
+            CHECK(check_aborts(run_card_rows, &call));
+        }
+        call = good;
+        call.arrays[of_scales] = (struct card_memory){good.arrays[0].address + 1, 0};
+        CHECK(check_aborts(run_card_rows, &call) == (function == 1));
+        // As many vectors as the most blocks of a run have threads for,
+        // and one more.
+        call = good;
+        for (size_t i = 0; i <= arrays[function]; i++) {
+            call.arrays[i] = (struct card_memory){UINT64_C(1) << (48 + i), UINT64_C(1) << 47};
+        }
+        call.rows = (size_t)CARD_BLOCKS * 16;
+        CHECK(!check_aborts(run_card_rows, &call));
+        call.rows += 1;
+        CHECK(check_aborts(run_card_rows, &call));
+    }
+}
+
 static void test_cards(void)
 {
     const size_t count = check_cards();
 
     test_card_refused();
+    test_card_rows_refused();
     if (count == 0) {
         printf("skip float32 on a card: there is none to test with\n");
     }
@@ -2572,6 +2958,7 @@ static void test_cards(void)
         test_card_made(&card);
         test_card_floats(&card);
         test_card_stepped(&card);
+        test_card_normed(&card);
         test_card_far(&card);
         CHECK(card.failure == 0);
         card_close(&card);

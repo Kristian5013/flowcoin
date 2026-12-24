@@ -5,6 +5,7 @@
 #include "engine/float32_card.h"
 
 #include "engine/card_code.h"
+#include "engine/float32.h"
 
 #include <assert.h>
 #include <string.h>
@@ -24,9 +25,13 @@
 // is by zero.
 
 enum : size_t {
-    // The threads of a block, each of which has one float of every array
-    // for its own. Every card has blocks of so many.
+    // The threads of a block. Every card has blocks of so many.
     FLOAT32_CARD_THREADS = 128,
+    // The most rows of a block: a row has eight threads at least.
+    FLOAT32_CARD_ROWS = FLOAT32_CARD_THREADS / 8,
+    // The words that a block shares for each row of its threads: what the
+    // first thread of a row tells the others of the row as a whole.
+    FLOAT32_CARD_TOLD = 3,
 };
 
 // A number that an entry declares: a word, and a wide number.
@@ -105,6 +110,25 @@ static struct float32_code_parts float32_code_take(struct card_code *code, uint3
     return (struct float32_code_parts){mantissa, taken, negative};
 }
 
+// The place of the highest bit of a wide number that is set, from zero for
+// the lowest: it is looked for in the upper word, and in the lower one
+// where the upper is zero. Of nothing it is the word of ones.
+static uint32_t float32_code_top(struct card_code *code, uint32_t number)
+{
+    const uint32_t half = float32_code_word(code, 32);
+    const uint32_t above = card_code_two(code, CARD_OP_SHIFT_RIGHT_LOGICAL, CARD_WIDE, number,
+                                         half);
+    const uint32_t upper = float32_code_low(code, above);
+    const uint32_t lower = float32_code_low(code, number);
+    const uint32_t top_upper = card_code_two(code, CARD_OP_I_ADD, CARD_WORD,
+                                             card_code_top(code, upper), half);
+    const uint32_t top_lower = card_code_top(code, lower);
+    const uint32_t empty = card_code_two(code, CARD_OP_I_EQUAL, CARD_BOOL, upper,
+                                         float32_code_word(code, 0));
+
+    return float32_code_pick(code, CARD_WORD, empty, top_lower, top_upper);
+}
+
 // The bits of the float nearest to magnitude * 2^(field - 150), with a
 // sign: float32_make(). The magnitude is a wide number, and the field is a
 // word that counts with its sign.
@@ -113,20 +137,9 @@ static uint32_t float32_code_make(struct card_code *code, uint32_t negative, uin
 {
     const uint32_t zero = float32_code_word(code, 0);
     const uint32_t one = float32_code_word(code, 1);
-    const uint32_t half = float32_code_word(code, 32);
     const uint32_t nothing = card_code_two(code, CARD_OP_I_EQUAL, CARD_BOOL, magnitude,
                                            float32_code_wide(code, 0));
-    // The place of the highest bit: it is looked for in the upper word,
-    // and in the lower one where the upper is zero.
-    const uint32_t above = card_code_two(code, CARD_OP_SHIFT_RIGHT_LOGICAL, CARD_WIDE,
-                                         magnitude, half);
-    const uint32_t upper = float32_code_low(code, above);
-    const uint32_t lower = float32_code_low(code, magnitude);
-    const uint32_t top_upper = card_code_two(code, CARD_OP_I_ADD, CARD_WORD,
-                                             card_code_top(code, upper), half);
-    const uint32_t top_lower = card_code_top(code, lower);
-    const uint32_t empty = card_code_two(code, CARD_OP_I_EQUAL, CARD_BOOL, upper, zero);
-    const uint32_t top = float32_code_pick(code, CARD_WORD, empty, top_lower, top_upper);
+    const uint32_t top = float32_code_top(code, magnitude);
     // With that bit moved to the top of the 64, the mantissa is the upper
     // 24 bits and the 40 below them are what is dropped. Nothing has no
     // such bit, and is not shifted.
@@ -468,19 +481,510 @@ static void float32_code_adam(struct card_code *code, uint32_t index)
                     float32_code_sum(code, weight, float32_code_minus(code, change)));
 }
 
-// Describes an entry. The first parameter of each is the number of its
-// floats: a thread has the float at its own place among all threads of a
-// run, and one whose place is beyond the floats does nothing.
-static void float32_card_build(struct card_code *code, const char *entry, size_t threads)
+// The rows. The functions of float32.h that take rows of floats compute
+// something of a row as a whole before they write a float of it: a largest
+// exponent, a sum. No such sum depends on the order in which it is added
+// up, so the threads of a card share a row out.
+//
+// A block has 128 >> shift rows, and 2^shift threads for each: a thread
+// goes through every 2^shift-th float of its row from its own place among
+// those threads on, so that the threads beside each other read the floats
+// beside each other, which is what a card reads fastest. Of what the row
+// comes to, each thread finds the part of its floats. The parts go into
+// words that the block shares, the first thread of the row puts them
+// together, and what it makes of the whole comes back to the others
+// through such words as well. `shift` is a parameter of the entry: how
+// many threads a row is best shared among is up to its length and to the
+// card, and changes nothing in what is computed.
+struct float32_code_rows {
+    // The row of the thread, a wide number, and whether there is one: the
+    // last block of a run may have threads for rows beyond the last.
+    uint32_t row;
+    uint32_t there;
+    // The floats that the thread goes through: how many the row has, none
+    // where there is no row; the first of them that is the thread's, and
+    // how far on its next is; and how many floats lie before the row.
+    uint32_t length;
+    uint32_t start;
+    uint32_t step;
+    uint32_t base;
+    // The thread in its block, how many threads a row has, whether this
+    // is the first of them, and where the words of the row begin among
+    // those that the block shares for its rows.
+    uint32_t thread;
+    uint32_t per;
+    uint32_t first;
+    uint32_t told;
+    // The words that the block shares: a wide number of every thread, as
+    // low words and high ones, and FLOAT32_CARD_TOLD words for every row
+    // that a block may have.
+    uint32_t low;
+    uint32_t high;
+    uint32_t all;
+};
+
+// The rows of an entry: `count` of them, each of `length` floats, both
+// wide numbers, shared out as `shift` says, a word.
+static struct float32_code_rows float32_code_rows(struct card_code *code, uint32_t count,
+                                                  uint32_t length, uint32_t shift)
+{
+    const uint32_t zero = float32_code_word(code, 0);
+    const uint32_t one = float32_code_word(code, 1);
+    const uint32_t thread = card_code_thread(code);
+    const uint32_t per = card_code_two(code, CARD_OP_SHIFT_LEFT_LOGICAL, CARD_WORD, one, shift);
+    const uint32_t mask = card_code_two(code, CARD_OP_I_SUB, CARD_WORD, per, one);
+    const uint32_t within = card_code_two(code, CARD_OP_BITWISE_AND, CARD_WORD, thread, mask);
+    const uint32_t group = card_code_two(code, CARD_OP_SHIFT_RIGHT_LOGICAL, CARD_WORD, thread,
+                                         shift);
+    const uint32_t groups = card_code_two(code, CARD_OP_SHIFT_RIGHT_LOGICAL, CARD_WORD,
+                                          float32_code_word(code, FLOAT32_CARD_THREADS), shift);
+    const uint32_t block = float32_code_widen(code, card_code_block(code));
+    const uint32_t before = card_code_two(code, CARD_OP_I_MUL, CARD_WIDE, block,
+                                          float32_code_widen(code, groups));
+    const uint32_t row = card_code_two(code, CARD_OP_I_ADD, CARD_WIDE, before,
+                                       float32_code_widen(code, group));
+    const uint32_t there = card_code_two(code, CARD_OP_U_LESS_THAN, CARD_BOOL, row, count);
+
+    return (struct float32_code_rows){
+        .row = row,
+        .there = there,
+        .length = float32_code_pick(code, CARD_WIDE, there, length, float32_code_wide(code, 0)),
+        .start = float32_code_widen(code, within),
+        .step = float32_code_widen(code, per),
+        .base = card_code_two(code, CARD_OP_I_MUL, CARD_WIDE, row, length),
+        .thread = thread,
+        .per = per,
+        .first = card_code_two(code, CARD_OP_I_EQUAL, CARD_BOOL, within, zero),
+        .told = card_code_two(code, CARD_OP_I_MUL, CARD_WORD, group,
+                              float32_code_word(code, FLOAT32_CARD_TOLD)),
+        .low = card_code_shared(code, FLOAT32_CARD_THREADS),
+        .high = card_code_shared(code, FLOAT32_CARD_THREADS),
+        .all = card_code_shared(code, FLOAT32_CARD_TOLD * FLOAT32_CARD_ROWS),
+    };
+}
+
+// A loop over the floats of a row that are the thread's: float32_code_each()
+// begins it and gives the place of a float among all floats of the rows,
+// and float32_code_next() goes on to the next and ends it.
+struct float32_code_each {
+    uint32_t at;
+    uint32_t now;
+    uint32_t step;
+    // The place of the float.
+    uint32_t place;
+};
+
+static struct float32_code_each float32_code_each(struct card_code *code,
+                                                  const struct float32_code_rows *rows)
+{
+    struct float32_code_each each = {.at = card_code_variable(code, CARD_WIDE),
+                                     .step = rows->step};
+
+    card_code_set(code, each.at, rows->start);
+    card_code_loop(code);
+    each.now = card_code_get(code, CARD_WIDE, each.at);
+    card_code_while(code,
+                    card_code_two(code, CARD_OP_U_LESS_THAN, CARD_BOOL, each.now, rows->length));
+    each.place = card_code_two(code, CARD_OP_I_ADD, CARD_WIDE, rows->base, each.now);
+    return each;
+}
+
+static void float32_code_next(struct card_code *code, struct float32_code_each each)
+{
+    card_code_set(code, each.at,
+                  card_code_two(code, CARD_OP_I_ADD, CARD_WIDE, each.now, each.step));
+    card_code_end(code);
+}
+
+// What a thread found of its row, a wide number, goes to where the first
+// thread of the row finds it: every thread of the block has passed here
+// before one goes on.
+static void float32_code_give(struct card_code *code, const struct float32_code_rows *rows,
+                              uint32_t part)
+{
+    const uint32_t above = card_code_two(code, CARD_OP_SHIFT_RIGHT_LOGICAL, CARD_WIDE, part,
+                                         float32_code_word(code, 32));
+
+    card_code_shared_store(code, rows->low, rows->thread, float32_code_low(code, part));
+    card_code_shared_store(code, rows->high, rows->thread, float32_code_low(code, above));
+    card_code_barrier(code);
+}
+
+// What the threads of a row gave, put together by the first of them: their
+// sum, or with `largest` the largest, as numbers without a sign.
+static uint32_t float32_code_gather(struct card_code *code,
+                                    const struct float32_code_rows *rows, bool largest)
+{
+    const uint32_t one = float32_code_word(code, 1);
+    const uint32_t whole = card_code_variable(code, CARD_WIDE);
+    const uint32_t at = card_code_variable(code, CARD_WORD);
+
+    card_code_set(code, whole, float32_code_wide(code, 0));
+    card_code_set(code, at, float32_code_word(code, 0));
+    card_code_loop(code);
+    const uint32_t now = card_code_get(code, CARD_WORD, at);
+
+    card_code_while(code, card_code_two(code, CARD_OP_U_LESS_THAN, CARD_BOOL, now, rows->per));
+    const uint32_t from = card_code_two(code, CARD_OP_I_ADD, CARD_WORD, rows->thread, now);
+    const uint32_t lower = float32_code_widen(code, card_code_shared_load(code, rows->low, from));
+    const uint32_t upper = float32_code_widen(code,
+                                              card_code_shared_load(code, rows->high, from));
+    const uint32_t raised = card_code_two(code, CARD_OP_SHIFT_LEFT_LOGICAL, CARD_WIDE, upper,
+                                          float32_code_word(code, 32));
+    const uint32_t part = card_code_two(code, CARD_OP_BITWISE_OR, CARD_WIDE, raised, lower);
+    const uint32_t held = card_code_get(code, CARD_WIDE, whole);
+
+    if (largest) {
+        const uint32_t more = card_code_two(code, CARD_OP_U_GREATER_THAN, CARD_BOOL, part, held);
+
+        card_code_set(code, whole, float32_code_pick(code, CARD_WIDE, more, part, held));
+    } else {
+        card_code_set(code, whole, card_code_two(code, CARD_OP_I_ADD, CARD_WIDE, held, part));
+    }
+    card_code_set(code, at, card_code_two(code, CARD_OP_I_ADD, CARD_WORD, now, one));
+    card_code_end(code);
+    return card_code_get(code, CARD_WIDE, whole);
+}
+
+// One of the words that the first thread of a row tells the others, and
+// what a thread is told.
+static void float32_code_tell(struct card_code *code, const struct float32_code_rows *rows,
+                              uint32_t which, uint32_t word)
+{
+    card_code_shared_store(code, rows->all,
+                           card_code_two(code, CARD_OP_I_ADD, CARD_WORD, rows->told,
+                                         float32_code_word(code, which)),
+                           word);
+}
+
+static uint32_t float32_code_told(struct card_code *code, const struct float32_code_rows *rows,
+                                  uint32_t which)
+{
+    return card_code_shared_load(code, rows->all,
+                                 card_code_two(code, CARD_OP_I_ADD, CARD_WORD, rows->told,
+                                               float32_code_word(code, which)));
+}
+
+// What float32_norm() makes of a vector as a whole: the root r that every
+// mantissa is multiplied by, the power of two h of that, and whether the
+// vector is zeros.
+struct float32_code_whole {
+    uint32_t root;
+    uint32_t h;
+    uint32_t nothing;
+};
+
+// That, from the sum S of the squares and the length of the vector, wide
+// numbers.
+static struct float32_code_whole float32_code_whole(struct card_code *code, uint32_t total,
+                                                    uint32_t length)
+{
+    const uint32_t one = float32_code_word(code, 1);
+    const uint32_t nothing = card_code_two(code, CARD_OP_I_EQUAL, CARD_BOOL, total,
+                                           float32_code_wide(code, 0));
+    // A vector of zeros is not divided by: the least sum of another
+    // vector stands in, and nothing is made of the result.
+    const uint32_t safe = float32_code_pick(code, CARD_WIDE, nothing,
+                                            float32_code_wide(code, UINT64_C(1) << 46), total);
+    const uint32_t total_bits = card_code_two(code, CARD_OP_I_ADD, CARD_WORD,
+                                              float32_code_top(code, safe), one);
+    const uint32_t length_top = card_code_top(code, float32_code_low(code, length));
+    const uint32_t length_bits = card_code_two(code, CARD_OP_I_ADD, CARD_WORD, length_top, one);
+    // Q, the length with 63 bits over the upper 32 bits of S.
+    const uint32_t up = card_code_two(code, CARD_OP_I_SUB, CARD_WORD,
+                                      float32_code_word(code, 63), length_bits);
+    const uint32_t raised = card_code_two(code, CARD_OP_SHIFT_LEFT_LOGICAL, CARD_WIDE, length,
+                                          up);
+    const uint32_t down = card_code_two(code, CARD_OP_I_SUB, CARD_WORD, total_bits,
+                                        float32_code_word(code, 32));
+    const uint32_t by = card_code_two(code, CARD_OP_SHIFT_RIGHT_LOGICAL, CARD_WIDE, safe, down);
+    const uint32_t quotient = card_code_two(code, CARD_OP_U_DIV, CARD_WIDE, raised, by);
+    // k, a word with its sign, and r, the root of Q with an even exponent.
+    const uint32_t bits = card_code_two(code, CARD_OP_I_SUB, CARD_WORD, length_bits, total_bits);
+    const uint32_t k = card_code_two(code, CARD_OP_I_SUB, CARD_WORD, bits,
+                                     float32_code_word(code, 31));
+    const uint32_t odd = card_code_two(code, CARD_OP_BITWISE_AND, CARD_WORD, k, one);
+    const uint32_t more = card_code_two(code, CARD_OP_I_SUB, CARD_WORD,
+                                        float32_code_word(code, 32), odd);
+    const uint32_t under = card_code_two(code, CARD_OP_SHIFT_LEFT_LOGICAL, CARD_WIDE, quotient,
+                                         more);
+    const uint32_t root = float32_code_root(code, under);
+    // h = (k - 32 + odd) / 2: what is halved is even.
+    const uint32_t lowered = card_code_two(code, CARD_OP_I_SUB, CARD_WORD, k,
+                                           float32_code_word(code, 32));
+    const uint32_t even = card_code_two(code, CARD_OP_I_ADD, CARD_WORD, lowered, odd);
+    const uint32_t h = card_code_two(code, CARD_OP_SHIFT_RIGHT_ARITHMETIC, CARD_WORD, even, one);
+
+    return (struct float32_code_whole){root, h, nothing};
+}
+
+// float32_norm(): the number of the vectors and their length, the normed
+// floats, the scales or zero where none are asked for, the floats, and how
+// the vectors are shared out.
+static void float32_code_norm(struct card_code *code)
+{
+    const uint32_t count = card_code_parameter(code, 0);
+    const uint32_t length = card_code_parameter(code, 1);
+    const uint32_t normed = card_code_parameter(code, 2);
+    const uint32_t scales = card_code_parameter(code, 3);
+    const uint32_t values = card_code_parameter(code, 4);
+    const uint32_t shift = float32_code_low(code, card_code_parameter(code, 5));
+    const struct float32_code_rows rows = float32_code_rows(code, count, length, shift);
+    const uint32_t zero = float32_code_word(code, 0);
+    const uint32_t top = card_code_variable(code, CARD_WORD);
+    const uint32_t total = card_code_variable(code, CARD_WIDE);
+
+    // The largest exponent of the vector.
+    card_code_set(code, top, zero);
+    const struct float32_code_each fields = float32_code_each(code, &rows);
+    const struct float32_code_parts looked = float32_code_at(code, values, fields.place);
+    const uint32_t held = card_code_get(code, CARD_WORD, top);
+    const uint32_t above = card_code_two(code, CARD_OP_U_GREATER_THAN, CARD_BOOL, looked.field,
+                                         held);
+
+    card_code_set(code, top, float32_code_pick(code, CARD_WORD, above, looked.field, held));
+    float32_code_next(code, fields);
+    float32_code_give(code, &rows, float32_code_widen(code, card_code_get(code, CARD_WORD, top)));
+    card_code_if(code, rows.first);
+    const uint32_t largest = float32_code_gather(code, &rows, true);
+
+    float32_code_tell(code, &rows, 0, float32_code_low(code, largest));
+    card_code_end(code);
+    card_code_barrier(code);
+    const uint32_t most = float32_code_told(code, &rows, 0);
+
+    // S: the squares of the mantissas, each shifted down by twice what its
+    // exponent lies below the largest. One that would be shifted by 48
+    // bits or more is zero, and no shift is by more bits than a number
+    // has, whatever is chosen afterwards.
+    card_code_set(code, total, float32_code_wide(code, 0));
+    const struct float32_code_each squares = float32_code_each(code, &rows);
+    const struct float32_code_parts squared = float32_code_at(code, values, squares.place);
+    const uint32_t down = card_code_two(code, CARD_OP_I_SUB, CARD_WORD, most, squared.field);
+    const uint32_t wide = float32_code_widen(code, squared.mantissa);
+    const uint32_t square = card_code_two(code, CARD_OP_I_MUL, CARD_WIDE, wide, wide);
+    const uint32_t near = card_code_two(code, CARD_OP_U_LESS_THAN, CARD_BOOL, down,
+                                        float32_code_word(code, 24));
+    const uint32_t twice = card_code_two(code, CARD_OP_I_ADD, CARD_WORD, down, down);
+    const uint32_t by = float32_code_pick(code, CARD_WORD, near, twice, zero);
+    const uint32_t shifted = card_code_two(code, CARD_OP_SHIFT_RIGHT_LOGICAL, CARD_WIDE, square,
+                                           by);
+    const uint32_t term = float32_code_pick(code, CARD_WIDE, near, shifted,
+                                            float32_code_wide(code, 0));
+
+    card_code_set(code, total,
+                  card_code_two(code, CARD_OP_I_ADD, CARD_WIDE,
+                                card_code_get(code, CARD_WIDE, total), term));
+    float32_code_next(code, squares);
+    float32_code_give(code, &rows, card_code_get(code, CARD_WIDE, total));
+    card_code_if(code, rows.first);
+    const struct float32_code_whole made =
+        float32_code_whole(code, float32_code_gather(code, &rows, false), length);
+
+    float32_code_tell(code, &rows, 1, made.root);
+    float32_code_tell(code, &rows, 2, made.h);
+    // The scale: r with its power of two, and zero for a vector of zeros.
+    const uint32_t wanted = card_code_two(code, CARD_OP_I_NOT_EQUAL, CARD_BOOL, scales,
+                                          float32_code_wide(code, 0));
+
+    card_code_if(code, card_code_two(code, CARD_OP_LOGICAL_AND, CARD_BOOL, rows.there, wanted));
+    const uint32_t under = card_code_two(code, CARD_OP_I_SUB, CARD_WORD, made.h, most);
+    const uint32_t scale_field = card_code_two(code, CARD_OP_I_ADD, CARD_WORD, under,
+                                               float32_code_word(code, 300));
+    const uint32_t scale = float32_code_make(code, float32_code_false(code),
+                                             float32_code_widen(code, made.root), scale_field);
+
+    card_code_store(code, CARD_WORD, scales, rows.row,
+                    float32_code_pick(code, CARD_WORD, made.nothing, zero, scale));
+    card_code_end(code);
+    card_code_end(code);
+    card_code_barrier(code);
+    const uint32_t root = float32_code_widen(code, float32_code_told(code, &rows, 1));
+    const uint32_t h = float32_code_told(code, &rows, 2);
+
+    // An output: its mantissa times r, with the power of two that makes it
+    // the float over the root. In a vector of zeros every mantissa is
+    // nothing, and so is every output, whatever stands for r.
+    const struct float32_code_each outputs = float32_code_each(code, &rows);
+    const struct float32_code_parts value = float32_code_at(code, values, outputs.place);
+    const uint32_t magnitude = card_code_two(code, CARD_OP_I_MUL, CARD_WIDE,
+                                             float32_code_widen(code, value.mantissa), root);
+    const uint32_t raised = card_code_two(code, CARD_OP_I_ADD, CARD_WORD, h, value.field);
+    const uint32_t lowered = card_code_two(code, CARD_OP_I_SUB, CARD_WORD, raised, most);
+    const uint32_t field = card_code_two(code, CARD_OP_I_ADD, CARD_WORD, lowered,
+                                         float32_code_word(code, 150));
+
+    card_code_store(code, CARD_WORD, normed, outputs.place,
+                    float32_code_make(code, value.negative, magnitude, field));
+    float32_code_next(code, outputs);
+}
+
+// The float nearest to a sum of products over a count: float32_mean(). The
+// sum is a wide number with its sign, in units of 2^(field - 150), and the
+// count is a wide number that is not zero.
+static uint32_t float32_code_mean(struct card_code *code, uint32_t total, uint32_t field,
+                                  uint32_t count)
+{
+    const uint32_t zero = float32_code_wide(code, 0);
+    const uint32_t one = float32_code_wide(code, 1);
+    const uint32_t negative = card_code_two(code, CARD_OP_S_LESS_THAN, CARD_BOOL, total, zero);
+    const uint32_t other = card_code_two(code, CARD_OP_I_SUB, CARD_WIDE, zero, total);
+    const uint32_t magnitude = float32_code_pick(code, CARD_WIDE, negative, other, total);
+    const uint32_t nothing = card_code_two(code, CARD_OP_I_EQUAL, CARD_BOOL, magnitude, zero);
+    // With its highest bit at the top of 64 bits the sum is divided to a
+    // quotient of 48 bits at least; nothing has no such bit, and one
+    // stands in for it.
+    const uint32_t safe = float32_code_pick(code, CARD_WIDE, nothing, one, magnitude);
+    const uint32_t up = card_code_two(code, CARD_OP_I_SUB, CARD_WORD,
+                                      float32_code_word(code, 63), float32_code_top(code, safe));
+    const uint32_t raised = card_code_two(code, CARD_OP_SHIFT_LEFT_LOGICAL, CARD_WIDE, safe, up);
+    const uint32_t whole = card_code_two(code, CARD_OP_U_DIV, CARD_WIDE, raised, count);
+    // What the division leaves over, the rounding has to know only that it
+    // is there.
+    const uint32_t back = card_code_two(code, CARD_OP_I_MUL, CARD_WIDE, whole, count);
+    const uint32_t left = card_code_two(code, CARD_OP_I_NOT_EQUAL, CARD_BOOL, back, raised);
+    const uint32_t quotient = card_code_two(code, CARD_OP_BITWISE_OR, CARD_WIDE, whole,
+                                            float32_code_pick(code, CARD_WIDE, left, one, zero));
+    const uint32_t made = float32_code_make(
+        code, negative, quotient, card_code_two(code, CARD_OP_I_SUB, CARD_WORD, field, up));
+
+    return float32_code_pick(code, CARD_WORD, nothing, float32_code_word(code, 0), made);
+}
+
+// The mean of the products of the floats of two arrays, row by row, as
+// float32_norm_back() takes it: the bits of the float nearest to the sum
+// of the products over `count`, which every thread of a row is told.
+static uint32_t float32_code_along(struct card_code *code, const struct float32_code_rows *rows,
+                                   uint32_t a, uint32_t b, uint32_t count)
+{
+    const uint32_t zero = float32_code_word(code, 0);
+    const uint32_t top = card_code_variable(code, CARD_WORD);
+    const uint32_t sum = card_code_variable(code, CARD_WIDE);
+
+    // E: the largest exponent of a product that is not zero, as the sum of
+    // the fields of its two floats.
+    card_code_set(code, top, zero);
+    const struct float32_code_each fields = float32_code_each(code, rows);
+    const struct float32_code_parts left = float32_code_at(code, a, fields.place);
+    const struct float32_code_parts right = float32_code_at(code, b, fields.place);
+    const uint32_t some = card_code_two(code, CARD_OP_I_NOT_EQUAL, CARD_BOOL, left.field, zero);
+    const uint32_t both = card_code_two(
+        code, CARD_OP_LOGICAL_AND, CARD_BOOL, some,
+        card_code_two(code, CARD_OP_I_NOT_EQUAL, CARD_BOOL, right.field, zero));
+    const uint32_t together = card_code_two(code, CARD_OP_I_ADD, CARD_WORD, left.field,
+                                            right.field);
+    const uint32_t of_product = float32_code_pick(code, CARD_WORD, both, together, zero);
+    const uint32_t held = card_code_get(code, CARD_WORD, top);
+    const uint32_t above = card_code_two(code, CARD_OP_U_GREATER_THAN, CARD_BOOL, of_product,
+                                         held);
+
+    card_code_set(code, top, float32_code_pick(code, CARD_WORD, above, of_product, held));
+    float32_code_next(code, fields);
+    float32_code_give(code, rows, float32_code_widen(code, card_code_get(code, CARD_WORD, top)));
+    card_code_if(code, rows->first);
+    const uint32_t largest = float32_code_gather(code, rows, true);
+
+    float32_code_tell(code, rows, 0, float32_code_low(code, largest));
+    card_code_end(code);
+    card_code_barrier(code);
+    const uint32_t most = float32_code_told(code, rows, 0);
+
+    // S: the products of the mantissas, each shifted down by ten bits and
+    // by what its exponent lies below E, with its sign. One that would be
+    // shifted by 48 bits or more is zero, and so is the product with a
+    // zero, whose exponent may lie anywhere.
+    card_code_set(code, sum, float32_code_wide(code, 0));
+    const struct float32_code_each products = float32_code_each(code, rows);
+    const struct float32_code_parts y = float32_code_at(code, a, products.place);
+    const struct float32_code_parts g = float32_code_at(code, b, products.place);
+    const uint32_t wide = float32_code_widen(code, y.mantissa);
+    const uint32_t product = card_code_two(code, CARD_OP_I_MUL, CARD_WIDE, wide,
+                                           float32_code_widen(code, g.mantissa));
+    const uint32_t of_both = card_code_two(code, CARD_OP_I_ADD, CARD_WORD, y.field, g.field);
+    const uint32_t below = card_code_two(code, CARD_OP_I_SUB, CARD_WORD, most, of_both);
+    const uint32_t down = card_code_two(code, CARD_OP_I_ADD, CARD_WORD, below,
+                                        float32_code_word(code, 10));
+    const uint32_t near = card_code_two(code, CARD_OP_U_LESS_THAN, CARD_BOOL, down,
+                                        float32_code_word(code, 48));
+    const uint32_t by = float32_code_pick(code, CARD_WORD, near, down, zero);
+    const uint32_t shifted = card_code_two(code, CARD_OP_SHIFT_RIGHT_LOGICAL, CARD_WIDE, product,
+                                           by);
+    const uint32_t term = float32_code_pick(code, CARD_WIDE, near, shifted,
+                                            float32_code_wide(code, 0));
+    const uint32_t negative = card_code_two(code, CARD_OP_LOGICAL_NOT_EQUAL, CARD_BOOL,
+                                            y.negative, g.negative);
+    const uint32_t signed_term = float32_code_signed(code, term, negative);
+
+    card_code_set(code, sum,
+                  card_code_two(code, CARD_OP_I_ADD, CARD_WIDE,
+                                card_code_get(code, CARD_WIDE, sum), signed_term));
+    float32_code_next(code, products);
+    float32_code_give(code, rows, card_code_get(code, CARD_WIDE, sum));
+    card_code_if(code, rows->first);
+    const uint32_t total = float32_code_gather(code, rows, false);
+    const uint32_t field = card_code_two(code, CARD_OP_I_SUB, CARD_WORD, most,
+                                         float32_code_word(code, 140));
+
+    float32_code_tell(code, rows, 1, float32_code_mean(code, total, field, count));
+    card_code_end(code);
+    card_code_barrier(code);
+    return float32_code_told(code, rows, 1);
+}
+
+// float32_norm_back(): the number of the vectors and their length, what
+// comes back, the normed floats, the scales, the gradients, and how the
+// vectors are shared out.
+static void float32_code_norm_back(struct card_code *code)
+{
+    const uint32_t count = card_code_parameter(code, 0);
+    const uint32_t length = card_code_parameter(code, 1);
+    const uint32_t back = card_code_parameter(code, 2);
+    const uint32_t normed = card_code_parameter(code, 3);
+    const uint32_t scales = card_code_parameter(code, 4);
+    const uint32_t gradients = card_code_parameter(code, 5);
+    const uint32_t shift = float32_code_low(code, card_code_parameter(code, 6));
+    const struct float32_code_rows rows = float32_code_rows(code, count, length, shift);
+    const struct float32_code_parts mean =
+        float32_code_take(code, float32_code_along(code, &rows, normed, gradients, length));
+    // The scale of the vector, which a thread without a vector has none
+    // of.
+    const uint32_t kept = card_code_variable(code, CARD_WORD);
+
+    card_code_set(code, kept, float32_code_word(code, 0));
+    card_code_if(code, rows.there);
+    card_code_set(code, kept, card_code_load(code, CARD_WORD, scales, rows.row));
+    card_code_end(code);
+    const struct float32_code_parts scale =
+        float32_code_take(code, card_code_get(code, CARD_WORD, kept));
+
+    // What of the gradients lies along the vector is taken off, and the
+    // rest is scaled as the vector was.
+    const struct float32_code_each outputs = float32_code_each(code, &rows);
+    const struct float32_code_parts y = float32_code_at(code, normed, outputs.place);
+    const struct float32_code_parts g = float32_code_at(code, gradients, outputs.place);
+    const struct float32_code_parts along =
+        float32_code_take(code, float32_code_product(code, y, mean, 0));
+    const struct float32_code_parts across =
+        float32_code_take(code, float32_code_sum(code, g, float32_code_minus(code, along)));
+
+    card_code_store(code, CARD_WORD, back, outputs.place,
+                    float32_code_product(code, across, scale, 0));
+    float32_code_next(code, outputs);
+}
+
+// The entries that have a thread for every float. The first parameter of
+// each is the number of its floats: a thread has the float at its own place
+// among all threads of a run, and one whose place is beyond the floats does
+// nothing.
+static void float32_code_floats(struct card_code *code, const char *entry)
 {
     const uint32_t count = card_code_parameter(code, 0);
     const uint32_t block = float32_code_widen(code, card_code_block(code));
     const uint32_t before = card_code_two(code, CARD_OP_I_MUL, CARD_WIDE, block,
-                                          float32_code_wide(code, threads));
+                                          float32_code_wide(code, FLOAT32_CARD_THREADS));
     const uint32_t thread = float32_code_widen(code, card_code_thread(code));
     const uint32_t index = card_code_two(code, CARD_OP_I_ADD, CARD_WIDE, before, thread);
 
-    assert(threads == FLOAT32_CARD_THREADS);
     card_code_if(code, card_code_two(code, CARD_OP_U_LESS_THAN, CARD_BOOL, index, count));
     if (strcmp(entry, "float32_add") == 0) {
         float32_code_add(code, index);
@@ -493,6 +997,19 @@ static void float32_card_build(struct card_code *code, const char *entry, size_t
         float32_code_adam(code, index);
     }
     card_code_end(code);
+}
+
+// Describes an entry, for blocks of FLOAT32_CARD_THREADS threads.
+static void float32_card_build(struct card_code *code, const char *entry, size_t threads)
+{
+    assert(threads == FLOAT32_CARD_THREADS);
+    if (strcmp(entry, "float32_norm") == 0) {
+        float32_code_norm(code);
+    } else if (strcmp(entry, "float32_norm_back") == 0) {
+        float32_code_norm_back(code);
+    } else {
+        float32_code_floats(code, entry);
+    }
 }
 
 static const struct card_program float32_card_program = {.build = float32_card_build};
@@ -510,6 +1027,15 @@ static bool float32_card_apart(struct card_memory a, struct card_memory b, size_
     const uint64_t bytes = (uint64_t)count * sizeof(float);
 
     return a.address + bytes <= b.address || b.address + bytes <= a.address;
+}
+
+// Whether an array of `count` floats and one of `other` floats overlap in
+// no way.
+static bool float32_card_apart_from(struct card_memory a, size_t count, struct card_memory b,
+                                    size_t other)
+{
+    return a.address + (uint64_t)count * sizeof(float) <= b.address ||
+           b.address + (uint64_t)other * sizeof(float) <= a.address;
 }
 
 // Whether an array that is written is one that is read, or overlaps it in
@@ -569,6 +1095,82 @@ bool float32_card_square_back(struct card *card, struct card_memory back,
     assert(float32_card_writes(back, values, count) &&
            float32_card_writes(back, gradients, count));
     return float32_card_start(card, "float32_square_back", given, 4);
+}
+
+// How rows of `length` floats are shared out: a row has about as many
+// threads as the root of its length, eight at least and the 128 of a block
+// at most, the power of two from that root on. On the cards that this was
+// measured on, a vector of any length was normed in the least time so, or
+// near it.
+static uint64_t float32_card_shift(size_t length)
+{
+    uint64_t shift = 3;
+
+    static_assert(FLOAT32_CARD_THREADS >> 3 == FLOAT32_CARD_ROWS);
+
+    while (shift < 7 && length > (size_t)1 << 2 * shift) {
+        shift++;
+    }
+    return shift;
+}
+
+// Starts an entry for rows: their number is its first parameter, and how
+// they are shared out is its last.
+static bool float32_card_rows(struct card *card, const char *entry, const uint64_t *values,
+                              size_t parameters)
+{
+    const uint64_t rows = values[0];
+    const uint64_t each = FLOAT32_CARD_THREADS >> values[parameters - 1];
+
+    if (rows == 0) {
+        return card->failure == 0;
+    }
+    return card_run(card, &float32_card_program, entry,
+                    (size_t)(rows / each + (rows % each != 0 ? 1 : 0)), FLOAT32_CARD_THREADS,
+                    values, parameters);
+}
+
+// Whether a piece has room for `rows` rows of `length` floats, each at a
+// multiple of four.
+static bool float32_card_holds_rows(struct card_memory memory, size_t rows, size_t length)
+{
+    return memory.address % sizeof(float) == 0 &&
+           rows <= memory.bytes / sizeof(float) / length;
+}
+
+bool float32_card_norm(struct card *card, struct card_memory normed, struct card_memory scales,
+                       struct card_memory values, size_t rows, size_t length)
+{
+    const bool scaled = scales.bytes != 0;
+    const uint64_t given[] = {rows, length, normed.address, scaled ? scales.address : 0,
+                              values.address, float32_card_shift(length)};
+
+    assert(length >= 1 && length <= FLOAT32_LENGTH_MAX);
+    assert(float32_card_holds_rows(normed, rows, length) &&
+           float32_card_holds_rows(values, rows, length));
+    assert(float32_card_writes(normed, values, rows * length));
+    // The scales are written while the floats are read.
+    assert(!scaled || (float32_card_holds(scales, rows) &&
+                       float32_card_apart_from(scales, rows, normed, rows * length) &&
+                       float32_card_apart_from(scales, rows, values, rows * length)));
+    return float32_card_rows(card, "float32_norm", given, 6);
+}
+
+bool float32_card_norm_back(struct card *card, struct card_memory back,
+                            struct card_memory normed, struct card_memory scales,
+                            struct card_memory gradients, size_t rows, size_t length)
+{
+    const uint64_t given[] = {rows, length, back.address, normed.address, scales.address,
+                              gradients.address, float32_card_shift(length)};
+
+    assert(length >= 1 && length <= FLOAT32_LENGTH_MAX);
+    assert(float32_card_holds_rows(back, rows, length) &&
+           float32_card_holds_rows(normed, rows, length) &&
+           float32_card_holds_rows(gradients, rows, length) && float32_card_holds(scales, rows));
+    assert(float32_card_writes(back, normed, rows * length) &&
+           float32_card_writes(back, gradients, rows * length) &&
+           float32_card_apart_from(scales, rows, back, rows * length));
+    return float32_card_rows(card, "float32_norm_back", given, 7);
 }
 
 // The bits of a float.

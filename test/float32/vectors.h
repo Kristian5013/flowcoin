@@ -1195,6 +1195,37 @@ static const struct float32_under float32_under[] = {
     {0x21b5a7c3, 0xbf9e3779, 65536, 0x40490f12, 0xbf9e3779, 0x00000000, 0xa2c6ce6c},
 };
 
+// Vectors for the way back of the norm that are made for what the sum of
+// their products is: `length` - 3 pairs of the float `normed` with the
+// gradient `gradient`, then three pairs of their own, each a float and its
+// gradient. `back` is the digest of what float32_norm_back() writes for
+// such a vector with the scale one.
+struct float32_along {
+    size_t length;
+    uint32_t normed;
+    uint32_t gradient;
+    uint32_t others[3][2];
+    const char *back;
+};
+
+static const struct float32_along float32_along[] = {
+    {16385, 0x3fc00000, 0x3faab2ae,
+     {{0x3f800000, 0x3a207800}, {0x3f800000, 0x39000001}, {0x3f800000, 0x00000000}},
+     "c2af2ae7129e8d5bd38466a286237a26698665219dedfc58bb206535f9437e23"},
+    {16385, 0x3fc00000, 0x3ff16741,
+     {{0x3f800000, 0x3a5d6000}, {0x3f800000, 0x39000003}, {0x3f800000, 0x00000000}},
+     "7cbe37750c07f5136dc44962fa57daf5949cf3c4f73cdce6d5bf327a116703dc"},
+    {4, 0x3fc00000, 0x3fc00000,
+     {{0x3fc00000, 0xbfc00000}, {0x3fc00000, 0x2d400000}, {0x3f800000, 0x00000000}},
+     "480336a289ba2347fec7401c1ef5ef4b87524e7d50258aa3148e7d57f0f25754"},
+    {4, 0x3fc00000, 0x32c8a6e3,
+     {{0x00000000, 0x7f7fffff}, {0x3f9e3779, 0x32b504f3}, {0x3f800000, 0x00000000}},
+     "e1480159e6022cca4fc90e1b427e741ef7751d9cfd786a501c56b729fe1416bd"},
+    {4, 0x3fc00000, 0x32c8a6e3,
+     {{0x7f7fffff, 0x00000000}, {0x3f9e3779, 0x32b504f3}, {0x3f800000, 0x00000000}},
+     "90f56ad2121e063bdd8e7f5b5fd4d0ceab4397aaceab71da7204e1f502379b56"},
+};
+
 // The sums of the products of two rows of `length` drawn floats, the
 // first under `number` and the second under the number after it, as the
 // parts of float32.c have them: a whole number, and the exponent field of
