@@ -3,6 +3,7 @@
 // file LICENSE or https://opensource.org/license/mit.
 
 #include "engine/float32.h"
+#include "engine/float32_card.h"
 
 #include "base/bytes.h"
 #include "crypto/keccak.h"
@@ -11,6 +12,7 @@
 #include "test/suites.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -53,6 +55,7 @@ static float scales[FLOATS_MAX + GUARD];
 static float scales_again[FLOATS_MAX + GUARD];
 static float gradients[FLOATS_MAX + GUARD];
 static float backs[FLOATS_MAX + GUARD];
+static float spare[FLOATS_MAX + GUARD];
 static uint8_t stream[STREAM_MAX];
 
 static float float_of(uint32_t bits)
@@ -298,23 +301,29 @@ static void test_made(void)
     }
 }
 
-// Sums and squares of floats at every distance of their exponents and at
-// both ends of them, as vectors.h describes them.
-static void test_swept(void)
+// Floats at every distance of their exponents and at both ends of them, as
+// vectors.h describes them: pairs to add in `inputs` and `others`, floats
+// to square in `inputs`, and floats in `inputs` with gradients in `others`
+// for what comes back through the square, of five exponents each. Each
+// returns how many they are.
+static const uint32_t swept_patterns[] = {0x000000, 0x7fffff, 0x000001,
+                                          0x400000, 0x7ffffe, 0x2aaaaa};
+
+static size_t sweep_sums(void)
 {
-    static const uint32_t patterns[] = {0x000000, 0x7fffff, 0x000001, 0x400000, 0x7ffffe, 0x2aaaaa};
     static const uint32_t bases[] = {1, 100, 227};
     enum : uint32_t { APART = 28 };
     size_t count = 0;
 
     for (size_t base = 0; base < COUNT(bases); base++) {
         for (uint32_t apart = 0; apart < APART; apart++) {
-            for (size_t high = 0; high < COUNT(patterns); high++) {
-                for (size_t low = 0; low < COUNT(patterns); low++) {
+            for (size_t high = 0; high < COUNT(swept_patterns); high++) {
+                for (size_t low = 0; low < COUNT(swept_patterns); low++) {
                     for (uint32_t signs = 0; signs < 4; signs++) {
                         const uint32_t a = (signs & 1) << 31 | (bases[base] + apart) << 23 |
-                                           patterns[high];
-                        const uint32_t b = (signs >> 1) << 31 | bases[base] << 23 | patterns[low];
+                                           swept_patterns[high];
+                        const uint32_t b = (signs >> 1) << 31 | bases[base] << 23 |
+                                           swept_patterns[low];
 
                         inputs[count] = float_of(a);
                         others[count++] = float_of(b);
@@ -325,46 +334,65 @@ static void test_swept(void)
             }
         }
     }
+    return count;
+}
+
+static size_t sweep_squares(void)
+{
+    size_t count = 0;
+
+    for (uint32_t field = 1; field < 255; field++) {
+        for (size_t pattern = 0; pattern < COUNT(swept_patterns); pattern++) {
+            for (uint32_t sign = 0; sign < 2; sign++) {
+                inputs[count++] = float_of(sign << 31 | field << 23 | swept_patterns[pattern]);
+            }
+        }
+    }
+    return count;
+}
+
+static size_t sweep_backs(void)
+{
+    static const uint32_t fields[] = {1, 64, 127, 190, 254};
+    static const uint32_t slopes[] = {1, 63, 127, 191, 254};
+    size_t count = 0;
+
+    for (size_t field = 0; field < COUNT(fields); field++) {
+        for (size_t slope = 0; slope < COUNT(slopes); slope++) {
+            for (size_t high = 0; high < COUNT(swept_patterns); high++) {
+                for (size_t low = 0; low < COUNT(swept_patterns); low++) {
+                    for (uint32_t signs = 0; signs < 4; signs++) {
+                        inputs[count] = float_of((signs & 1) << 31 | fields[field] << 23 |
+                                                 swept_patterns[high]);
+                        others[count++] = float_of((signs >> 1) << 31 | slopes[slope] << 23 |
+                                                   swept_patterns[low]);
+                    }
+                }
+            }
+        }
+    }
+    return count;
+}
+
+// The sums and the squares of those floats, and what comes back.
+static void test_swept(void)
+{
+    size_t count = sweep_sums();
+
     CHECK(count == 24192);
     float32_add(fresh(outputs, count), inputs, others, count);
     CHECK(kept(outputs, count));
     check_floats_digest(outputs, count, float32_swept_sums);
     check_sums(outputs, inputs, others, count);
 
-    count = 0;
-    for (uint32_t field = 1; field < 255; field++) {
-        for (size_t pattern = 0; pattern < COUNT(patterns); pattern++) {
-            for (uint32_t sign = 0; sign < 2; sign++) {
-                inputs[count++] = float_of(sign << 31 | field << 23 | patterns[pattern]);
-            }
-        }
-    }
+    count = sweep_squares();
     CHECK(count == 3048);
     float32_square(fresh(outputs, count), inputs, count);
     CHECK(kept(outputs, count));
     check_floats_digest(outputs, count, float32_swept_squares);
     check_squares(outputs, inputs, count);
 
-    // What comes back through the square, for floats of five exponents and
-    // gradients of five.
-    static const uint32_t fields[] = {1, 64, 127, 190, 254};
-    static const uint32_t slopes[] = {1, 63, 127, 191, 254};
-
-    count = 0;
-    for (size_t field = 0; field < COUNT(fields); field++) {
-        for (size_t slope = 0; slope < COUNT(slopes); slope++) {
-            for (size_t high = 0; high < COUNT(patterns); high++) {
-                for (size_t low = 0; low < COUNT(patterns); low++) {
-                    for (uint32_t signs = 0; signs < 4; signs++) {
-                        inputs[count] = float_of((signs & 1) << 31 | fields[field] << 23 |
-                                                 patterns[high]);
-                        others[count++] = float_of((signs >> 1) << 31 | slopes[slope] << 23 |
-                                                   patterns[low]);
-                    }
-                }
-            }
-        }
-    }
+    count = sweep_backs();
     CHECK(count == 3600);
     float32_square_back(fresh(outputs, count), inputs, others, count);
     CHECK(kept(outputs, count));
@@ -2020,6 +2048,536 @@ static void test_stack(void)
 
 #endif
 
+// On a card. What a function of float32.h for a card leaves in the memory
+// of the card is what its namesake writes on the processor, bit for bit:
+// for the floats of the tests above, which were set against the model, in
+// arrays of every length around those of a block of threads, and where the
+// array that is written is one that is read.
+
+// An array of floats in the memory of a card, between floats that hold
+// UNWRITTEN: GUARD of them before it and as many after it.
+struct on_card {
+    struct card_memory all;
+    struct card_memory floats;
+    size_t count;
+};
+
+static float carried[GUARD + FLOATS_MAX + GUARD];
+
+// Puts floats on a card, or floats that hold UNWRITTEN for a function to
+// write where `values` is null.
+static bool put(struct card *card, struct on_card *on, const float *values, size_t count)
+{
+    const size_t bytes = (GUARD + count + GUARD) * sizeof(float);
+
+    assert(count <= FLOATS_MAX);
+    memset(carried, UNWRITTEN, bytes);
+    if (values != nullptr) {
+        memcpy(carried + GUARD, values, count * sizeof(float));
+    }
+    *on = (struct on_card){.count = count};
+    if (!card_allocate(card, &on->all, bytes) || !card_write(card, on->all, carried, bytes)) {
+        return false;
+    }
+    on->floats = card_part(on->all, GUARD * sizeof(float), count * sizeof(float));
+    return true;
+}
+
+// Fetches the floats of an array. False if the card fails, or if the
+// floats around them are not as they were put.
+static bool fetch(struct card *card, float *values, const struct on_card *on)
+{
+    const size_t bytes = (GUARD + on->count + GUARD) * sizeof(float);
+
+    if (!card_read(card, carried, on->all, bytes)) {
+        return false;
+    }
+    memcpy(values, carried + GUARD, on->count * sizeof(float));
+    return all_bytes((const uint8_t *)(const void *)carried, GUARD * sizeof(float), UNWRITTEN) &&
+           all_bytes((const uint8_t *)(const void *)(carried + GUARD + on->count),
+                     GUARD * sizeof(float), UNWRITTEN);
+}
+
+// The sums, the squares and what comes back through a square for `count`
+// floats and as many others, on a card and on the processor. The arrays
+// that a card reads stay as they are.
+static void card_checked(struct card *card, const float *a, const float *b, size_t count)
+{
+    struct on_card on_a;
+    struct on_card on_b;
+    struct on_card on_out[3];
+
+    if (!put(card, &on_a, a, count) || !put(card, &on_b, b, count) ||
+        !put(card, &on_out[0], nullptr, count) || !put(card, &on_out[1], nullptr, count) ||
+        !put(card, &on_out[2], nullptr, count)) {
+        CHECK(false);
+        return;
+    }
+    CHECK(float32_card_add(card, on_out[0].floats, on_a.floats, on_b.floats, count));
+    CHECK(float32_card_square(card, on_out[1].floats, on_a.floats, count));
+    CHECK(float32_card_square_back(card, on_out[2].floats, on_a.floats, on_b.floats, count));
+    float32_add(outputs, a, b, count);
+    CHECK(fetch(card, again, &on_out[0]) && same(again, outputs, count));
+    float32_square(outputs, a, count);
+    CHECK(fetch(card, again, &on_out[1]) && same(again, outputs, count));
+    float32_square_back(outputs, a, b, count);
+    CHECK(fetch(card, again, &on_out[2]) && same(again, outputs, count));
+    CHECK(fetch(card, again, &on_a) && same(again, a, count));
+    CHECK(fetch(card, again, &on_b) && same(again, b, count));
+    for (size_t i = 0; i < COUNT(on_out); i++) {
+        card_free(card, on_out[i].all);
+    }
+    card_free(card, on_b.all);
+    card_free(card, on_a.all);
+    CHECK(card->failure == 0);
+}
+
+// The same where the array that a card writes is one that it reads: the
+// sums in place of either of the two that are added, the sum of an array
+// with itself, the squares in place of the floats, and what comes back in
+// place of the floats and in place of their gradients.
+static void card_checked_in_place(struct card *card, const float *a, const float *b,
+                                  size_t count)
+{
+    struct on_card on_a;
+    struct on_card on_b;
+    struct on_card on[6];
+    bool placed = put(card, &on_a, a, count) && put(card, &on_b, b, count);
+
+    for (size_t i = 0; i < COUNT(on) && placed; i++) {
+        placed = put(card, &on[i], i == 2 ? nullptr : i % 2 == 0 ? a : b, count);
+    }
+    if (!placed) {
+        CHECK(false);
+        return;
+    }
+    CHECK(float32_card_add(card, on[0].floats, on[0].floats, on_b.floats, count));
+    CHECK(float32_card_add(card, on[1].floats, on_a.floats, on[1].floats, count));
+    CHECK(float32_card_add(card, on[2].floats, on_a.floats, on_a.floats, count));
+    CHECK(float32_card_square_back(card, on[3].floats, on_a.floats, on[3].floats, count));
+    CHECK(float32_card_square_back(card, on[4].floats, on[4].floats, on_b.floats, count));
+    CHECK(float32_card_square(card, on[5].floats, on[5].floats, count));
+    float32_add(outputs, a, b, count);
+    CHECK(fetch(card, again, &on[0]) && same(again, outputs, count));
+    CHECK(fetch(card, again, &on[1]) && same(again, outputs, count));
+    float32_add(outputs, a, a, count);
+    CHECK(fetch(card, again, &on[2]) && same(again, outputs, count));
+    float32_square_back(outputs, a, b, count);
+    CHECK(fetch(card, again, &on[3]) && same(again, outputs, count));
+    CHECK(fetch(card, again, &on[4]) && same(again, outputs, count));
+    // The squares of the second array, which lies where they are written.
+    float32_square(outputs, b, count);
+    CHECK(fetch(card, again, &on[5]) && same(again, outputs, count));
+    for (size_t i = 0; i < COUNT(on); i++) {
+        card_free(card, on[i].all);
+    }
+    card_free(card, on_b.all);
+    card_free(card, on_a.all);
+    CHECK(card->failure == 0);
+}
+
+// The cases that vectors.h lists one by one, each array of them in one run
+// of a card.
+static void test_card_made(struct card *card)
+{
+    struct on_card on_a;
+    struct on_card on_b;
+    struct on_card on_out;
+    size_t count = 0;
+    bool right = true;
+
+    for (size_t i = 0; i < COUNT(float32_summed); i++) {
+        inputs[count] = float_of(float32_summed[i].a);
+        others[count++] = float_of(float32_summed[i].b);
+        inputs[count] = float_of(float32_summed[i].b);
+        others[count++] = float_of(float32_summed[i].a);
+    }
+    if (!put(card, &on_a, inputs, count) || !put(card, &on_b, others, count) ||
+        !put(card, &on_out, nullptr, count)) {
+        CHECK(false);
+        return;
+    }
+    CHECK(float32_card_add(card, on_out.floats, on_a.floats, on_b.floats, count));
+    CHECK(fetch(card, again, &on_out));
+    for (size_t i = 0; i < count; i++) {
+        right &= bits_of(again[i]) == float32_summed[i / 2].sum;
+    }
+    CHECK(right);
+    card_free(card, on_out.all);
+    card_free(card, on_b.all);
+    card_free(card, on_a.all);
+
+    count = COUNT(float32_squared);
+    for (size_t i = 0; i < count; i++) {
+        inputs[i] = float_of(float32_squared[i].value);
+    }
+    if (!put(card, &on_a, inputs, count) || !put(card, &on_out, nullptr, count)) {
+        CHECK(false);
+        return;
+    }
+    CHECK(float32_card_square(card, on_out.floats, on_a.floats, count));
+    CHECK(fetch(card, again, &on_out));
+    right = true;
+    for (size_t i = 0; i < count; i++) {
+        right &= bits_of(again[i]) == float32_squared[i].square;
+    }
+    CHECK(right);
+    card_free(card, on_out.all);
+    card_free(card, on_a.all);
+
+    count = COUNT(float32_backed);
+    for (size_t i = 0; i < count; i++) {
+        inputs[i] = float_of(float32_backed[i].value);
+        others[i] = float_of(float32_backed[i].gradient);
+    }
+    if (!put(card, &on_a, inputs, count) || !put(card, &on_b, others, count) ||
+        !put(card, &on_out, nullptr, count)) {
+        CHECK(false);
+        return;
+    }
+    CHECK(float32_card_square_back(card, on_out.floats, on_a.floats, on_b.floats, count));
+    CHECK(fetch(card, again, &on_out));
+    right = true;
+    for (size_t i = 0; i < count; i++) {
+        right &= bits_of(again[i]) == float32_backed[i].back;
+    }
+    CHECK(right);
+    card_free(card, on_out.all);
+    card_free(card, on_b.all);
+    card_free(card, on_a.all);
+    CHECK(card->failure == 0);
+}
+
+// The floats at every distance of their exponents, the drawn ones, and
+// arrays of every length around those that fill blocks of threads, of
+// which the last block has threads without a float.
+static void test_card_floats(struct card *card)
+{
+    static const size_t counts[] = {0, 1, 2, 127, 128, 129, 255, 256, 257, 1000};
+    size_t count = sweep_sums();
+
+    memcpy(scales, inputs, count * sizeof(float));
+    memcpy(scales_again, others, count * sizeof(float));
+    card_checked(card, scales, scales_again, count);
+    count = sweep_squares();
+    memcpy(scales, inputs, count * sizeof(float));
+    card_checked(card, scales, scales, count);
+    count = sweep_backs();
+    memcpy(scales, inputs, count * sizeof(float));
+    memcpy(scales_again, others, count * sizeof(float));
+    card_checked(card, scales, scales_again, count);
+    for (size_t i = 0; i < COUNT(float32_drawn); i++) {
+        const struct float32_drawn *const drawn = &float32_drawn[i];
+
+        draw_floats(inputs, 2 * drawn->count, drawn->number, drawn->low, drawn->span,
+                    drawn->zeros);
+        card_checked(card, inputs, inputs + drawn->count, drawn->count);
+        card_checked_in_place(card, inputs, inputs + drawn->count, drawn->count);
+    }
+    draw_floats(inputs, 2 * 1000, 91, 110, 30, 16);
+    for (size_t c = 0; c < COUNT(counts); c++) {
+        card_checked(card, inputs, inputs + 1000, counts[c]);
+        card_checked_in_place(card, inputs, inputs + 1000, counts[c]);
+    }
+    // The most floats of the tests: 512 blocks of threads.
+    draw_floats(inputs, FLOATS_MAX, 92, 1, 254, 4);
+    draw_floats(others, FLOATS_MAX, 93, 1, 254, 4);
+    card_checked(card, inputs, others, FLOATS_MAX);
+}
+
+// A step on a card: what it leaves of the weights and of their two means
+// is what the processor leaves, and the gradients stay as they are.
+static void card_stepped(struct card *card, const float *weights, const float *first,
+                         const float *second, const float *slopes, size_t count, float rate,
+                         float first_part, float second_part, float floor)
+{
+    struct on_card on[4];
+    const float *const arrays[4] = {weights, first, second, slopes};
+    float *const expected[3] = {outputs, again, backs};
+    bool placed = true;
+
+    for (size_t i = 0; i < COUNT(on) && placed; i++) {
+        placed = put(card, &on[i], arrays[i], count);
+    }
+    if (!placed) {
+        CHECK(false);
+        return;
+    }
+    CHECK(float32_card_adam(card, on[0].floats, on[1].floats, on[2].floats, on[3].floats, count,
+                            rate, first_part, second_part, floor));
+    for (size_t i = 0; i < COUNT(expected); i++) {
+        memcpy(expected[i], arrays[i], count * sizeof(float));
+    }
+    float32_adam(outputs, again, backs, slopes, count, rate, first_part, second_part, floor);
+    for (size_t i = 0; i < COUNT(expected); i++) {
+        CHECK(fetch(card, scales_again, &on[i]) && same(scales_again, expected[i], count));
+    }
+    CHECK(fetch(card, scales_again, &on[3]) && same(scales_again, slopes, count));
+    for (size_t i = 0; i < COUNT(on); i++) {
+        card_free(card, on[i].all);
+    }
+    CHECK(card->failure == 0);
+}
+
+// The steps of vectors.h: one weight at a time by the answers of the
+// model, the drawn ones by their digests, and the first of those with
+// other numbers of the step, among them the ends of the floats.
+static void test_card_stepped(struct card *card)
+{
+    static const uint32_t ends[] = {0, SIGN, ONE, SIGN | ONE, SMALLEST, LARGEST,
+                                    0x7f800000, 0xff800000, 0x7fc00000, 0x00000001};
+    const struct float32_stepped *const drawn = &float32_stepped[0];
+    float *const weights = spare;
+    float *const first = others;
+    float *const second = scales;
+    bool right = true;
+
+    for (size_t i = 0; i < COUNT(float32_steps); i++) {
+        const struct float32_step *const step = &float32_steps[i];
+        const float before[4] = {float_of(step->weight), float_of(step->first),
+                                 float_of(step->second), float_of(step->gradient)};
+        const uint32_t after[3] = {step->weight_after, step->first_after, step->second_after};
+        struct on_card on[4];
+        bool placed = true;
+
+        for (size_t which = 0; which < COUNT(on) && placed; which++) {
+            placed = put(card, &on[which], &before[which], 1);
+        }
+        if (!placed) {
+            CHECK(false);
+            return;
+        }
+        right &= float32_card_adam(card, on[0].floats, on[1].floats, on[2].floats, on[3].floats,
+                                   1, float_of(step->rate), float_of(step->first_part),
+                                   float_of(step->second_part), float_of(step->floor));
+        for (size_t which = 0; which < COUNT(after); which++) {
+            float left;
+
+            right &= fetch(card, &left, &on[which]) && bits_of(left) == after[which];
+        }
+        for (size_t which = 0; which < COUNT(on); which++) {
+            card_free(card, on[which].all);
+        }
+    }
+    CHECK(right && card->failure == 0);
+
+    for (size_t i = 0; i < COUNT(float32_stepped); i++) {
+        const struct float32_stepped *const step = &float32_stepped[i];
+
+        draw_step(weights, first, second, gradients, step);
+        card_stepped(card, weights, first, second, gradients, step->count, float_of(step->rate),
+                     float_of(step->first_part), float_of(step->second_part),
+                     float_of(step->floor));
+        // card_stepped() leaves what the processor made of the step, which
+        // is what the card made of it: the weights, the first means, the
+        // second means.
+        memcpy(scales_again, outputs, step->count * sizeof(float));
+        memcpy(scales_again + step->count, again, step->count * sizeof(float));
+        memcpy(scales_again + 2 * step->count, backs, step->count * sizeof(float));
+        check_floats_digest(scales_again, 3 * step->count, step->after);
+    }
+    static_assert(3 * 4096 <= FLOATS_MAX);
+
+    // Each number of the step in turn at an end of the floats, the floor
+    // at those that are above zero.
+    for (size_t which = 0; which < 4; which++) {
+        for (size_t e = 0; e < COUNT(ends); e++) {
+            uint32_t numbers[4] = {drawn->rate, drawn->first_part, drawn->second_part,
+                                   drawn->floor};
+
+            numbers[which] = ends[e];
+            if (which == 3 && (ends[e] >> 23 == 0 || ends[e] >> 31 != 0)) {
+                continue;
+            }
+            draw_step(weights, first, second, gradients, drawn);
+            card_stepped(card, weights, first, second, gradients, drawn->count,
+                         float_of(numbers[0]), float_of(numbers[1]), float_of(numbers[2]),
+                         float_of(numbers[3]));
+        }
+    }
+}
+
+// Floats that lie more than 4 GiB after the first of their array, and
+// more than 2^32 floats after it: squared where they lie, they and the
+// first floats of the array are what the processor makes of them. Only a
+// card that gives a piece that large shows it.
+static void test_card_far(struct card *card)
+{
+    enum : size_t { SOME = 4096 };
+    static const uint64_t before[] = {UINT64_C(1) << 30, UINT64_C(1) << 32};
+
+    draw_floats(inputs, 2 * SOME, 94, 100, 56, 16);
+    float32_square(outputs, inputs, 2 * SOME);
+    for (size_t c = 0; c < COUNT(before); c++) {
+        const size_t count = (size_t)before[c] + SOME;
+        struct card_memory all;
+
+        if (!card_allocate(card, &all, count * sizeof(float))) {
+            CHECK(card->failure == 0);
+            printf("skip 2^%d floats and more on %s: it has no piece that large\n",
+                   c == 0 ? 30 : 32, card->name);
+            continue;
+        }
+        const struct card_memory start = card_part(all, 0, SOME * sizeof(float));
+        const struct card_memory end = card_part(all, (size_t)before[c] * sizeof(float),
+                                                 SOME * sizeof(float));
+
+        CHECK(card_write(card, start, inputs, SOME * sizeof(float)));
+        CHECK(card_write(card, end, inputs + SOME, SOME * sizeof(float)));
+        CHECK(float32_card_square(card, all, all, count));
+        CHECK(card_read(card, again, start, SOME * sizeof(float)));
+        CHECK(same(again, outputs, SOME));
+        CHECK(card_read(card, again, end, SOME * sizeof(float)));
+        CHECK(same(again, outputs + SOME, SOME));
+        card_free(card, all);
+        CHECK(card->failure == 0);
+    }
+}
+
+// The calls that are refused. Each is made with a card that has failed,
+// which a call that is not refused leaves at once, without its driver.
+struct card_call {
+    int function;
+    struct card_memory arrays[4];
+    size_t count;
+    uint32_t floor;
+};
+
+static void run_card(void *argument)
+{
+    const struct card_call *const call = argument;
+    const struct card_memory *const of = call->arrays;
+    struct card card = {.kind = CARD_PTX, .threads = CARD_THREADS, .failure = 1};
+    bool started;
+
+    if (call->function == 0) {
+        started = float32_card_add(&card, of[0], of[1], of[2], call->count);
+    } else if (call->function == 1) {
+        started = float32_card_square(&card, of[0], of[1], call->count);
+    } else if (call->function == 2) {
+        started = float32_card_square_back(&card, of[0], of[1], of[2], call->count);
+    } else {
+        started = float32_card_adam(&card, of[0], of[1], of[2], of[3], call->count, 1, 1, 1,
+                                    float_of(call->floor));
+    }
+    if (started) {
+        abort();
+    }
+}
+
+// An array of a function has room for its floats, at a multiple of four,
+// and an array that is written overlaps one that is read wholly or not at
+// all; the four of a step overlap in no way, and its floor is above zero.
+// A run has no more blocks than a card takes.
+static void test_card_refused(void)
+{
+    enum : size_t { FLOATS = 100, BYTES = FLOATS * sizeof(float) };
+    // The arrays of each function, how many of them, and which of them
+    // are written.
+    static const size_t arrays[4] = {3, 2, 3, 4};
+    static const size_t written[4] = {1, 1, 1, 3};
+    static const uint32_t floors[][2] = {
+        {SMALLEST, 0}, {ONE, 0},          {LARGEST, 0}, {0x7f800000, 0},     {0x7fc00000, 0},
+        {0, 1},        {SIGN, 1},         {1, 1},       {SMALLEST - 1, 1},   {SIGN | SMALLEST, 1},
+        {SIGN | ONE, 1}, {0xff800000, 1},
+    };
+
+    for (int function = 0; function < 4; function++) {
+        struct card_call good = {.function = function, .count = FLOATS, .floor = ONE};
+
+        for (size_t i = 0; i < arrays[function]; i++) {
+            good.arrays[i] = (struct card_memory){4096 + 1000 * i, BYTES};
+        }
+        struct card_call call = good;
+
+        CHECK(!check_aborts(run_card, &call));
+        // No floats at all, and floats of no array.
+        call.count = 0;
+        CHECK(!check_aborts(run_card, &call));
+        for (size_t i = 0; i < arrays[function]; i++) {
+            // One float more than the array has room for, an array one
+            // byte short, and one that is not at a multiple of four.
+            call = good;
+            call.arrays[i].bytes = BYTES + 3;
+            CHECK(!check_aborts(run_card, &call));
+            call.count = FLOATS + 1;
+            CHECK(check_aborts(run_card, &call));
+            call = good;
+            call.arrays[i].bytes = BYTES - 1;
+            CHECK(check_aborts(run_card, &call));
+            for (uint64_t off = 1; off < 4; off++) {
+                call = good;
+                call.arrays[i].address += off;
+                CHECK(check_aborts(run_card, &call));
+            }
+            for (size_t j = 0; j < arrays[function]; j++) {
+                // Two arrays that are one, that overlap by a float at
+                // either end, and that lie against each other.
+                const bool either = i < written[function] || j < written[function];
+                const bool both = i < written[function] && j < written[function];
+
+                if (i == j) {
+                    continue;
+                }
+                call = good;
+                call.arrays[i].address = good.arrays[j].address;
+                CHECK(check_aborts(run_card, &call) == (function == 3 || both));
+                call.arrays[i].address = good.arrays[j].address + BYTES - 4;
+                CHECK(check_aborts(run_card, &call) == either);
+                call.arrays[i].address = good.arrays[j].address - BYTES + 4;
+                CHECK(check_aborts(run_card, &call) == either);
+                call.arrays[i].address = good.arrays[j].address + BYTES;
+                CHECK(!check_aborts(run_card, &call));
+                call.arrays[i].address = good.arrays[j].address - BYTES;
+                CHECK(!check_aborts(run_card, &call));
+            }
+        }
+        // As many floats as the most blocks of a run have threads, and one
+        // more.
+        call = good;
+        for (size_t i = 0; i < arrays[function]; i++) {
+            call.arrays[i] = (struct card_memory){UINT64_C(1) << (42 + i), UINT64_C(1) << 41};
+        }
+        call.count = (size_t)CARD_BLOCKS * 128;
+        CHECK(!check_aborts(run_card, &call));
+        call.count += 1;
+        CHECK(check_aborts(run_card, &call));
+    }
+    for (size_t i = 0; i < COUNT(floors); i++) {
+        struct card_call call = {.function = 3, .count = FLOATS, .floor = floors[i][0]};
+
+        for (size_t a = 0; a < 4; a++) {
+            call.arrays[a] = (struct card_memory){4096 + 1000 * a, BYTES};
+        }
+        CHECK(check_aborts(run_card, &call) == (floors[i][1] != 0));
+    }
+}
+
+static void test_cards(void)
+{
+    const size_t count = check_cards();
+
+    test_card_refused();
+    if (count == 0) {
+        printf("skip float32 on a card: there is none to test with\n");
+    }
+    for (size_t index = 0; index < count; index++) {
+        struct card card;
+
+        // Whether a card is to open is for the tests of the cards to say.
+        if (!card_open(&card, index)) {
+            printf("skip float32 on card %zu: its driver does not give it out\n", index);
+            continue;
+        }
+        test_card_made(&card);
+        test_card_floats(&card);
+        test_card_stepped(&card);
+        test_card_far(&card);
+        CHECK(card.failure == 0);
+        card_close(&card);
+    }
+}
+
 void test_float32(void)
 {
     test_made();
@@ -2047,4 +2605,5 @@ void test_float32(void)
 #if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__)
     test_stack();
 #endif
+    test_cards();
 }

@@ -3,9 +3,12 @@
 // file LICENSE or https://opensource.org/license/mit.
 
 #include "engine/float32.h"
+#include "engine/float32_card.h"
 #include "test/bench.h"
 
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 enum : size_t {
     // The vectors that a model of some size computes at a time and their
@@ -149,4 +152,90 @@ void bench_float32(void)
         weights[i] = others[i];
     }
     bench("float32_adam, 64 of 4096", run_adam, BATCH * LENGTH, bytes);
+}
+
+// On a card.
+
+enum : size_t {
+    // The vectors of the arrays on a card: so many times those above.
+    TIMES = 64,
+    WIDE = TIMES * BATCH,
+};
+
+static struct card *card;
+// Floats and others, the two means of weights, their gradients, and what
+// a function writes.
+static struct card_memory on[6];
+// The floats that the functions are given, of every array.
+static size_t on_card;
+
+// A function is timed from its start until the card has what it wrote.
+static void run_card_add(void)
+{
+    if (!float32_card_add(card, on[5], on[0], on[1], on_card) || !card_wait(card)) {
+        abort();
+    }
+}
+
+static void run_card_square(void)
+{
+    if (!float32_card_square(card, on[5], on[0], on_card) || !card_wait(card)) {
+        abort();
+    }
+}
+
+static void run_card_square_back(void)
+{
+    if (!float32_card_square_back(card, on[5], on[0], on[4], on_card) || !card_wait(card)) {
+        abort();
+    }
+}
+
+static void run_card_adam(void)
+{
+    if (!float32_card_adam(card, on[1], on[2], on[3], on[4], on_card, 0x1p-10f, 0.1f, 0.05f,
+                           1e-12f) ||
+        !card_wait(card)) {
+        abort();
+    }
+}
+
+// The floats of the benchmarks above, over and over, in arrays of 4096
+// vectors, and then in arrays of the 64 vectors that the processor was
+// given: the time of the first is that of the floats, and the time of the
+// second is mostly that of a call of the card. The weights of a step are
+// the others, with means of nothing before the first step.
+void bench_float32_card(struct card *with)
+{
+    const size_t bytes = BATCH * LENGTH * sizeof(float);
+    const float *const from[5] = {values, others, means, mean_squares, gradients};
+    bool placed = true;
+
+    card = with;
+    fill_floats();
+    for (size_t i = 0; i < BATCH * LENGTH; i++) {
+        means[i] = mean_squares[i] = 0;
+    }
+    for (size_t i = 0; i < 6 && placed; i++) {
+        placed = card_allocate(card, &on[i], TIMES * bytes);
+        for (size_t time = 0; time < TIMES && placed && i < 5; time++) {
+            placed = card_write(card, card_part(on[i], time * bytes, bytes), from[i], bytes);
+        }
+    }
+    if (!placed) {
+        printf("  skip: the card has no memory for these floats\n");
+    } else {
+        on_card = WIDE * LENGTH;
+        bench("float32_card_add, 4096 of 4096", run_card_add, on_card, TIMES * bytes);
+        bench("float32_card_square, 4096 of 4096", run_card_square, on_card, TIMES * bytes);
+        bench("float32_card_square_back, 4096 of 4096", run_card_square_back, on_card,
+              TIMES * bytes);
+        bench("float32_card_adam, 4096 of 4096", run_card_adam, on_card, TIMES * bytes);
+        on_card = BATCH * LENGTH;
+        bench("float32_card_add, 64 of 4096", run_card_add, on_card, bytes);
+        bench("float32_card_adam, 64 of 4096", run_card_adam, on_card, bytes);
+    }
+    for (size_t i = 0; i < 6; i++) {
+        card_free(card, on[i]);
+    }
 }

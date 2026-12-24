@@ -1157,6 +1157,14 @@ QUOTIENTS = ([(ONE_FLOAT, ONE_FLOAT), (0x40C00000, 0x40400000), (ONE_FLOAT, 0x40
              + [(0x40000000 | (a + more) & 0x7FFFFF, 0x41800000 | b & 0x7FFFFF)
                 for a, b in near_quotients()[::3] for more in (-1, 1)])
 
+# Steps whose quotient lies on such a middle or one above it, with something
+# left over: the gradient is the first mean, which so stays, the mean of
+# the squares stays nothing, and the weight goes from nothing by the whole
+# quotient of the mean and the floor. A step is the one place where a card
+# is asked for a quotient.
+STEPS += [(0, 0x40000000 | a & 0x7FFFFF, 0, 0x40000000 | a & 0x7FFFFF, ONE_FLOAT, PART, 0,
+           0x41800000 | b & 0x7FFFFF) for a, b in near_quotients()]
+
 # The angles and the numbers that the parts of float32.c are swept over.
 SWEPT = 65536
 

@@ -1,0 +1,109 @@
+# Copyright (c) 2026 Kristian Pilatovich
+# Distributed under the MIT software license, see the accompanying
+# file LICENSE or https://opensource.org/license/mit.
+
+"""The mutants of the code of float32 for a graphics card, for mutate.py:
+float32_card.c, changed mechanically.
+
+No card is needed to catch them. A mutant of the code that describes an
+entry changes a word of the entry or changes none, and parts.c knows the
+entries by their digests. A mutant of what starts an entry asks a card for
+something else, and card_run() is a function of parts.c there, which notes
+what it is asked. And what a function refuses, tests.c asks of a card that
+has failed. So the tests find no card here unless FLOWCOIN_CARDS in the
+environment gives a number (see test/check.h): many mutants run at a time,
+and a mutant of an entry would run on a card what no test has seen.
+
+What an entry computes is set against the processor on cards, in tests.c:
+a digest says that an entry is the one that was measured there, not what
+it computes."""
+
+import os
+
+import mutate
+
+os.environ.setdefault("FLOWCOIN_CARDS", "0")
+
+# The code is the same for every processor.
+STAGES = [mutate.RELEASE, mutate.SANITIZERS]
+SUITES = "float32"
+
+
+def pairs(*names):
+    """Each name of a pair put for the other."""
+    swaps = {}
+    for one, other in names:
+        swaps[one] = [other]
+        swaps[other] = [one]
+    return swaps
+
+
+# One name put for another of its kind.
+NAMES = pairs(
+    ("CARD_WORD", "CARD_WIDE"),
+    ("CARD_OP_U_CONVERT", "CARD_OP_S_CONVERT"),
+    ("CARD_OP_I_ADD", "CARD_OP_I_SUB"),
+    ("CARD_OP_LOGICAL_OR", "CARD_OP_LOGICAL_AND"),
+    ("CARD_OP_I_EQUAL", "CARD_OP_I_NOT_EQUAL"),
+    ("CARD_OP_S_GREATER_THAN", "CARD_OP_S_LESS_THAN"),
+    ("CARD_OP_SHIFT_RIGHT_LOGICAL", "CARD_OP_SHIFT_RIGHT_ARITHMETIC"),
+    ("CARD_OP_BITWISE_OR", "CARD_OP_BITWISE_AND"),
+    ("float32_card_holds", "float32_card_apart"),
+    ("float32_code_word", "float32_code_wide"),
+    ("float32_code_widen", "float32_code_low"),
+    ("float32_code_make", "float32_code_make_signed"),
+    ("float32_code_sum", "float32_code_product"),
+    ("a", "b"),
+    ("zero", "one"),
+    ("upper", "lower"),
+    ("top_upper", "top_lower"),
+    ("high", "low"),
+    ("large", "small"),
+    ("large_field", "small_field"),
+    ("large_negative", "small_negative"),
+    ("first", "second"),
+    ("mean", "squares"),
+    ("mean_now", "squares_now"),
+    ("more", "more_squares"),
+    ("to_mean", "to_squares"),
+    ("first_part", "second_part"),
+    ("before", "with"),
+    ("true", "false"),
+)
+NAMES.update({
+    "CARD_BOOL": ["CARD_WORD"],
+    "CARD_OP_U_GREATER_THAN": ["CARD_OP_U_LESS_THAN", "CARD_OP_S_GREATER_THAN"],
+    "CARD_OP_U_LESS_THAN": ["CARD_OP_U_GREATER_THAN"],
+    "CARD_OP_SHIFT_LEFT_LOGICAL": ["CARD_OP_SHIFT_RIGHT_LOGICAL"],
+    "CARD_OP_I_MUL": ["CARD_OP_I_ADD"],
+    "CARD_OP_U_DIV": ["CARD_OP_U_MOD"],
+    "CARD_OP_LOGICAL_NOT_EQUAL": ["CARD_OP_LOGICAL_OR"],
+    "float32_card_writes": ["float32_card_apart"],
+    "float32_code_root_of": ["float32_code_take"],
+    "weights": ["first"],
+    "gradients": ["second"],
+    "sums": ["a"],
+    "squares": ["values"],
+    "back": ["values"],
+    "rate": ["least"],
+    "least": ["rate"],
+    "weight": ["mean"],
+    "negative": ["nothing"],
+    "field": ["mantissa"],
+    "mantissa": ["field"],
+    "count": ["index"],
+    "index": ["count"],
+    "nothing": ["beyond"],
+    "beyond": ["nothing"],
+    "magnitude": ["number"],
+    "root": ["bit"],
+    "bit": ["root"],
+    "odd": ["even"],
+    "blocks": ["parameters"],
+    "threads": ["count"],
+})
+
+EQUIVALENT = [
+]
+
+mutate.mechanical("engine/float32_card.c", STAGES, SUITES, NAMES, EQUIVALENT)

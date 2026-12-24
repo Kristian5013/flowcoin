@@ -18,6 +18,12 @@
 // from the meaning of the part: a cosine and a sine whose squares come to
 // one, a power of e that is the product of two others, a mean that no
 // other float is nearer to.
+//
+// float32_card.c is here as well. What its functions ask of a card shows
+// in no result either, and no card is needed to look at it: card_run() is
+// a function of this file, which notes what it is asked. And the entries
+// that the functions start are known by what each kind of card is given
+// of them, which a machine without a card writes as any other does.
 #define float32_add float32_parts_add
 #define float32_square float32_parts_square
 #define float32_norm float32_parts_norm
@@ -27,8 +33,14 @@
 #define float32_norm_back float32_parts_norm_back
 #define float32_softmax_back float32_parts_softmax_back
 #define float32_adam float32_parts_adam
+#define float32_card_add float32_parts_card_add
+#define float32_card_square float32_parts_card_square
+#define float32_card_square_back float32_parts_card_square_back
+#define float32_card_adam float32_parts_card_adam
+#define card_run float32_parts_card_run
 
 #include "engine/float32.c"
+#include "engine/float32_card.c"
 
 #if defined(__x86_64__)
 #include <immintrin.h>
@@ -36,6 +48,8 @@
 
 #include "base/bytes.h"
 #include "crypto/keccak.h"
+#include "engine/cuda/ptx.h"
+#include "engine/vulkan/spirv.h"
 #include "test/check.h"
 #include "test/float32/vectors.h"
 #include "test/suites.h"
@@ -986,6 +1000,209 @@ static void test_root_of(void)
 #endif
 }
 
+// The card.
+
+// What a function of float32_card.c asked of a card, and what the card is
+// to answer.
+static struct {
+    size_t calls;
+    struct card *card;
+    const struct card_program *program;
+    const char *entry;
+    size_t blocks;
+    size_t threads;
+    uint64_t parameters[CARD_PARAMETERS];
+    size_t count;
+    bool answer;
+} asked;
+
+bool card_run(struct card *card, const struct card_program *program, const char *entry,
+              size_t blocks, size_t threads, const uint64_t *parameters, size_t count)
+{
+    assert(count <= CARD_PARAMETERS);
+    asked.calls++;
+    asked.card = card;
+    asked.program = program;
+    asked.entry = entry;
+    asked.blocks = blocks;
+    asked.threads = threads;
+    asked.count = count;
+    memset(asked.parameters, 0x5c, sizeof asked.parameters);
+    memcpy(asked.parameters, parameters, count * sizeof parameters[0]);
+    return asked.answer;
+}
+
+// The entries of the program are the same on every machine, whatever
+// compiled this file: so many steps for so many parameters as the program
+// describes them, and what each kind of card is given of that, which is
+// so many words of a module in SPIR-V and so many bytes of a text in PTX,
+// with this the SHAKE256 of the module as a file, its words in
+// little-endian order, and this that of the text.
+//
+// They are the modules that the validator of SPIRV-Tools accepted under
+// the rules of Vulkan 1.3 and the texts that the driver of the RTX 5090
+// translated, and what the cards were measured with. An entry that differs
+// from these is another program: it is validated and measured again
+// before its digests are written here.
+static void test_card_entries(void)
+{
+    static const struct {
+        const char *entry;
+        size_t steps;
+        size_t parameters;
+        size_t words;
+        const char *module;
+        size_t bytes;
+        const char *text;
+    } entries[] = {
+        {"float32_add", 120, 4, 991,
+         "d10172a00670a58232cd9f699fc9785c559ba88029f20873deb7df86ebed6eb9", 3820,
+         "e9bc82c9ef5538f59d603e1d612a2f469831364c32a4d1640824c41d35df227a"},
+        {"float32_square", 89, 3, 795,
+         "a70c3192fe5fc86071443310ad2e3e0607a5468a1e9be40ef8041c963bcac362", 2680,
+         "80e31f673c9daa7d4064bdd262634ada2a60d23ed02f1e18a9a762fcfac694a4"},
+        {"float32_square_back", 104, 4, 900,
+         "7939501c4ae4549f309022c7661e299c0495c358f62382d7fc50b486ee3807c9", 3174,
+         "468fdbb7327159284cf01ccf447b1d86705fa8897dd436dc4fa426e03f0b7b5f"},
+        {"float32_adam", 937, 9, 5290,
+         "ede0802c62cb149dc71ba068dbaeac311102413f98e24350083b46def9039fd9", 30179,
+         "d3f4908faa8d51e3ba2c1811a438961d083212b76b5c61788e885f31d2cbe772"},
+    };
+    static uint32_t words[CARD_SPIRV_WORDS];
+    static char text[CARD_PTX_BYTES];
+
+    for (size_t e = 0; e < COUNT(entries); e++) {
+        struct keccak sponge;
+        uint8_t expected[32];
+        uint8_t digest[32];
+        const struct card_code *const code =
+            card_code_take(&float32_card_program, entries[e].entry, FLOAT32_CARD_THREADS);
+        const size_t count = card_spirv(words, code);
+        const size_t bytes = card_ptx(text, code);
+
+        CHECK(code->count == entries[e].steps && code->parameters == entries[e].parameters);
+        card_code_give();
+        CHECK(count == entries[e].words && bytes == entries[e].bytes);
+        shake256_init(&sponge);
+        for (size_t i = 0; i < count; i++) {
+            uint8_t word[4];
+
+            store32_le(word, words[i]);
+            keccak_absorb(&sponge, word, sizeof word);
+        }
+        keccak_squeeze(&sponge, digest, sizeof digest);
+        CHECK(unhex(expected, sizeof expected, entries[e].module) == sizeof expected);
+        CHECK_BYTES(digest, expected, sizeof digest);
+        shake256(digest, sizeof digest, (const uint8_t *)text, bytes);
+        CHECK(unhex(expected, sizeof expected, entries[e].text) == sizeof expected);
+        CHECK_BYTES(digest, expected, sizeof digest);
+    }
+}
+
+// What the program does not describe: an entry of another name, and blocks
+// of other threads than every card has.
+struct built {
+    const char *entry;
+    size_t threads;
+};
+
+static void run_built(void *argument)
+{
+    const struct built *const built = argument;
+
+    if (card_code_take(&float32_card_program, built->entry, built->threads) == nullptr) {
+        abort();
+    }
+    card_code_give();
+}
+
+static void test_card_built(void)
+{
+    static const struct {
+        struct built built;
+        bool refused;
+    } cases[] = {
+        {{"float32_add", 128}, false},        {{"float32_square", 128}, false},
+        {{"float32_square_back", 128}, false}, {{"float32_adam", 128}, false},
+        {{"float32_add", 127}, true},          {{"float32_add", 129}, true},
+        {{"float32_adam", 64}, true},          {{"float32_adam", 256}, true},
+        {{"float32_other", 128}, true},        {{"float32_ada", 128}, true},
+        {{"float32_adams", 128}, true},
+    };
+
+    CHECK(FLOAT32_CARD_THREADS == 128);
+    for (size_t c = 0; c < COUNT(cases); c++) {
+        struct built built = cases[c].built;
+
+        CHECK(check_aborts(run_built, &built) == cases[c].refused);
+    }
+}
+
+// What a function asks of a card: one run of its entry, in as many blocks
+// of 128 threads as have a thread for every float, with the number of the
+// floats, the addresses of its arrays in the order in which it takes
+// them, and for a step its four numbers as the bits of their floats. It
+// returns what the card answers. For no floats it asks nothing, and
+// returns whether the card is good.
+static void test_card_asked(void)
+{
+    static const size_t counts[] = {1, 2, 127, 128, 129, 1000, 65536, (size_t)1 << 32};
+    static const char *const entries[4] = {"float32_add", "float32_square",
+                                           "float32_square_back", "float32_adam"};
+    static const size_t arrays[4] = {3, 2, 3, 4};
+    // The four numbers of a step, of which no two are alike in any byte.
+    static const uint32_t of_step[4] = {0x3a83126f, 0xbdcccccd, 0x7f800001, 0x2b8cbc5a};
+    struct card card = {.kind = CARD_SPIRV, .threads = CARD_THREADS};
+
+    for (int function = 0; function < 4; function++) {
+        for (size_t c = 0; c <= COUNT(counts); c++) {
+            const size_t count = c < COUNT(counts) ? counts[c] : 0;
+            struct card_memory of[4];
+            bool answered;
+
+            for (size_t i = 0; i < 4; i++) {
+                of[i] = (struct card_memory){(UINT64_C(0x123456789a) + i) << 36,
+                                             count * sizeof(float)};
+            }
+            for (int answer = 0; answer < 2; answer++) {
+                memset(&asked, 0, sizeof asked);
+                asked.answer = answer != 0;
+                card.failure = count == 0 && answer == 0 ? 7 : 0;
+                if (function == 0) {
+                    answered = float32_card_add(&card, of[0], of[1], of[2], count);
+                } else if (function == 1) {
+                    answered = float32_card_square(&card, of[0], of[1], count);
+                } else if (function == 2) {
+                    answered = float32_card_square_back(&card, of[0], of[1], of[2], count);
+                } else {
+                    answered = float32_card_adam(&card, of[0], of[1], of[2], of[3], count,
+                                                 float_of(of_step[0]), float_of(of_step[1]),
+                                                 float_of(of_step[2]), float_of(of_step[3]));
+                }
+                CHECK(answered == (answer != 0));
+                if (count == 0) {
+                    CHECK(asked.calls == 0);
+                    continue;
+                }
+                CHECK(asked.calls == 1 && asked.card == &card &&
+                      asked.program == &float32_card_program &&
+                      strcmp(asked.entry, entries[function]) == 0);
+                CHECK(asked.blocks == (count + 127) / 128 && asked.threads == 128);
+                CHECK(asked.count == 1 + arrays[function] + (function == 3 ? 4 : 0));
+                bool right = asked.parameters[0] == count;
+
+                for (size_t i = 0; i < arrays[function]; i++) {
+                    right &= asked.parameters[1 + i] == of[i].address;
+                }
+                for (size_t i = 0; i < 4 && function == 3; i++) {
+                    right &= asked.parameters[5 + i] == of_step[i];
+                }
+                CHECK(right);
+            }
+        }
+    }
+}
+
 void test_float32_parts(void)
 {
     test_tables();
@@ -1003,4 +1220,7 @@ void test_float32_parts(void)
     test_minus();
     test_quotient();
     test_root_of();
+    test_card_entries();
+    test_card_built();
+    test_card_asked();
 }
