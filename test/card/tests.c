@@ -36,7 +36,7 @@ enum : size_t {
     ROW = 65535,
     MANY = 2 * ROW + 3,
     // What every thread of the entry "operations" computes.
-    RESULTS = 32,
+    RESULTS = 36,
 };
 
 enum : uint64_t { UNWRITTEN = 0x5c5c5c5c5c5c5c5c };
@@ -319,7 +319,8 @@ static void build_operations(struct card_code *code, size_t threads)
     results[4] = two(code, CARD_OP_U_MOD, CARD_WIDE, a, odd);
     results[5] = two(code, CARD_OP_SHIFT_RIGHT_LOGICAL, CARD_WIDE, a, by);
     results[6] = two(code, CARD_OP_SHIFT_RIGHT_ARITHMETIC, CARD_WIDE, a, by);
-    results[7] = two(code, CARD_OP_SHIFT_LEFT_LOGICAL, CARD_WIDE, a, by);
+    // By a number of bits that is itself a wide number.
+    results[7] = two(code, CARD_OP_SHIFT_LEFT_LOGICAL, CARD_WIDE, a, widened(code, by));
     results[8] = two(code, CARD_OP_BITWISE_OR, CARD_WIDE, a, b);
     results[9] = two(code, CARD_OP_BITWISE_XOR, CARD_WIDE, a, b);
     results[10] = two(code, CARD_OP_BITWISE_AND, CARD_WIDE, a, b);
@@ -338,6 +339,19 @@ static void build_operations(struct card_code *code, size_t threads)
         flag(code, two(code, CARD_OP_LOGICAL_AND, CARD_BOOL, less, less_word), 5));
     results[13] = either(code, results[13],
                          flag(code, one(code, CARD_OP_LOGICAL_NOT, CARD_BOOL, less), 6));
+    // One of two values that are true or false, chosen by a third; and
+    // the other of them from a variable that is set anew under a
+    // condition.
+    const uint32_t kept = card_code_variable(code, CARD_BOOL);
+
+    results[13] = either(
+        code, results[13],
+        flag(code, three(code, CARD_OP_SELECT, CARD_BOOL, less_word, less, greater), 7));
+    card_code_set(code, kept, less);
+    card_code_if(code, less_word);
+    card_code_set(code, kept, greater);
+    card_code_end(code);
+    results[13] = either(code, results[13], flag(code, card_code_get(code, CARD_BOOL, kept), 8));
     results[14] = widened(code, two(code, CARD_OP_I_ADD, CARD_WORD, p, q));
     results[15] = widened(code, two(code, CARD_OP_I_SUB, CARD_WORD, p, q));
     results[16] = widened(code, two(code, CARD_OP_I_MUL, CARD_WORD, p, q));
@@ -366,6 +380,16 @@ static void build_operations(struct card_code *code, size_t threads)
                              two(code, CARD_OP_I_ADD, CARD_WIDE,
                                  two(code, CARD_OP_I_MUL, CARD_WIDE, index, wide(code, 4)),
                                  wide(code, 1))));
+    // Numbers that a module declares with their highest bit set, and a
+    // word that is shifted by a wide number of bits.
+    results[32] = two(code, CARD_OP_BITWISE_XOR, CARD_WIDE, a,
+                      wide(code, UINT64_C(0x8000000000000001)));
+    results[33] = two(code, CARD_OP_I_ADD, CARD_WIDE, a, wide(code, UINT64_MAX));
+    results[34] = widened(
+        code, two(code, CARD_OP_BITWISE_XOR, CARD_WORD,
+                  two(code, CARD_OP_SHIFT_RIGHT_LOGICAL, CARD_WORD, p, widened(code, by_word)),
+                  word(code, 0x80000001)));
+    results[35] = widened(code, two(code, CARD_OP_I_ADD, CARD_WORD, p, word(code, UINT32_MAX)));
 
     const uint32_t first = two(code, CARD_OP_I_MUL, CARD_WIDE, index, wide(code, RESULTS));
 
@@ -433,7 +457,8 @@ static uint64_t operation(size_t r, uint64_t a, uint64_t b)
     case 13:
         return (uint64_t)(a == b) | (uint64_t)(a != b) << 1 | (uint64_t)(a < b) << 2 |
                (uint64_t)(a > b) << 3 | (uint64_t)(a < b || p < q) << 4 |
-               (uint64_t)(a < b && p < q) << 5 | (uint64_t)!(a < b) << 6;
+               (uint64_t)(a < b && p < q) << 5 | (uint64_t)!(a < b) << 6 |
+               (uint64_t)(p < q ? a < b : a > b) << 7 | (uint64_t)(p < q ? a > b : a < b) << 8;
     case 14:
         return (uint32_t)(p + q);
     case 15:
@@ -469,8 +494,16 @@ static uint64_t operation(size_t r, uint64_t a, uint64_t b)
         return p < q ? p : q;
     case 30:
         return (uint64_t)top_q << 32 | p;
-    default:
+    case 31:
         return a >> 32;
+    case 32:
+        return a ^ UINT64_C(0x8000000000000001);
+    case 33:
+        return a + UINT64_MAX;
+    case 34:
+        return (p >> by_word) ^ 0x80000001;
+    default:
+        return (uint32_t)(p + UINT32_MAX);
     }
 }
 
@@ -502,7 +535,8 @@ static void build_shared(struct card_code *code, size_t threads)
                       two(code, CARD_OP_I_MUL, CARD_WORD, card_code_block(code), word(code, 7)),
                       thread));
     card_code_set(code, round, word(code, 0));
-    card_code_shared_store(code, second, thread,
+    // At an index that is a wide number.
+    card_code_shared_store(code, second, widened(code, thread),
                            two(code, CARD_OP_BITWISE_XOR, CARD_WORD, thread, word(code, 0x5a5a)));
     card_code_loop(code);
     card_code_while(code, two(code, CARD_OP_U_LESS_THAN, CARD_BOOL,
@@ -665,6 +699,10 @@ static void build_far(struct card_code *code, size_t threads)
 
 static void build_built(struct card_code *code, const char *entry, size_t threads)
 {
+    // An entry that does nothing, and takes no parameter.
+    if (strcmp(entry, "idle") == 0) {
+        return;
+    }
     if (strcmp(entry, "operations") == 0) {
         build_operations(code, threads);
     } else if (strcmp(entry, "shared") == 0) {
@@ -677,7 +715,8 @@ static void build_built(struct card_code *code, const char *entry, size_t thread
     }
 }
 
-// A program that is in SPIR-V alone.
+// A program that is written once, for both kinds of card: it has no text
+// in PTX of its own.
 static const struct card_program built = {.spirv = build_built};
 
 static uint64_t numbers[NUMBERS + GUARD];
@@ -1126,9 +1165,10 @@ static void test_failure(size_t index, struct card *beside)
     }
 }
 
-// The entries that are in SPIR-V alone, on a card of that kind: every
-// operation gives what it gives on the processor, whatever the numbers,
-// and so do the words that a block shares and the loops.
+// The entries that are built, on a card of either kind, which is given
+// their words or a text in PTX that says the same: every operation gives
+// what it gives on the processor, whatever the numbers, and so do the
+// words that a block shares and the loops.
 static void test_built(struct card *card)
 {
     enum : size_t { PAIRS = NUMBERS };
@@ -1170,8 +1210,10 @@ static void test_built(struct card *card)
         in[2 * i + 1] = pair[1];
     }
     static_assert(COUNT(edges) * COUNT(edges) < PAIRS);
-    CHECK(card_allocate(card, &given, sizeof in));
-    CHECK(card_allocate(card, &out, sizeof results));
+    if (!card_allocate(card, &given, sizeof in) || !card_allocate(card, &out, sizeof results)) {
+        CHECK(false);
+        return;
+    }
     CHECK(card_write(card, given, in, sizeof in));
     for (size_t shape = 0; shape < COUNT(shapes); shape++) {
         const size_t threads = shapes[shape][1] != 0 ? shapes[shape][1] : most;
@@ -1208,7 +1250,11 @@ static void test_built(struct card *card)
     // all.
     static const size_t blocks[][3] = {{5, 128, 6}, {1, 0, 9}, {9, 33, 4}, {3, 128, 0}, {7, 1, 3}};
 
-    CHECK(card_allocate(card, &out, sizeof numbers));
+    // A card that has failed over the entry above has no memory to give.
+    if (!card_allocate(card, &out, sizeof numbers)) {
+        CHECK(false);
+        return;
+    }
     for (size_t c = 0; c < COUNT(blocks); c++) {
         const size_t threads = blocks[c][1] != 0 ? blocks[c][1] : most;
         const uint64_t parameters[2] = {out.address, blocks[c][2]};
@@ -1236,6 +1282,8 @@ static void test_built(struct card *card)
         CHECK(numbers_are(card, out));
     }
     card_free(card, out);
+    // An entry without parameters.
+    CHECK(card_run(card, &built, "idle", 3, most, nullptr, 0) && card_wait(card));
     CHECK(card->failure == 0);
 }
 
@@ -1333,10 +1381,8 @@ static void test_card_at(size_t index, bool strict)
         CHECK(false);
         return;
     }
-    if (card.kind == CARD_SPIRV) {
-        test_built(&card);
-        test_far(&card);
-    }
+    test_built(&card);
+    test_far(&card);
     card_close(&card);
 }
 

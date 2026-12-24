@@ -27,13 +27,17 @@
 // cards are first counted. Nothing of them is needed to build this code,
 // and a machine without them has no cards.
 //
-// A program is what a module has for the cards, in one form for each kind
-// that it runs on. The form in PTX is text, which the driver translates.
-// The form in SPIR-V is a function of the module that builds an entry from
-// the operations of vulkan/spirv.h. Either is made ready when an entry is
-// first run on a card, and kept. A program is told from another by its
-// address, and an entry of it by its name: the program and the name stay
-// where they are, and as they are, while a card that ran them is open.
+// A program is what a module has for the cards. It is written once, as a
+// function of the module that builds an entry from the operations of
+// vulkan/spirv.h: a card of the SPIR-V kind is given the words that the
+// function builds, and a card of the PTX kind a text that says the same,
+// instruction for instruction (cuda/ptx.h). Beside the function a program
+// may have a text in PTX of its own, for what PTX alone reaches, the
+// tensor cores: a card of the PTX kind then runs that text. Either is made
+// ready when an entry is first run on a card, and kept. A program is told
+// from another by its address, and an entry of it by its name: the program
+// and the name stay where they are, and as they are, while a card that ran
+// them is open.
 //
 // A card fails when its driver reports what the caller could not have
 // avoided: a program that it does not translate, a fault of the card. A
@@ -97,10 +101,13 @@ struct card_code;
 
 // A program.
 struct card_program {
-    // The text of the program in PTX, or null.
+    // The text of the program in PTX, or null. A card of the PTX kind runs
+    // the text where there is one, and what the function builds where
+    // there is none.
     const char *ptx;
     // Builds the entry of the given name in SPIR-V, for blocks of so many
-    // threads, or null. It knows every name that it is asked for.
+    // threads, or null: then the program is for the cards of the PTX kind
+    // alone. It knows every name that it is asked for.
     void (*spirv)(struct card_code *code, const char *entry, size_t threads);
 };
 
@@ -220,11 +227,10 @@ void card_free(struct card *card, struct card_memory memory);
 [[nodiscard]] bool card_read(struct card *card, void *to, struct card_memory from,
                              size_t bytes);
 
-// Starts an entry of a program, which has a form for the kind of the card:
-// `blocks` blocks of `threads` threads each, up to CARD_BLOCKS and the
-// threads of the card. Every parameter of an entry is 64 bits wide, and
-// `count` is the number of them that the entry declares, CARD_PARAMETERS
-// at most.
+// Starts an entry of a program that the kind of the card can run: `blocks`
+// blocks of `threads` threads each, up to CARD_BLOCKS and the threads of
+// the card. Every parameter of an entry is 64 bits wide, and `count` is
+// the number of them that the entry declares, CARD_PARAMETERS at most.
 //
 // The call does not wait for the program to end, though on a card of the
 // SPIR-V kind it waits for those before it when CARD_RUNS of them may be

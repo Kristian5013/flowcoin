@@ -10,7 +10,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// An entry in SPIR-V.
+// An entry in SPIR-V. A card of the SPIR-V kind runs its words, and a card
+// of the PTX kind what cuda/ptx.h makes of them.
 //
 // The function of a program that builds an entry calls the functions below,
 // each of which adds to the entry what it is named for, in the order of

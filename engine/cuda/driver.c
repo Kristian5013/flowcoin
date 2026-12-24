@@ -4,6 +4,7 @@
 
 #include "engine/card_backend.h"
 #include "engine/cuda/api.h"
+#include "engine/cuda/ptx.h"
 
 #include <assert.h>
 
@@ -158,9 +159,11 @@ static bool card_cuda_read(struct card *card, void *to, struct card_memory from,
     return card_cuda_leave(card);
 }
 
-// Makes an entry of a program ready: the driver translates the program
-// unless the card has an entry of it already. Null if the card fails over
-// it.
+// Makes an entry of a program ready. The driver translates the text of
+// the program unless the card has an entry of it already. A program
+// without a text is built, and the driver translates what the entry that
+// its function builds becomes in PTX: a text for each entry. Null if the
+// card fails over it.
 static void *card_cuda_prepare(struct card *card, const struct card_program *program,
                                const char *name, size_t threads, size_t parameters)
 {
@@ -168,15 +171,30 @@ static void *card_cuda_prepare(struct card *card, const struct card_program *pro
     void *function;
     size_t count;
 
-    assert(program->ptx != nullptr);
-    for (size_t i = 0; i < card->entries_count; i++) {
-        if (card->entries[i].program == program) {
-            module = card->entries[i].module;
+    if (program->ptx == nullptr) {
+        // One entry is built at a time, and that long the text is the
+        // builder's as well.
+        static char text[CARD_PTX_BYTES];
+        const struct card_module built = card_module_take(program, name, threads);
+
+        assert(built.parameters == parameters);
+        card_ptx(text, &built, name);
+        const int answer = card_cuda.module_load(&module, text, 0, nullptr, nullptr);
+
+        card_module_give();
+        if (!card_check(card, answer)) {
+            return nullptr;
         }
-    }
-    if (module == nullptr &&
-        !card_check(card, card_cuda.module_load(&module, program->ptx, 0, nullptr, nullptr))) {
-        return nullptr;
+    } else {
+        for (size_t i = 0; i < card->entries_count; i++) {
+            if (card->entries[i].program == program) {
+                module = card->entries[i].module;
+            }
+        }
+        if (module == nullptr &&
+            !card_check(card, card_cuda.module_load(&module, program->ptx, 0, nullptr, nullptr))) {
+            return nullptr;
+        }
     }
     if (!card_check(card, card_cuda.module_function(&function, module, name)) ||
         !card_check(card, card_cuda.function_parameters(function, &count))) {

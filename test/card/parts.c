@@ -40,6 +40,7 @@ static void *library_function(void *library, const char *name);
 #define card_module_take card_parts_module_take
 #define card_module_give card_parts_module_give
 #define card_words card_parts_words
+#define card_ptx card_parts_ptx
 #define card_code_number card_parts_code_number
 #define card_code_do card_parts_code_do
 #define card_code_dot card_parts_code_dot
@@ -63,6 +64,7 @@ static void *library_function(void *library, const char *name);
 
 #include "engine/card.c"
 #include "engine/cuda/driver.c"
+#include "engine/cuda/ptx.c"
 #include "engine/vulkan/driver.c"
 #include "engine/vulkan/spirv.c"
 
@@ -191,6 +193,8 @@ static struct {
     size_t made;
     void *destroyed;
     const void *image;
+    size_t image_bytes;
+    uint8_t image_digest[DIGEST_LEN];
     unsigned options;
     int *option_names;
     void **option_values;
@@ -396,7 +400,11 @@ static int fake_module_load(void **module, const void *image, unsigned options, 
 
     if (answer == 0) {
         assert(driver.loaded < MODULES);
+        // The text is noted by its digest: whoever gave it may write
+        // another where it lies.
         driver.image = image;
+        driver.image_bytes = strlen(image);
+        shake256(driver.image_digest, sizeof driver.image_digest, image, driver.image_bytes);
         driver.options = options;
         driver.option_names = names;
         driver.option_values = values;
@@ -1800,6 +1808,27 @@ static struct {
     size_t threads;
 } built;
 
+// The operations on two numbers, and the comparisons.
+static const enum card_op of_numbers[] = {
+    CARD_OP_I_ADD,
+    CARD_OP_I_SUB,
+    CARD_OP_I_MUL,
+    CARD_OP_U_DIV,
+    CARD_OP_U_MOD,
+    CARD_OP_SHIFT_RIGHT_LOGICAL,
+    CARD_OP_SHIFT_RIGHT_ARITHMETIC,
+    CARD_OP_SHIFT_LEFT_LOGICAL,
+    CARD_OP_BITWISE_OR,
+    CARD_OP_BITWISE_XOR,
+    CARD_OP_BITWISE_AND,
+};
+static const enum card_op compared[] = {
+    CARD_OP_I_EQUAL,
+    CARD_OP_I_NOT_EQUAL,
+    CARD_OP_U_GREATER_THAN,
+    CARD_OP_U_LESS_THAN,
+};
+
 // An entry with every instruction that an entry is built of.
 static void build_every(struct card_code *code)
 {
@@ -1827,30 +1856,11 @@ static void build_every(struct card_code *code)
     // The operations on two words, each on what the one before made, then
     // the comparisons of that with another word, joined in turn by the two
     // operations on what is true or false, and the two ways to widen it.
-    static const enum card_op of_words[] = {
-        CARD_OP_I_ADD,
-        CARD_OP_I_SUB,
-        CARD_OP_I_MUL,
-        CARD_OP_U_DIV,
-        CARD_OP_U_MOD,
-        CARD_OP_SHIFT_RIGHT_LOGICAL,
-        CARD_OP_SHIFT_RIGHT_ARITHMETIC,
-        CARD_OP_SHIFT_LEFT_LOGICAL,
-        CARD_OP_BITWISE_OR,
-        CARD_OP_BITWISE_XOR,
-        CARD_OP_BITWISE_AND,
-    };
-    static const enum card_op compared[] = {
-        CARD_OP_I_EQUAL,
-        CARD_OP_I_NOT_EQUAL,
-        CARD_OP_U_GREATER_THAN,
-        CARD_OP_U_LESS_THAN,
-    };
     uint32_t made = thread;
     uint32_t either = less;
 
-    for (size_t i = 0; i < COUNT(of_words); i++) {
-        made = card_code_do(code, of_words[i], CARD_WORD, (const uint32_t[]){made, five}, 2);
+    for (size_t i = 0; i < COUNT(of_numbers); i++) {
+        made = card_code_do(code, of_numbers[i], CARD_WORD, (const uint32_t[]){made, five}, 2);
     }
     for (size_t i = 0; i < COUNT(compared); i++) {
         const uint32_t one = card_code_do(code, compared[i], CARD_BOOL,
@@ -1892,6 +1902,63 @@ static void build_every(struct card_code *code)
                     card_code_do(code, CARD_OP_I_ADD, CARD_WIDE,
                                  (const uint32_t[]){card_code_get(code, CARD_WIDE, wide), low},
                                  2));
+}
+
+// An entry with the forms that `every` has not, each of which is another
+// text in PTX: the operations and the comparisons on wide numbers, a wide
+// number made narrower in the two ways, a choice between two values that
+// are true or false and one between two wide numbers, shifts by a wide
+// number of bits, numbers with their highest bit set, and a shared word
+// at an index that is a wide number.
+static void build_forms(struct card_code *code)
+{
+    static const enum card_op shifts[] = {
+        CARD_OP_SHIFT_RIGHT_LOGICAL,
+        CARD_OP_SHIFT_RIGHT_ARITHMETIC,
+        CARD_OP_SHIFT_LEFT_LOGICAL,
+    };
+    const uint32_t out = card_code_parameter(code, 0);
+    const uint32_t x = card_code_parameter(code, 1);
+    const uint32_t three = card_code_number(code, CARD_WIDE, 3);
+    const uint32_t top = card_code_number(code, CARD_WIDE, UINT64_C(0x8000000000000001));
+    const uint32_t all = card_code_number(code, CARD_WIDE, UINT64_MAX);
+    const uint32_t none = card_code_number(code, CARD_WIDE, 0);
+    const uint32_t top_word = card_code_number(code, CARD_WORD, 0x80000001);
+    const uint32_t shared = card_code_shared(code, 8);
+    uint32_t made = x;
+
+    for (size_t i = 0; i < COUNT(of_numbers); i++) {
+        made = card_code_do(code, of_numbers[i], CARD_WIDE, (const uint32_t[]){made, three}, 2);
+    }
+    const uint32_t narrow = card_code_do(code, CARD_OP_U_CONVERT, CARD_WORD, &made, 1);
+    const uint32_t narrow_signed = card_code_do(code, CARD_OP_S_CONVERT, CARD_WORD, &made, 1);
+    const uint32_t less = card_code_do(code, CARD_OP_U_LESS_THAN, CARD_BOOL,
+                                       (const uint32_t[]){narrow, top_word}, 2);
+    uint32_t either = card_code_do(code, CARD_OP_LOGICAL_NOT, CARD_BOOL, &less, 1);
+
+    for (size_t i = 0; i < COUNT(compared); i++) {
+        const uint32_t one = card_code_do(code, compared[i], CARD_BOOL,
+                                          (const uint32_t[]){made, i % 2 == 0 ? top : all}, 2);
+
+        either = card_code_do(code, CARD_OP_SELECT, CARD_BOOL,
+                              (const uint32_t[]){one, either, less}, 3);
+    }
+    uint32_t shifted = card_code_do(code, CARD_OP_SELECT, CARD_WIDE,
+                                    (const uint32_t[]){either, made, none}, 3);
+    uint32_t shifted_word = narrow;
+
+    for (size_t i = 0; i < COUNT(shifts); i++) {
+        shifted = card_code_do(code, shifts[i], CARD_WIDE, (const uint32_t[]){shifted, three}, 2);
+        shifted_word = card_code_do(code, shifts[i], CARD_WORD,
+                                    (const uint32_t[]){shifted_word, three}, 2);
+    }
+    card_code_shared_store(code, shared, three, shifted_word);
+    const uint32_t back = card_code_shared_load(code, shared, three);
+
+    card_code_store(code, CARD_WORD, out, none,
+                    card_code_do(code, CARD_OP_I_ADD, CARD_WORD,
+                                 (const uint32_t[]){back, narrow_signed}, 2));
+    card_code_store(code, CARD_WIDE, out, three, shifted);
 }
 
 // Declares numbers, each in five words or in four, until the part of an
@@ -1937,6 +2004,8 @@ static void build(struct card_code *code, const char *entry, size_t threads)
     built.threads = threads;
     if (strcmp(entry, "every") == 0) {
         build_every(code);
+    } else if (strcmp(entry, "forms") == 0) {
+        build_forms(code);
     } else if (strcmp(entry, "most") == 0) {
         build_most(code);
     } else if (strcmp(entry, "three") == 0) {
@@ -2400,6 +2469,359 @@ static void test_misused(void)
         }
     }
     CHECK(COUNT(cases) == 61);
+}
+
+// The text in PTX of the entry that does nothing, in blocks of seven
+// threads: what every text begins with, a register of each kind for each
+// number of the module, the few that the instructions share, and the
+// place where the entry starts.
+static const char text_none[] =
+    ".version 8.8\n"
+    ".target sm_120a\n"
+    ".address_size 64\n"
+    ".visible .entry none()\n"
+    "{\n"
+    ".reg .pred %p<29>;\n"
+    ".reg .b32 %w<29>;\n"
+    ".reg .b64 %d<29>;\n"
+    ".reg .pred %pt, %pu;\n"
+    ".reg .b32 %wt, %wu;\n"
+    ".reg .b64 %da, %db;\n"
+    "L28:\n"
+    "ret;\n"
+    "}\n";
+
+// The texts of the entries, which the driver of the RTX 5090 translates,
+// each by the number of its bytes and their digest: an instruction that
+// changes is to be seen. What they are made of runs on the cards in
+// tests.c, where a card of the PTX kind is given such texts.
+static const struct {
+    const char *entry;
+    size_t threads;
+    size_t bytes;
+    const char *digest;
+} texts[] = {
+    {"none", 7, 199, "66de021b70fb9efd25859ebe46787863b3cd0b0ef51b34a68d49b3cde0821b3e"},
+    {"three", 1024, 480, "9d95924ef1db162bd2a6b51f3ef5443e1857992bb5877320727e64743d49af81"},
+    {"sixteen", 1, 507, "8ee7fa082d42f72250a7285a29e453eaf4adae96e61ad9f51c3463e133841c3a"},
+    {"every", 96, 2930, "febd20be01034a18a0a26a4d2ada3d017e718b62b8649187b99170baea719f43"},
+    {"forms", 64, 2183, "eaca1807239b0d3780d17daeedf31653d205367798250540445e32422c4d85ac"},
+    {"most", 1, 209262, "fe1869a1cc1f399e587fc3ae06995ce84e445c1b814fb15455ae7271fcd18c35"},
+};
+
+// The digest of a text.
+static void digest_of(uint8_t *digest, const char *bytes, size_t count)
+{
+    shake256(digest, DIGEST_LEN, (const uint8_t *)bytes, count);
+}
+
+// The module before the next one had a number for every number that a
+// module gives out, a word with a register: the next knows nothing of
+// that.
+static void forget_numbers(void)
+{
+    for (size_t id = 0; id < CARD_WORDS; id++) {
+        card_ptx_ids[id] = (struct card_ptx_id){CARD_PTX_NUMBER, CARD_WORD, 5, 0};
+    }
+}
+
+// What a text is written with: each mark of card_ptx_write() by itself.
+static void test_ptx_marks(void)
+{
+    static const char expected[] =
+        "0 9 10 4294967295|0x0 0xf 0x10 0x123456789abcdef0 0x8000000000000000 "
+        "0xffffffffffffffff|32 64|%p7 %w12345 %d32767|as it is, and $ no mark";
+    char written[2 * sizeof expected];
+    struct card_ptx ptx = {.bytes = written, .bound = 32768};
+
+    memset(written, 0x5c, sizeof written);
+    forget_numbers();
+    card_ptx_ids[7] = (struct card_ptx_id){.kind = CARD_PTX_LOCAL, .type = CARD_BOOL};
+    card_ptx_ids[12345] = (struct card_ptx_id){.kind = CARD_PTX_VALUE, .type = CARD_WORD};
+    card_ptx_ids[32767] = (struct card_ptx_id){.kind = CARD_PTX_NUMBER, .type = CARD_WIDE};
+    card_ptx_write(&ptx, "$n $n $n $n|", 0u, 9u, 10u, UINT32_MAX);
+    card_ptx_write(&ptx, "$x $x $x $x $x $x|", UINT64_C(0), UINT64_C(15), UINT64_C(16),
+                   UINT64_C(0x123456789abcdef0), UINT64_C(1) << 63, UINT64_MAX);
+    card_ptx_write(&ptx, "$b $b|", CARD_WORD, CARD_WIDE);
+    card_ptx_write(&ptx, "$r $r $r|", 7u, 12345u, 32767u);
+    card_ptx_write(&ptx, "as it is, and $s", "$ no mark");
+    CHECK(ptx.count == sizeof expected - 1 && memcmp(written, expected, ptx.count) == 0);
+    CHECK(all_bytes((const uint8_t *)written + ptx.count, sizeof written - ptx.count, 0x5c));
+}
+
+// An entry in PTX. The text is as many bytes as card_ptx() returns, with
+// a zero after them and nothing written behind that; it has less than 19
+// bytes for each word of its module, beside what it begins with, which is
+// what ptx.h takes the room of a text from.
+static void test_ptx(void)
+{
+    enum : size_t { BEHIND = 64 };
+    static char written[CARD_PTX_BYTES + BEHIND];
+    struct card_code *const code = &card_code_built;
+
+    for (size_t c = 0; c < COUNT(texts); c++) {
+        uint8_t digest[DIGEST_LEN];
+        uint8_t expected[DIGEST_LEN];
+
+        memset(written, 0x5c, texts[c].bytes + 1 + BEHIND);
+        forget_numbers();
+        card_code_begin(code, texts[c].threads);
+        build(code, texts[c].entry, texts[c].threads);
+        const struct card_module module = {code->words, card_code_finish(code),
+                                           code->parameters};
+        const size_t bytes = card_ptx(written, &module, texts[c].entry);
+
+        CHECK(bytes == texts[c].bytes && written[bytes] == 0 && strlen(written) == bytes);
+        CHECK(all_bytes((const uint8_t *)written + bytes + 1, BEHIND, 0x5c));
+        CHECK(bytes < 19 * module.count + 500 + strlen(texts[c].entry));
+        digest_of(digest, written, bytes);
+        CHECK(unhex(expected, sizeof expected, texts[c].digest) == sizeof expected);
+        CHECK_BYTES(digest, expected, sizeof digest);
+        if (c == 0) {
+            CHECK(bytes == sizeof text_none - 1 && memcmp(written, text_none, bytes) == 0);
+        }
+    }
+    static_assert(19 * CARD_WORDS + 500 + 400000 < CARD_PTX_BYTES);
+}
+
+// What card_ptx() refuses: a module that spirv.c does not build. Each case
+// is an entry with one thing in it that an entry has not, or with the
+// thing nearest to it that an entry may have.
+enum {
+    PTX_SHORT,
+    PTX_BOUND,
+    PTX_LENGTH,
+    PTX_NUMBER,
+    PTX_REGISTER,
+    PTX_TRUTH,
+    PTX_TOLD,
+    PTX_VARIABLE,
+    PTX_CHAIN,
+    PTX_EXTRACT,
+    PTX_LIBRARY,
+    PTX_OPERATION,
+    PTX_LOAD,
+    PTX_STORE,
+    PTX_ROOM,
+    PTX_MARK,
+};
+
+static void run_ptx(void *argument)
+{
+    enum : uint32_t { LATER = 0x7ffffff0 };
+    static char written[CARD_PTX_BYTES];
+    const struct misuse *const misuse = argument;
+    struct card_code *const code = &card_code_built;
+    struct card_ptx room = {.bytes = written, .count = CARD_PTX_BYTES - 1 - misuse->amount};
+
+    forget_numbers();
+    card_code_begin(code, 8);
+    const uint32_t zero = card_code_number(code, CARD_WORD, 0);
+    const uint32_t word = card_code_number(code, CARD_WORD, 1);
+    const uint32_t wide = card_code_number(code, CARD_WIDE, 4096);
+    const uint32_t wide_zero = card_code_number(code, CARD_WIDE, 0);
+    const uint32_t high = card_code_number(code, CARD_WIDE, UINT64_C(1) << 32);
+    const uint32_t truth = card_code_do(code, CARD_OP_I_EQUAL, CARD_BOOL,
+                                        (const uint32_t[]){word, word}, 2);
+    const uint32_t computed = card_code_do(code, CARD_OP_I_SUB, CARD_WORD,
+                                           (const uint32_t[]){word, word}, 2);
+    const uint32_t shared = card_code_shared(code, 4);
+    const uint32_t variable = card_code_variable(code, CARD_WORD);
+    const uint32_t memory = card_code_value(code, CARD_SPIRV_OP_CONVERT_U_TO_PTR,
+                                            code->memory[CARD_WORD], CARD_CODE_LIST(wide));
+    const uint32_t place = card_code_value(code, CARD_SPIRV_OP_LOAD, code->triple,
+                                           CARD_CODE_LIST(code->thread));
+    // No place, though its two halves are the numbers of shared words and
+    // of a word.
+    const uint32_t halves = card_code_number(code, CARD_WIDE, (uint64_t)word << 32 | shared);
+    // What an operation is given beside a word, and the two indexes of a
+    // chain into memory.
+    const uint32_t given[4] = {LATER, variable, shared, code->memory[CARD_WORD]};
+    const uint32_t indexes[7][2] = {{zero, zero},     {zero, wide_zero}, {zero, word},
+                                    {word, zero},     {zero, computed},  {zero, high},
+                                    {wide_zero, zero}};
+    size_t count;
+
+    switch (misuse->what) {
+    case PTX_NUMBER:
+    case PTX_REGISTER:
+        card_code_do(
+            code, CARD_OP_I_ADD, CARD_WORD,
+            (const uint32_t[]){word, given[misuse->what == PTX_NUMBER ? 0 : misuse->amount]}, 2);
+        break;
+    case PTX_TRUTH:
+        // A sum that is true or false, and a comparison of what is.
+        if (misuse->amount == 0) {
+            card_code_do(code, CARD_OP_I_ADD, CARD_WORD, (const uint32_t[]){word, word}, 2);
+        } else if (misuse->amount == 1) {
+            card_code_do(code, CARD_OP_I_ADD, CARD_BOOL, (const uint32_t[]){word, word}, 2);
+        } else {
+            card_code_do(code, CARD_OP_I_EQUAL, CARD_BOOL, (const uint32_t[]){truth, truth}, 2);
+        }
+        break;
+    case PTX_TOLD:
+        // A thread is told one more thing, by the given number of
+        // SPIR-V.
+        card_code_note(code, CARD_SPIRV_OP_DECORATE,
+                       CARD_CODE_LIST(variable, CARD_SPIRV_DECORATION_BUILT_IN,
+                                      (uint32_t)misuse->amount));
+        break;
+    case PTX_VARIABLE:
+        // A variable outside the function that lies where the given
+        // number of SPIR-V says, and that a thread is told nothing by.
+        card_code_global(code,
+                         card_code_type(code, CARD_SPIRV_OP_TYPE_POINTER,
+                                        CARD_CODE_LIST((uint32_t)misuse->amount, code->triple)),
+                         (uint32_t)misuse->amount);
+        break;
+    case PTX_CHAIN:
+        if (misuse->amount == 7) {
+            card_code_value(code, CARD_SPIRV_OP_ACCESS_CHAIN, code->number[CARD_WORD],
+                            CARD_CODE_LIST(memory, zero));
+        } else if (misuse->amount == 8) {
+            // Into what is no memory at an address.
+            card_code_value(code, CARD_SPIRV_OP_ACCESS_CHAIN, code->number[CARD_WORD],
+                            CARD_CODE_LIST(wide, zero, zero));
+        } else {
+            card_code_value(code, CARD_SPIRV_OP_ACCESS_CHAIN, code->number[CARD_WORD],
+                            CARD_CODE_LIST(memory, indexes[misuse->amount][0],
+                                           indexes[misuse->amount][1]));
+        }
+        break;
+    case PTX_EXTRACT:
+        // One of the three words of a place, the word after them, and a
+        // word of what is no place.
+        card_code_value(code, CARD_SPIRV_OP_COMPOSITE_EXTRACT, code->type[CARD_WORD],
+                        CARD_CODE_LIST(misuse->amount == 4 ? wide : place,
+                                       misuse->amount == 4 ? 0 : (uint32_t)misuse->amount));
+        break;
+    case PTX_LIBRARY:
+        card_code_value(code, CARD_SPIRV_OP_EXT_INST, code->type[CARD_WORD],
+                        CARD_CODE_LIST(code->library, (uint32_t)misuse->amount, word));
+        break;
+    case PTX_OPERATION:
+        card_code_value(code, (uint32_t)misuse->amount, code->type[CARD_WORD],
+                        CARD_CODE_LIST(word, word));
+        break;
+    case PTX_LOAD:
+        // From a variable, and from what is no place.
+        card_code_value(code, CARD_SPIRV_OP_LOAD, code->type[CARD_WORD],
+                        CARD_CODE_LIST(misuse->amount == 0 ? variable : halves));
+        break;
+    case PTX_STORE:
+        card_code_add(code, CARD_SPIRV_OP_STORE,
+                      CARD_CODE_LIST(misuse->amount == 0 ? variable : halves, word));
+        break;
+    case PTX_ROOM:
+        // Eight bytes where the text has room for so many and the zero
+        // after them.
+        card_ptx_bytes(&room, "12345678", 8);
+        return;
+    case PTX_MARK:
+        room.count = 0;
+        card_ptx_write(&room, misuse->amount == 0 ? "$s" : "$q", "a text");
+        return;
+    default:
+        break;
+    }
+    count = card_code_finish(code);
+    if (misuse->what == PTX_SHORT) {
+        count = misuse->amount;
+    } else if (misuse->what == PTX_BOUND) {
+        code->words[3] = (uint32_t)misuse->amount;
+    } else if (misuse->what == PTX_LENGTH) {
+        // In place of the last instruction of a module, which is one word,
+        // one that a text has nothing for, of the given length.
+        code->words[count - 1] = (uint32_t)misuse->amount << 16;
+    } else if (misuse->what == PTX_NUMBER) {
+        // The number that is asked for: so many below the first that the
+        // module has not given out.
+        for (size_t i = 5; i < count; i++) {
+            if (code->words[i] == LATER) {
+                code->words[i] = code->words[3] - (uint32_t)misuse->amount;
+            }
+        }
+    }
+    const struct card_module module = {code->words, count, code->parameters};
+
+    card_ptx(written, &module, "refused");
+}
+
+static void test_ptx_refused(void)
+{
+    static const struct {
+        struct misuse misuse;
+        bool refused;
+    } cases[] = {
+        {{PTX_SHORT, 5}, false},
+        {{PTX_SHORT, 4}, true},
+        {{PTX_BOUND, CARD_WORDS}, false},
+        {{PTX_BOUND, CARD_WORDS + 1}, true},
+        {{PTX_LENGTH, 1}, false},
+        {{PTX_LENGTH, 0}, true},
+        {{PTX_LENGTH, 2}, true},
+        // The last number that the module gives out is the sum itself.
+        {{PTX_NUMBER, 1}, false},
+        {{PTX_NUMBER, 0}, true},
+        {{PTX_REGISTER, 1}, false},
+        {{PTX_REGISTER, 2}, true},
+        {{PTX_REGISTER, 3}, true},
+        {{PTX_TRUTH, 0}, false},
+        {{PTX_TRUTH, 1}, true},
+        {{PTX_TRUTH, 2}, true},
+        {{PTX_TOLD, 26}, false},
+        {{PTX_TOLD, 27}, false},
+        {{PTX_TOLD, 25}, true},
+        {{PTX_TOLD, 28}, true},
+        {{PTX_VARIABLE, 9}, false},
+        {{PTX_VARIABLE, 1}, true},
+        {{PTX_VARIABLE, 2}, true},
+        {{PTX_CHAIN, 0}, false},
+        {{PTX_CHAIN, 1}, false},
+        {{PTX_CHAIN, 6}, false},
+        {{PTX_CHAIN, 2}, true},
+        {{PTX_CHAIN, 3}, true},
+        {{PTX_CHAIN, 4}, true},
+        {{PTX_CHAIN, 5}, true},
+        {{PTX_CHAIN, 7}, true},
+        {{PTX_CHAIN, 8}, true},
+        {{PTX_EXTRACT, 0}, false},
+        {{PTX_EXTRACT, 2}, false},
+        {{PTX_EXTRACT, 3}, true},
+        {{PTX_EXTRACT, 4}, true},
+        {{PTX_LIBRARY, 75}, false},
+        {{PTX_LIBRARY, 74}, true},
+        {{PTX_LIBRARY, 76}, true},
+        {{PTX_OPERATION, 199}, false},
+        {{PTX_OPERATION, 112}, false},
+        {{PTX_OPERATION, 200}, false},
+        {{PTX_OPERATION, 115}, true},
+        {{PTX_OPERATION, 129}, true},
+        {{PTX_LOAD, 0}, false},
+        {{PTX_LOAD, 1}, true},
+        {{PTX_STORE, 0}, false},
+        {{PTX_STORE, 1}, true},
+        {{PTX_ROOM, 8}, false},
+        {{PTX_ROOM, 7}, true},
+        {{PTX_MARK, 0}, false},
+        {{PTX_MARK, 1}, true},
+    };
+
+    static_assert(CARD_SPIRV_BUILT_IN_WORKGROUP_ID == 26 &&
+                  CARD_SPIRV_BUILT_IN_LOCAL_INVOCATION_ID == 27);
+    static_assert(CARD_SPIRV_CLASS_INPUT == 1 && CARD_SPIRV_CLASS_PUSH_CONSTANT == 9);
+    static_assert(CARD_SPIRV_GLSL_FIND_U_MSB == 75 && CARD_OP_U_CONVERT == 113 &&
+                  CARD_OP_BITWISE_AND == 199);
+    for (size_t c = 0; c < COUNT(cases); c++) {
+        struct misuse misuse = cases[c].misuse;
+
+        if (check_aborts(run_ptx, &misuse) != cases[c].refused) {
+            printf("a module for PTX: case %d of %llu\n", misuse.what,
+                   (unsigned long long)misuse.amount);
+            CHECK(false);
+        }
+    }
+    CHECK(COUNT(cases) == 51);
 }
 
 #if defined(CARD_LIBRARIES)
@@ -3161,6 +3583,96 @@ static void test_run(void)
         CHECK((driver.launched != nullptr) == failures[c].launched);
         CHECK(card.entries_count == (c >= 6 ? 1 : 0));
         CHECK(does_nothing(&card));
+    }
+}
+
+// A program without a text of its own on a card of the PTX kind: the
+// entry that its function builds is put into PTX, and the driver is given
+// that text, another for each entry and for each size of its blocks. The
+// function is asked once for an entry, by its name and the threads of a
+// block, and the entry is ready from then on.
+static void test_run_text(void)
+{
+    static const struct card_program no_text = {.spirv = build};
+    static const uint64_t first[3] = {11, 22, 33};
+    static const uint64_t sixteen[CARD_PARAMETERS] = {
+        101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116,
+    };
+    static const struct {
+        char letter;
+        const char *calls;
+    } failures[] = {{'m', "(m)"}, {'f', "(mf)"}, {'p', "(mfp)"}, {'q', "(mfpq)"}};
+    static char expected[CARD_PTX_BYTES];
+    static uint32_t words[CARD_WORDS];
+    struct card_code *const code = &card_code_built;
+    uint8_t digest[DIGEST_LEN];
+    struct card card;
+
+    start();
+    open_card(&card, 1);
+    driver.parameters = 3;
+    built.count = 0;
+    CHECK(card_run(&card, &no_text, "three", 5, 7, first, 3));
+    CHECK(logged("(mfpqqql)", card.context));
+    CHECK(built.count == 1 && strcmp(built.entry, "three") == 0 && built.threads == 7);
+    CHECK(driver.options == 0 && driver.option_names == nullptr &&
+          driver.option_values == nullptr);
+    CHECK(driver.function_module == &modules[0] && strcmp(driver.function_name, "three") == 0);
+    CHECK(driver.launched == &functions[0] && driver.grid[0] == 5 && driver.block[0] == 7);
+    CHECK(memcmp(driver.values, first, sizeof first) == 0);
+    CHECK(card.entries_count == 1 && card.entries[0].program == &no_text &&
+          card.entries[0].threads == 7 && card.entries[0].module == &modules[0]);
+    // What the driver was given is the text of that entry.
+    card_code_begin(code, 7);
+    build(code, "three", 7);
+    const struct card_module three = {code->words, card_code_finish(code), code->parameters};
+    const size_t bytes = card_ptx(expected, &three, "three");
+
+    digest_of(digest, expected, bytes);
+    CHECK(driver.image_bytes == bytes);
+    CHECK_BYTES(driver.image_digest, digest, sizeof digest);
+
+    // The entry is ready, and nothing is built for it again.
+    built.count = 0;
+    CHECK(card_run(&card, &no_text, "three", 1, 7, first, 3));
+    CHECK(logged("(l)", card.context) && built.count == 0 && driver.launched == &functions[0]);
+    // In blocks of another size it is another entry, built for those, and
+    // so is another entry of the program: each is a text of its own.
+    CHECK(card_run(&card, &no_text, "three", 1, 1024, first, 3));
+    CHECK(logged("(mfpqqql)", card.context));
+    CHECK(built.count == 1 && built.threads == 1024 && driver.function_module == &modules[1]);
+    CHECK(driver.image_bytes == texts[1].bytes);
+    CHECK(unhex(digest, sizeof digest, texts[1].digest) == sizeof digest);
+    CHECK_BYTES(driver.image_digest, digest, sizeof digest);
+    driver.parameters = CARD_PARAMETERS;
+    CHECK(card_run(&card, &no_text, "sixteen", 1, 1, sixteen, CARD_PARAMETERS));
+    CHECK(logged("(mfpqqqqqqqqqqqqqqqql)", card.context));
+    CHECK(built.count == 2 && strcmp(built.entry, "sixteen") == 0 && built.threads == 1);
+    CHECK(driver.function_module == &modules[2] && driver.image_bytes == texts[2].bytes);
+    CHECK(unhex(digest, sizeof digest, texts[2].digest) == sizeof digest);
+    CHECK_BYTES(driver.image_digest, digest, sizeof digest);
+    CHECK(memcmp(driver.values, sixteen, sizeof sixteen) == 0);
+    CHECK(card.entries_count == 3 && card.entries[2].module == &modules[2] && card.failure == 0);
+    // The three are ready, each with its own.
+    driver.parameters = 3;
+    CHECK(card_run(&card, &no_text, "three", 1, 7, first, 3));
+    CHECK(logged("(l)", card.context) && driver.launched == &functions[0]);
+    CHECK(card_run(&card, &no_text, "three", 1, 1024, first, 3));
+    CHECK(logged("(l)", card.context) && driver.launched == &functions[1]);
+
+    // The card fails over each call in turn, the first of them the one
+    // that is given the text. Whoever builds an entry after that is not
+    // kept waiting: the builder was given back.
+    for (size_t c = 0; c < COUNT(failures); c++) {
+        start();
+        open_card(&card, 0);
+        driver.parameters = 3;
+        fail(failures[c].letter, 0, 7);
+        CHECK(!card_run(&card, &no_text, "three", 1, 1, first, 3));
+        CHECK(logged(failures[c].calls, card.context));
+        CHECK(card.failure == 7 && driver.launched == nullptr && card.entries_count == 0);
+        CHECK(does_nothing(&card));
+        check_module(words, card_words(&no_text, "three", CARD_THREADS, words), module_three);
     }
 }
 
@@ -4027,7 +4539,7 @@ static void test_failed_built(void)
 // An entry as card_words() gives it: the words that are built, and no
 // word behind them. Its function is asked once, for the name and the
 // threads that the caller gave. Blocks have one thread at least and
-// CARD_THREADS at most, and the program has a form in SPIR-V.
+// CARD_THREADS at most, and the program has a function that builds.
 struct worded {
     const struct card_program *program;
     size_t threads;
@@ -4087,8 +4599,8 @@ static void test_words(void)
 
 // The calls that are refused: a card that the drivers have not, a number
 // of parameters that the entry does not declare, an entry whose parameters
-// are not of 64 bits, one entry more than a card keeps, a program that has
-// no form for the kind of the card, memory that is no piece of the card.
+// are not of 64 bits, one entry more than a card keeps, a program that the
+// kind of the card cannot run, memory that is no piece of the card.
 struct refused {
     size_t index;
     size_t count;
@@ -4155,6 +4667,7 @@ static void test_refused(void)
     };
     static const struct card_program no_text = {.spirv = build};
     static const struct card_program no_function = {.ptx = text};
+    static const struct card_program nothing = {0};
     struct refused refused = {.index = 3, .count = 3, .entry = "one", .program = &program};
 
     start();
@@ -4184,11 +4697,25 @@ static void test_refused(void)
     CHECK(check_aborts(run_entry, &refused));
     driver.parameters = 3;
     refused.count = 3;
-    // A program that is in SPIR-V alone.
-    refused.program = &no_text;
-    CHECK(check_aborts(run_entry, &refused));
+    // A program with a text alone, and one with a function alone, which
+    // is given as many parameters as the entry reads that the function
+    // builds; a program that has neither.
     refused.program = &no_function;
     CHECK(!check_aborts(run_entry, &refused));
+    refused.program = &no_text;
+    refused.entry = "three";
+    CHECK(!check_aborts(run_entry, &refused));
+    driver.parameters = 2;
+    refused.count = 2;
+    CHECK(check_aborts(run_entry, &refused));
+    driver.parameters = 4;
+    refused.count = 4;
+    CHECK(check_aborts(run_entry, &refused));
+    driver.parameters = 3;
+    refused.count = 3;
+    refused.program = &nothing;
+    CHECK(check_aborts(run_entry, &refused));
+    refused.entry = "one";
     refused.program = &program;
 
     // As many entries as a card keeps, and then one more. Those that it
@@ -4227,6 +4754,8 @@ static void test_refused(void)
     refused.entry = "three";
     refused.count = 3;
     refused.program = &no_function;
+    CHECK(check_aborts(run_entry, &refused));
+    refused.program = &nothing;
     CHECK(check_aborts(run_entry, &refused));
     refused.program = &no_text;
     CHECK(!check_aborts(run_entry, &refused));
@@ -4305,10 +4834,14 @@ void test_card_parts(void)
     test_text();
     test_built();
     test_misused();
+    test_ptx_marks();
+    test_ptx();
+    test_ptx_refused();
     test_opened();
     test_memory();
     test_failed();
     test_run();
+    test_run_text();
     test_opened_built();
     test_buffers();
     test_pieces();

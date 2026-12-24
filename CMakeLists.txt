@@ -80,6 +80,7 @@ set(core_sources
   engine/cpu/nvfp4_avx2.c
   engine/cuda/driver.c
   engine/cuda/nvfp4.c
+  engine/cuda/ptx.c
   engine/vulkan/driver.c
   engine/vulkan/nvfp4.c
   engine/vulkan/spirv.c

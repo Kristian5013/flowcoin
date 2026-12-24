@@ -96,6 +96,56 @@ NAMES_CUDA.update({
     "ordinal": ["devices"],
 })
 
+NAMES_PTX = pairs(
+    ("CARD_WORD", "CARD_WIDE"),
+    ("CARD_PTX_NUMBER", "CARD_PTX_VALUE"),
+    ("CARD_PTX_THREADS", "CARD_PTX_BLOCKS"),
+    ("CARD_PTX_OF_THREAD", "CARD_PTX_OF_BLOCK"),
+    ("CARD_PTX_AT_SHARED", "CARD_PTX_AT_MEMORY"),
+    ("CARD_PTX_AT_PARAMETER", "CARD_PTX_AT_ADDRESS"),
+    ("CARD_OP_U_CONVERT", "CARD_OP_S_CONVERT"),
+    ("CARD_OP_I_ADD", "CARD_OP_I_SUB"),
+    ("CARD_OP_U_DIV", "CARD_OP_U_MOD"),
+    ("CARD_OP_LOGICAL_OR", "CARD_OP_LOGICAL_AND"),
+    ("CARD_OP_I_EQUAL", "CARD_OP_I_NOT_EQUAL"),
+    ("CARD_OP_U_GREATER_THAN", "CARD_OP_U_LESS_THAN"),
+    ("CARD_OP_SHIFT_RIGHT_LOGICAL", "CARD_OP_SHIFT_RIGHT_ARITHMETIC"),
+    ("CARD_OP_BITWISE_OR", "CARD_OP_BITWISE_XOR"),
+    ("CARD_SPIRV_OP_LOAD", "CARD_SPIRV_OP_STORE"),
+    ("CARD_SPIRV_OP_BRANCH", "CARD_SPIRV_OP_BRANCH_CONDITIONAL"),
+    ("CARD_SPIRV_OP_TYPE_ARRAY", "CARD_SPIRV_OP_TYPE_RUNTIME_ARRAY"),
+    ("CARD_SPIRV_OP_FUNCTION", "CARD_SPIRV_OP_FUNCTION_END"),
+    ("CARD_SPIRV_OP_EXT_INST", "CARD_SPIRV_OP_S_DOT"),
+    ("CARD_SPIRV_CLASS_FUNCTION", "CARD_SPIRV_CLASS_PUSH_CONSTANT"),
+    ("CARD_SPIRV_BUILT_IN_WORKGROUP_ID", "CARD_SPIRV_BUILT_IN_LOCAL_INVOCATION_ID"),
+    ("a", "b"),
+    ("type", "of"),
+    ("true", "false"),
+)
+NAMES_PTX.update({
+    "CARD_BOOL": ["CARD_WORD"],
+    "CARD_PTX_LOCAL": ["CARD_PTX_VALUE"],
+    "CARD_PTX_SHARED": ["CARD_PTX_PARAMETERS"],
+    "CARD_PTX_PARAMETERS": ["CARD_PTX_SHARED"],
+    "CARD_OP_I_MUL": ["CARD_OP_I_ADD"],
+    "CARD_OP_SELECT": ["CARD_OP_LOGICAL_NOT"],
+    "CARD_OP_SHIFT_LEFT_LOGICAL": ["CARD_OP_SHIFT_RIGHT_LOGICAL"],
+    "CARD_OP_BITWISE_AND": ["CARD_OP_BITWISE_OR"],
+    "CARD_SPIRV_OP_TYPE_BOOL": ["CARD_SPIRV_OP_TYPE_INT"],
+    "CARD_SPIRV_OP_TYPE_STRUCT": ["CARD_SPIRV_OP_TYPE_POINTER"],
+    "CARD_SPIRV_OP_LABEL": ["CARD_SPIRV_OP_BRANCH"],
+    "CARD_SPIRV_OP_RETURN": ["CARD_SPIRV_OP_FUNCTION_END"],
+    "CARD_SPIRV_OP_ACCESS_CHAIN": ["CARD_SPIRV_OP_CONVERT_U_TO_PTR"],
+    "CARD_SPIRV_OP_COMPOSITE_EXTRACT": ["CARD_SPIRV_OP_LOAD"],
+    "CARD_SPIRV_OP_CONTROL_BARRIER": ["CARD_SPIRV_OP_RETURN"],
+    "CARD_SPIRV_OP_VARIABLE": ["CARD_SPIRV_OP_CONSTANT"],
+    "CARD_SPIRV_OP_DECORATE": ["CARD_SPIRV_OP_MEMBER_DECORATE"],
+    "CARD_SPIRV_CLASS_WORKGROUP": ["CARD_SPIRV_CLASS_FUNCTION"],
+    "id": ["bound"],
+    "where": ["ptx"],
+    "length": ["at"],
+})
+
 NAMES_VULKAN = pairs(
     ("CARD_VULKAN_USAGE_TRANSFER_SRC", "CARD_VULKAN_USAGE_TRANSFER_DST"),
     ("CARD_VULKAN_USAGE_STORAGE_BUFFER", "CARD_VULKAN_USAGE_SHADER_DEVICE_ADDRESS"),
@@ -181,6 +231,8 @@ FRONT = ("each part before the function keeps within its room, and of the room t
 LOCKED = ("the lock is made when an entry is first built, and no test has a way to make the"
           " C library refuse it")
 POPPED = "the context that the driver takes off the thread is the one that it has just made"
+SHIFTED = "a number is shifted to one of its own type"
+ROOMY = "the longest text has room in less than this many bytes, and so in more"
 
 EQUIVALENT_VULKAN_API = [
     ("CARD_VULKAN_PROPERTIES_BYTES = 824,", "824 -> 823",
@@ -212,7 +264,6 @@ EQUIVALENT_BUILDER = [
     ("uint32_t variable[3];", "3 -> 4", LONGER),
     ("struct card_code_nest nest[CARD_CODE_NEST];", "CARD_CODE_NEST -> CARD_CODE_GLOBALS",
      LONGER),
-    ("CARD_SPIRV_SEMANTICS_OF_SHARED = 0x8 | 0x100,", "| -> ^", NO_BIT),
     ("words[(*count)++] = (uint32_t)(operands_count + 1) << 16 | instruction;", "| -> ^",
      INSTRUCTION),
     ("uint32_t all[2 + CARD_CODE_VALUES] = {type, code->next++};", "2 -> 3", LONGER),
@@ -252,6 +303,29 @@ EQUIVALENT_BUILDER = [
     ("assert(taken == thrd_success);", "removed", LOCKED),
     ("assert(given == thrd_success);", "removed", LOCKED),
     ("memcpy(words, module.words, module.count * sizeof module.words[0]);", "0 -> 1", SAME_SIZE),
+]
+
+EQUIVALENT_NUMBERS = [
+    ("CARD_SPIRV_SEMANTICS_OF_SHARED = 0x8 | 0x100,", "| -> ^", NO_BIT),
+]
+
+EQUIVALENT_PTX = [
+    ("char digits[10];", "10 -> 11", LONGER),
+    ("va_end(arguments);", "removed",
+     "with the compiler and the processor that the tests run on, the end of a list of"
+     " arguments is no instruction"),
+    ("for (uint32_t id = 0; id < ptx->bound; id++) {", "0 -> 1",
+     "the numbers that a module gives out begin at one, and the first of them is a type"),
+    ("(uint64_t)of->b << 32 | of->a);", "| -> ^", NO_BIT),
+    ("type, id, values[0]);", "type -> of", SHIFTED),
+    ('card_ptx_write(ptx, "$s$b $r, $r, $r;\\n", name, type, id, values[0], values[1]);',
+     "type -> of", SHIFTED, "card_ptx_do", 1),
+    ("memset(card_ptx_ids, 0, ptx.bound * sizeof card_ptx_ids[0]);", "0 -> 1 #2", SAME_SIZE),
+]
+
+EQUIVALENT_PTX_HEADER = [
+    ("CARD_PTX_BYTES = (size_t)1 << 20,", "1 -> 2", ROOMY),
+    ("CARD_PTX_BYTES = (size_t)1 << 20,", "20 -> 21", ROOMY),
 ]
 
 EQUIVALENT_CUDA = [
@@ -308,7 +382,10 @@ mutate.mechanical("engine/card.h", STAGES, SUITES, {}, EQUIVALENT_HEADER)
 mutate.mechanical("engine/card_backend.h", STAGES, SUITES, {}, [])
 mutate.mechanical("engine/cuda/api.h", STAGES, SUITES, {}, [])
 mutate.mechanical("engine/cuda/driver.c", STAGES, SUITES, NAMES_CUDA, EQUIVALENT_CUDA)
+mutate.mechanical("engine/cuda/ptx.c", STAGES, SUITES, NAMES_PTX, EQUIVALENT_PTX)
+mutate.mechanical("engine/cuda/ptx.h", STAGES, SUITES, {}, EQUIVALENT_PTX_HEADER)
 mutate.mechanical("engine/vulkan/api.h", STAGES, SUITES, {}, EQUIVALENT_VULKAN_API)
 mutate.mechanical("engine/vulkan/driver.c", STAGES, SUITES, NAMES_VULKAN, EQUIVALENT_VULKAN)
 mutate.mechanical("engine/vulkan/spirv.c", STAGES, SUITES, NAMES_BUILDER, EQUIVALENT_BUILDER)
 mutate.mechanical("engine/vulkan/spirv.h", STAGES, SUITES, {}, [])
+mutate.mechanical("engine/vulkan/spirv_numbers.h", STAGES, SUITES, {}, EQUIVALENT_NUMBERS)
