@@ -295,6 +295,14 @@ returns that result.
   written in a shading language: that would take the compiler of another
   project to build FlowCoin, or leave its output here as numbers that
   nobody reads.
+- Such a program computes the place of a number in the memory of its
+  card itself, in integers of 64 bits, and asks the driver for no more
+  than the number at an address. What a driver makes of an index into
+  memory is its own. NVIDIA's counts the bytes that an index comes to in
+  32 bits, also where the index has 64: on two RTX 5090 through Vulkan,
+  a number more than 4 GiB after the address that a program was given
+  was read and written less than 4 GiB after it, and the results of a
+  product that take more than 4 GiB came out wrong.
 - The tensor cores are not used through Vulkan. What Vulkan offers of
   them multiplies matrices of bytes and of floats, not of NVFP4 with its
   scale for every sixteen elements. A product of NVFP4 takes three of
