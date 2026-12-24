@@ -7,8 +7,8 @@
 #include <assert.h>
 #include <string.h>
 
-// The functions of nvfp4.h for a graphics card: they put a matrix into the
-// memory of a card, fetch one, and start the program that multiplies two.
+// The functions of nvfp4_card.h: they put a matrix into the memory of a
+// card, fetch one, and start the program that multiplies two.
 
 static const struct card_program nvfp4_card_program = {
     .ptx = nvfp4_card_ptx,

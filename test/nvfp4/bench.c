@@ -3,6 +3,7 @@
 // file LICENSE or https://opensource.org/license/mit.
 
 #include "engine/nvfp4.h"
+#include "engine/nvfp4_card.h"
 #include "test/bench.h"
 
 #include <stdio.h>

@@ -229,8 +229,7 @@ mutate.mechanical("engine/nvfp4_backend.h", STAGES, SUITES, NAMES, [],
 mutate.mechanical("engine/nvfp4_card.c", STAGES, SUITES, NAMES, EQUIVALENT_CARD)
 mutate.mechanical(PATH, STAGES, SUITES, NAMES, [])
 mutate.mechanical("engine/vulkan/nvfp4.c", STAGES, SUITES, NAMES_BUILT, EQUIVALENT_BUILT)
-mutate.mechanical("engine/nvfp4.h", STAGES, SUITES, {}, [],
-                  begin="// The same products on a graphics card")
+mutate.mechanical("engine/nvfp4_card.h", STAGES, SUITES, {}, [])
 
 # The program. A statement of it is a line of the source, between quotes;
 # the instruction of the tensor cores takes several lines, and its operands

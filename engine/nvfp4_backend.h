@@ -7,6 +7,7 @@
 
 #include "base/cpu.h"
 #include "engine/nvfp4.h"
+#include "engine/nvfp4_card.h"
 
 #include <stddef.h>
 #include <stdint.h>

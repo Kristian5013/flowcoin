@@ -36,6 +36,7 @@
 //        nvfp4_faults CARD CASE    one case, in this process
 
 #include "engine/nvfp4.h"
+#include "engine/nvfp4_card.h"
 
 #include <stdio.h>
 #include <stdlib.h>
