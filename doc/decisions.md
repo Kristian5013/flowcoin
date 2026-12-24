@@ -303,6 +303,16 @@ returns that result.
   a number more than 4 GiB after the address that a program was given
   was read and written less than 4 GiB after it, and the results of a
   product that take more than 4 GiB came out wrong.
+- A program that needs nothing of a card but its integers is written
+  once, for every card. What is built for Vulkan is put into the
+  assembly language of NVIDIA's driver, instruction for instruction, by
+  code in this repository, and the cards of the RTX 50 series run that.
+  Only what that language alone reaches, the tensor cores, is written in
+  it by hand. Two descriptions of a computation agree as far as the tests
+  of that computation go. One agrees with itself, and what has to be
+  right beside it is the putting into the other language, which every
+  program shares. A sum of floats that is written so takes 8 ps a float
+  on an RTX 5090 in the driver's language, and 10 through Vulkan.
 - The tensor cores are not used through Vulkan. What Vulkan offers of
   them multiplies matrices of bytes and of floats, not of NVFP4 with its
   scale for every sixteen elements. A product of NVFP4 takes three of
