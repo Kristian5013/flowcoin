@@ -2598,12 +2598,333 @@ static void test_card_normed(struct card *card)
     }
 }
 
+// A turn of `rows` vectors of `length` floats on a card and on the
+// processor: apart, and where the vectors lie. The vectors that a card
+// reads stay as they are.
+static void card_turned(struct card *card, const float *values, size_t rows, size_t length,
+                        uint64_t first, size_t period, bool back)
+{
+    const size_t count = rows * length;
+    struct on_card on_values;
+    struct on_card on[2];
+
+    if (!put(card, &on_values, values, count) || !put(card, &on[0], nullptr, count) ||
+        !put(card, &on[1], values, count)) {
+        CHECK(false);
+        return;
+    }
+    CHECK(float32_card_turn(card, on[0].floats, on_values.floats, rows, length, first, period,
+                            back));
+    CHECK(float32_card_turn(card, on[1].floats, on[1].floats, rows, length, first, period,
+                            back));
+    float32_turn(outputs, values, rows, length, first, period, back);
+    for (size_t i = 0; i < COUNT(on); i++) {
+        CHECK(fetch(card, again, &on[i]) && same(again, outputs, count));
+        card_free(card, on[i].all);
+    }
+    CHECK(fetch(card, again, &on_values) && same(again, values, count));
+    card_free(card, on_values.all);
+    CHECK(card->failure == 0);
+}
+
+// The turn on a card. A vector has 32 threads of a block up to 192 floats,
+// 64 up to 448 and all 128 from 512 on, and a block has four vectors, two
+// and one: vectors of the lengths around those, in numbers around what a
+// block has of them, at places that begin again within a block, across
+// blocks and not at all, and that pass the end of the numbers; and the
+// cases of the tests above, which were set against the model.
+static void test_card_turned(struct card *card)
+{
+    static const struct {
+        size_t rows;
+        size_t length;
+        uint64_t first;
+        size_t period;
+    } shapes[] = {
+        {1, 64, 0, 1},
+        {3, 64, 1, 3},
+        {4, 64, 12345, 2},
+        {5, 64, (UINT64_C(1) << 32) + 7, 5},
+        {1000, 64, 77, 64},
+        {7, 128, UINT64_C(1) << 40, 7},
+        {8, 128, 3, 9},
+        {9, 128, UINT64_MAX - 2, 4},
+        {5, 192, 1000, 2},
+        {1, 256, 5, 1},
+        {2, 256, 99999, 2},
+        {3, 256, UINT64_C(1) << 63, 3},
+        {255, 256, 0, 100},
+        {3, 320, 31, 2},
+        {2, 448, UINT64_C(1) << 33, 1},
+        {1, 512, 9, 1},
+        {2, 512, (UINT64_C(1) << 50) + 1, 2},
+        {127, 512, 1, (size_t)1 << 40},
+        {3, 576, 100, 3},
+        {63, 1024, 0, 63},
+        {15, 4096, 123456789, 4},
+        {1, 65536, UINT64_MAX, 1},
+        {0, 64, 0, 1},
+        {5, 0, 0, 1},
+    };
+    // The ends of the floats, and what counts as one of them.
+    static const uint32_t ends[] = {
+        0,          SIGN,       ONE,        SIGN | ONE, SMALLEST,   SIGN | SMALLEST,
+        LARGEST,    SIGN | LARGEST, 0x7f800000, 0xff800000, 0x7fc00000, 0x00000001,
+    };
+    enum : size_t { PAIRS = COUNT(ends) * COUNT(ends), ROWS = 64, LENGTH = 320 };
+
+    for (size_t s = 0; s < COUNT(shapes); s++) {
+        const size_t count = shapes[s].rows * shapes[s].length;
+
+        // Exponents that lie close, further apart and anywhere, with a
+        // zero now and then.
+        draw_floats(inputs, count, (uint8_t)(20 + s), s % 3 == 0 ? 120 : s % 3 == 1 ? 100 : 1,
+                    s % 3 == 0 ? 4 : s % 3 == 1 ? 40 : 254, s % 2 == 0 ? 16 : 0);
+        for (unsigned back = 0; back < 2; back++) {
+            card_turned(card, inputs, shapes[s].rows, shapes[s].length, shapes[s].first,
+                        shapes[s].period, back != 0);
+        }
+    }
+    for (size_t i = 0; i < COUNT(float32_turned); i++) {
+        const struct float32_turned *const turned = &float32_turned[i];
+
+        draw_floats(inputs, turned->rows * turned->length, turned->number, turned->low,
+                    turned->span, turned->zeros);
+        card_turned(card, inputs, turned->rows, turned->length, turned->first, turned->period,
+                    turned->back);
+    }
+    // Every end with every other as a pair, each pair at many places of a
+    // head and of the vectors.
+    static_assert(2 * PAIRS <= LENGTH && ROWS * LENGTH <= FLOATS_MAX);
+    for (size_t row = 0; row < ROWS; row++) {
+        for (size_t pair = 0; pair < LENGTH / 2; pair++) {
+            const size_t which = (pair + 7 * row) % PAIRS;
+
+            inputs[row * LENGTH + 2 * pair] = float_of(ends[which / COUNT(ends)]);
+            inputs[row * LENGTH + 2 * pair + 1] = float_of(ends[which % COUNT(ends)]);
+        }
+    }
+    card_turned(card, inputs, ROWS, LENGTH, 1, ROWS, false);
+    card_turned(card, inputs, ROWS, LENGTH, UINT64_C(1) << 36, ROWS, true);
+}
+
+// The shares of `rows` rows of `length` scores on a card and on the
+// processor: apart, and where the scores lie. The scores that a card reads
+// stay as they are, and `outputs` is left with the shares.
+static void card_shared(struct card *card, const float *values, size_t rows, size_t length,
+                        int power, bool causal)
+{
+    const size_t count = rows * length;
+    struct on_card on_values;
+    struct on_card on[2];
+
+    if (!put(card, &on_values, values, count) || !put(card, &on[0], nullptr, count) ||
+        !put(card, &on[1], values, count)) {
+        CHECK(false);
+        return;
+    }
+    CHECK(float32_card_softmax(card, on[0].floats, on_values.floats, rows, length, power,
+                               causal));
+    CHECK(float32_card_softmax(card, on[1].floats, on[1].floats, rows, length, power, causal));
+    float32_softmax(outputs, values, rows, length, power, causal);
+    for (size_t i = 0; i < COUNT(on); i++) {
+        CHECK(fetch(card, again, &on[i]) && same(again, outputs, count));
+        card_free(card, on[i].all);
+    }
+    CHECK(fetch(card, again, &on_values) && same(again, values, count));
+    card_free(card, on_values.all);
+    CHECK(card->failure == 0);
+}
+
+// The way back of the shares on a card and on the processor: apart, where
+// the gradients lie, where the shares lie, and with the shares for their
+// own gradients where they lie. What a card reads and does not write stays
+// as it is.
+static void card_shared_back(struct card *card, const float *shares, const float *slopes,
+                             size_t rows, size_t length, int power, bool causal)
+{
+    const size_t count = rows * length;
+    struct on_card on_shares;
+    struct on_card on_slopes;
+    struct on_card on[4];
+
+    if (!put(card, &on_shares, shares, count) || !put(card, &on_slopes, slopes, count) ||
+        !put(card, &on[0], nullptr, count) || !put(card, &on[1], slopes, count) ||
+        !put(card, &on[2], shares, count) || !put(card, &on[3], shares, count)) {
+        CHECK(false);
+        return;
+    }
+    CHECK(float32_card_softmax_back(card, on[0].floats, on_shares.floats, on_slopes.floats,
+                                    rows, length, power, causal));
+    CHECK(float32_card_softmax_back(card, on[1].floats, on_shares.floats, on[1].floats, rows,
+                                    length, power, causal));
+    CHECK(float32_card_softmax_back(card, on[2].floats, on[2].floats, on_slopes.floats, rows,
+                                    length, power, causal));
+    CHECK(float32_card_softmax_back(card, on[3].floats, on[3].floats, on[3].floats, rows,
+                                    length, power, causal));
+    float32_softmax_back(outputs, shares, slopes, rows, length, power, causal);
+    for (size_t i = 0; i < 3; i++) {
+        CHECK(fetch(card, again, &on[i]) && same(again, outputs, count));
+        card_free(card, on[i].all);
+    }
+    float32_softmax_back(outputs, shares, shares, rows, length, power, causal);
+    CHECK(fetch(card, again, &on[3]) && same(again, outputs, count));
+    card_free(card, on[3].all);
+    CHECK(fetch(card, again, &on_shares) && same(again, shares, count));
+    CHECK(fetch(card, again, &on_slopes) && same(again, slopes, count));
+    card_free(card, on_slopes.all);
+    card_free(card, on_shares.all);
+    CHECK(card->failure == 0);
+}
+
+// The shares and their way back on a card. Rows are shared out as the
+// vectors of a norm are: rows of the lengths around 64, 256, 1024 and 4096
+// scores, in numbers around what a block has of them, with all their
+// scores and with the first of them alone, also where there are more rows
+// than a row has scores; and the cases of the tests above, which were set
+// against the model.
+static void test_card_shared(struct card *card)
+{
+    static const struct {
+        size_t rows;
+        size_t length;
+        int power;
+        bool causal;
+    } shapes[] = {
+        {1, 1, 0, true},       {1000, 1, 5, false},   {17, 2, -3, true},     {300, 7, 0, true},
+        {16, 8, 3, false},     {33, 63, -3, true},    {15, 64, 0, false},    {16, 64, -3, true},
+        {17, 64, 64, false},   {1000, 64, -3, true},  {7, 65, -64, true},    {8, 65, 1, false},
+        {9, 65, -3, true},     {300, 77, -20, true},  {40, 255, 30, false},  {8, 256, -3, true},
+        {255, 257, -3, true},  {3, 257, 0, false},    {4, 257, 2, true},     {5, 257, -1, false},
+        {31, 1023, -3, true},  {4, 1024, 0, false},   {63, 1025, -3, true},  {1, 1025, 0, false},
+        {2, 1025, -5, true},   {3, 1025, 7, false},   {7, 4095, -3, true},   {2, 4096, 0, false},
+        {3, 4096, -3, true},   {15, 4097, -3, true},  {1, 4097, 0, false},   {2, 4097, 4, true},
+        {8, 8191, -3, false},  {1, 65536, 0, false},  {1, 65536, -3, true},
+    };
+
+    for (size_t s = 0; s < COUNT(shapes); s++) {
+        const size_t rows = shapes[s].rows;
+        const size_t length = shapes[s].length;
+        const size_t count = rows * length;
+        const int power = shapes[s].power;
+
+        // Scores that the power of two brings near one, in every fourth
+        // shape down to where nothing is left of them, and that lie close,
+        // further apart, and up to where they count as the largest.
+        draw_floats(inputs, count, (uint8_t)(60 + s),
+                    (unsigned)(123 - power) - (s % 4 == 3 ? 30 : 0),
+                    s % 3 == 0 ? 4 : s % 3 == 1 ? 12 : 60, s % 2 == 0 ? 16 : 0);
+        card_shared(card, inputs, rows, length, power, shapes[s].causal);
+        // What comes back to the shares, and to any floats in their place.
+        memcpy(others, outputs, count * sizeof(float));
+        draw_floats(gradients, count, (uint8_t)(110 + s), s % 2 == 0 ? 110 : 1,
+                    s % 2 == 0 ? 20 : 254, s % 4 == 0 ? 16 : 0);
+        card_shared_back(card, others, gradients, rows, length, power, shapes[s].causal);
+        card_shared_back(card, inputs, gradients, rows, length, power, shapes[s].causal);
+    }
+
+    for (size_t i = 0; i < COUNT(float32_shared); i++) {
+        const struct float32_shared *const shared = &float32_shared[i];
+
+        draw_floats(inputs, shared->rows * shared->length, shared->number, shared->low,
+                    shared->span, shared->zeros);
+        card_shared(card, inputs, shared->rows, shared->length, shared->power, shared->causal);
+    }
+    for (size_t i = 0; i < COUNT(float32_two); i++) {
+        const struct float32_two *const two = &float32_two[i];
+
+        inputs[0] = float_of(two->one);
+        for (size_t at = 1; at < two->length; at++) {
+            inputs[at] = float_of(two->others);
+        }
+        card_shared(card, inputs, 1, two->length, two->power, false);
+    }
+
+    for (size_t i = 0; i < COUNT(float32_shared_back); i++) {
+        const struct float32_shared_back *const made = &float32_shared_back[i];
+        const size_t count = made->rows * made->length;
+
+        draw_floats(inputs, count, made->number, made->low, made->span, made->zeros);
+        draw_floats(gradients, count, (uint8_t)(made->number + 1), made->gradients_low,
+                    made->gradients_span, made->gradients_zeros);
+        if (made->shared) {
+            float32_softmax(inputs, inputs, made->rows, made->length, made->power, made->causal);
+        }
+        card_shared_back(card, inputs, gradients, made->rows, made->length, made->power,
+                         made->causal);
+    }
+    for (size_t i = 0; i < COUNT(float32_under); i++) {
+        const struct float32_under *const below = &float32_under[i];
+
+        inputs[0] = 1;
+        gradients[0] = float_of(0x40490fdb);
+        for (size_t at = 1; at < below->length; at++) {
+            inputs[at] = float_of(below->others);
+            gradients[at] = float_of(below->gradients);
+        }
+        card_shared_back(card, inputs, gradients, 1, below->length, 0, false);
+    }
+    for (size_t i = 0; i < COUNT(float32_along); i++) {
+        along_floats(inputs, gradients, &float32_along[i]);
+        card_shared_back(card, inputs, gradients, 1, float32_along[i].length, 0, false);
+    }
+}
+
+// The longest row on a card, as on the processor above: scores that are
+// all the same share alike, 2^-24 each, and the way back with the largest
+// sum of products that a row has room for. Only a card that gives a piece
+// for the row shows it.
+static void test_card_longest(struct card *card)
+{
+    const size_t length = FLOAT32_ROW_MAX;
+    const size_t bytes = length * sizeof(float);
+    float *const row = malloc(bytes);
+    struct card_memory on;
+    bool right = true;
+
+    CHECK(row != nullptr);
+    if (row == nullptr) {
+        return;
+    }
+    if (!card_allocate(card, &on, bytes)) {
+        CHECK(card->failure == 0);
+        printf("skip the longest row on %s: it has no piece that large\n", card->name);
+        free(row);
+        return;
+    }
+    for (size_t i = 0; i < length; i++) {
+        row[i] = -3;
+    }
+    CHECK(card_write(card, on, row, bytes));
+    CHECK(float32_card_softmax(card, on, on, 1, length, 0, false));
+    CHECK(card_read(card, row, on, bytes));
+    for (size_t i = 0; i < length; i++) {
+        right &= bits_of(row[i]) == 0x33800000;
+    }
+    CHECK(right);
+    for (size_t i = 0; i < length; i++) {
+        row[i] = float_of(0x3fffffff);
+    }
+    CHECK(card_write(card, on, row, bytes));
+    CHECK(float32_card_softmax_back(card, on, on, on, 1, length, 0, false));
+    CHECK(card_read(card, row, on, bytes));
+    for (size_t i = 0; i < length; i++) {
+        right &= bits_of(row[i]) == 0xccfffffd;
+    }
+    CHECK(right);
+    card_free(card, on);
+    free(row);
+    CHECK(card->failure == 0);
+}
+
 // Floats that lie more than 4 GiB after the first of their array, and
 // more than 2^32 floats after it: squared where they lie, they and the
 // first floats of the array are what the processor makes of them, and so
 // they are as vectors of 1024 floats that are normed where they lie, and
-// with what comes back to them written there. Only a card that gives a
-// piece that large shows it.
+// with what comes back to them written there; and so again as vectors
+// that are turned where they lie, as rows of scores whose shares are
+// written there, and with what comes back to those. Only a card that gives
+// a piece that large shows it.
 static void test_card_far(struct card *card)
 {
     enum : size_t { SOME = 4096, LENGTH = 1024, VECTORS = SOME / LENGTH };
@@ -2661,6 +2982,44 @@ static void test_card_far(struct card *card)
             CHECK(same(again, spare + SOME, SOME));
             card_free(card, of_scales);
         }
+
+        // The floats once more, as vectors that are turned. The places
+        // begin again two vectors before the last, so the last four stand
+        // at the last two places of a round and at its first two.
+        const uint64_t place = UINT64_C(1) << 40;
+        const size_t period = rows - 2;
+
+        CHECK(card_write(card, start, inputs, SOME * sizeof(float)));
+        CHECK(card_write(card, end, inputs + SOME, SOME * sizeof(float)));
+        float32_turn(others, inputs, VECTORS, LENGTH, place, period, false);
+        for (size_t i = 0; i < VECTORS; i++) {
+            float32_turn(others + SOME + i * LENGTH, inputs + SOME + i * LENGTH, 1, LENGTH,
+                         place + (rows - VECTORS + i) % period, 1, false);
+        }
+        CHECK(float32_card_turn(card, all, all, rows, LENGTH, place, period, false));
+        CHECK(card_read(card, again, start, SOME * sizeof(float)));
+        CHECK(same(again, others, SOME));
+        CHECK(card_read(card, again, end, SOME * sizeof(float)));
+        CHECK(same(again, others + SOME, SOME));
+
+        // What was turned as rows of scores, and their shares as their own
+        // gradients, of each row its first alone: the rows before the last
+        // four come to whole rounds, so those have one share, two, three
+        // and four, as the first four have.
+        float32_softmax(spare, others, 2 * VECTORS, LENGTH, -24, false);
+        CHECK(float32_card_softmax(card, all, all, rows, LENGTH, -24, false));
+        CHECK(card_read(card, again, start, SOME * sizeof(float)));
+        CHECK(same(again, spare, SOME));
+        CHECK(card_read(card, again, end, SOME * sizeof(float)));
+        CHECK(same(again, spare + SOME, SOME));
+        CHECK((rows - VECTORS) % LENGTH == 0);
+        float32_softmax_back(others, spare, spare, VECTORS, LENGTH, 5, true);
+        float32_softmax_back(others + SOME, spare + SOME, spare + SOME, VECTORS, LENGTH, 5, true);
+        CHECK(float32_card_softmax_back(card, all, all, all, rows, LENGTH, 5, true));
+        CHECK(card_read(card, again, start, SOME * sizeof(float)));
+        CHECK(same(again, others, SOME));
+        CHECK(card_read(card, again, end, SOME * sizeof(float)));
+        CHECK(same(again, others + SOME, SOME));
         card_free(card, all);
         CHECK(card->failure == 0);
     }
@@ -2788,12 +3147,15 @@ static void test_card_refused(void)
 // The calls for rows that are refused, made as those above. The arrays of
 // a norm are the normed floats, the floats and the scales; those of its
 // way back are what comes back, the normed floats, the gradients and the
-// scales.
+// scales. A turn, the shares and their way back have theirs in the order
+// in which each function takes them.
 struct card_rows_call {
     int function;
     struct card_memory arrays[4];
     size_t rows;
     size_t length;
+    size_t period;
+    int power;
 };
 
 static void run_card_rows(void *argument)
@@ -2805,9 +3167,18 @@ static void run_card_rows(void *argument)
 
     if (call->function == 0) {
         started = float32_card_norm(&card, of[0], of[2], of[1], call->rows, call->length);
-    } else {
+    } else if (call->function == 1) {
         started = float32_card_norm_back(&card, of[0], of[1], of[3], of[2], call->rows,
                                          call->length);
+    } else if (call->function == 2) {
+        started = float32_card_turn(&card, of[0], of[1], call->rows, call->length, 5,
+                                    call->period, false);
+    } else if (call->function == 3) {
+        started = float32_card_softmax(&card, of[0], of[1], call->rows, call->length,
+                                       call->power, true);
+    } else {
+        started = float32_card_softmax_back(&card, of[0], of[1], of[2], call->rows,
+                                            call->length, call->power, true);
     }
     if (started) {
         abort();
@@ -2938,12 +3309,138 @@ static void test_card_rows_refused(void)
     }
 }
 
+// The calls for a turn, for shares and for their way back that are
+// refused. A vector that is turned is whole heads, at places with a
+// period; a row has one score at least and FLOAT32_ROW_MAX at most, taken
+// times a power of two from -64 to 64. An array has room for the floats of
+// all rows, at a multiple of four, and the array that is written overlaps
+// one that is read wholly or not at all. A run has no more blocks than a
+// card takes.
+static void test_card_shares_refused(void)
+{
+    enum : size_t { ROWS = 5, LENGTH = 64, BYTES = ROWS * LENGTH * sizeof(float) };
+    // The arrays of each function, the first of which is the one that is
+    // written.
+    static const size_t arrays[3] = {2, 2, 3};
+    static const size_t lengths[] = {1, 63, 64, 65, 127, 128, 129, 191, 192, 65536, 65537};
+
+    for (int function = 2; function < 5; function++) {
+        const size_t count = arrays[function - 2];
+        struct card_rows_call good = {.function = function, .rows = ROWS, .length = LENGTH,
+                                      .period = 3};
+
+        for (size_t i = 0; i < count; i++) {
+            good.arrays[i] = (struct card_memory){4096 + 4000 * i, BYTES};
+        }
+        struct card_rows_call call = good;
+
+        CHECK(!check_aborts(run_card_rows, &call));
+        call.rows = 0;
+        CHECK(!check_aborts(run_card_rows, &call));
+        call = good;
+        call.rows = 1;
+        for (size_t i = 0; i < count; i++) {
+            call.arrays[i] = (struct card_memory){UINT64_C(1) << (30 + i), UINT64_C(1) << 29};
+        }
+        if (function == 2) {
+            // Vectors that are not whole heads; vectors of no floats, which
+            // are nothing to turn; and places of no period, also for
+            // those.
+            for (size_t i = 0; i < COUNT(lengths); i++) {
+                call.length = lengths[i];
+                CHECK(check_aborts(run_card_rows, &call) == (lengths[i] % FLOAT32_HEAD != 0));
+            }
+            call.length = 0;
+            CHECK(!check_aborts(run_card_rows, &call));
+            call.period = 0;
+            CHECK(check_aborts(run_card_rows, &call));
+            call.length = LENGTH;
+            CHECK(check_aborts(run_card_rows, &call));
+            call.period = 1;
+            CHECK(!check_aborts(run_card_rows, &call));
+        } else {
+            // A row of no score, one longer than the longest, and a power
+            // of two beyond the two ends: the arrays have room for any.
+            call.length = 0;
+            CHECK(check_aborts(run_card_rows, &call));
+            call.length = 1;
+            CHECK(!check_aborts(run_card_rows, &call));
+            call.length = FLOAT32_ROW_MAX;
+            CHECK(!check_aborts(run_card_rows, &call));
+            call.length = FLOAT32_ROW_MAX + 1;
+            CHECK(check_aborts(run_card_rows, &call));
+            call.length = LENGTH;
+            call.power = 64;
+            CHECK(!check_aborts(run_card_rows, &call));
+            call.power = 65;
+            CHECK(check_aborts(run_card_rows, &call));
+            call.power = -64;
+            CHECK(!check_aborts(run_card_rows, &call));
+            call.power = -65;
+            CHECK(check_aborts(run_card_rows, &call));
+        }
+        for (size_t i = 0; i < count; i++) {
+            // One row more than the array has room for, an array one byte
+            // short, and one that is not at a multiple of four.
+            call = good;
+            call.arrays[i].bytes = BYTES + LENGTH * sizeof(float) - 1;
+            CHECK(!check_aborts(run_card_rows, &call));
+            call.rows = ROWS + 1;
+            for (size_t j = 0; j < count; j++) {
+                call.arrays[j].bytes = j == i ? call.arrays[j].bytes
+                                              : BYTES + LENGTH * sizeof(float);
+            }
+            CHECK(check_aborts(run_card_rows, &call));
+            call = good;
+            call.arrays[i].bytes = BYTES - 1;
+            CHECK(check_aborts(run_card_rows, &call));
+            for (uint64_t off = 1; off < 4; off++) {
+                call = good;
+                call.arrays[i].address += off;
+                CHECK(check_aborts(run_card_rows, &call));
+            }
+            for (size_t j = 0; j < count; j++) {
+                // Two arrays that are one, that overlap by a float at
+                // either end, and that lie against each other.
+                const bool written = i == 0 || j == 0;
+
+                if (i == j) {
+                    continue;
+                }
+                call = good;
+                call.arrays[i].address = good.arrays[j].address;
+                CHECK(!check_aborts(run_card_rows, &call));
+                call.arrays[i].address = good.arrays[j].address + BYTES - 4;
+                CHECK(check_aborts(run_card_rows, &call) == written);
+                call.arrays[i].address = good.arrays[j].address - BYTES + 4;
+                CHECK(check_aborts(run_card_rows, &call) == written);
+                call.arrays[i].address = good.arrays[j].address + BYTES;
+                CHECK(!check_aborts(run_card_rows, &call));
+                call.arrays[i].address = good.arrays[j].address - BYTES;
+                CHECK(!check_aborts(run_card_rows, &call));
+            }
+        }
+        // As many rows as the most blocks of a run have threads for, and
+        // one more: a block has four vectors of a head for a turn, and 16
+        // rows of as many scores.
+        call = good;
+        for (size_t i = 0; i < count; i++) {
+            call.arrays[i] = (struct card_memory){UINT64_C(1) << (48 + i), UINT64_C(1) << 47};
+        }
+        call.rows = (size_t)CARD_BLOCKS * (function == 2 ? 4 : 16);
+        CHECK(!check_aborts(run_card_rows, &call));
+        call.rows += 1;
+        CHECK(check_aborts(run_card_rows, &call));
+    }
+}
+
 static void test_cards(void)
 {
     const size_t count = check_cards();
 
     test_card_refused();
     test_card_rows_refused();
+    test_card_shares_refused();
     if (count == 0) {
         printf("skip float32 on a card: there is none to test with\n");
     }
@@ -2959,6 +3456,9 @@ static void test_cards(void)
         test_card_floats(&card);
         test_card_stepped(&card);
         test_card_normed(&card);
+        test_card_turned(&card);
+        test_card_shared(&card);
+        test_card_longest(&card);
         test_card_far(&card);
         CHECK(card.failure == 0);
         card_close(&card);

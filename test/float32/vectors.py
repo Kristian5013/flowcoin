@@ -257,24 +257,25 @@ def as_fixed(bits, shift):
     return signed(sign, magnitude)
 
 
-def exponential(below):
+def exponential(below, counted=0xFFFFFFFF):
     """e to the power of minus a number that is given in units of 2^-26, in
-    units of 2^-32."""
+    units of 2^-32. `counted` are the 32 bits below the index, which a
+    check takes one of away."""
     if below >= 1 << 32:
         return 0
     t = below * LOG2_E
     whole, part = t >> 57, t & ((1 << 57) - 1)
-    rest = part >> 17 & 0xFFFFFFFF
+    rest = part >> 17 & counted
     w = rest * LN_2 >> 40
     polynomial = (1 << 32) - w + (w * w >> 33)
     return (POWERS[part >> 49] * polynomial >> 31) >> whole
 
 
-def softmax(row, shift, taken):
+def softmax(row, shift, taken, counted=0xFFFFFFFF):
     """The shares of the first `taken` scores of a row, and zeros."""
     scores = [as_fixed(bits, shift) for bits in row[:taken]]
     largest = max(scores)
-    terms = [exponential(largest - score) for score in scores]
+    terms = [exponential(largest - score, counted) for score in scores]
     total = sum(terms)
     width = total.bit_length()
     reciprocal = (1 << 62) // (total >> (width - 32))
@@ -1253,6 +1254,31 @@ TWO = ([(at, at - below, length, 0)
         (-(1 << 50), (1 << 36) - 4096, 2, -1), (1 << 20, (1 << 20) - 1, 3, 16),
         (power(-60), -power(-60), 3, 64), (3, 2, 1000, -64)])
 
+# Rows in which the lowest of the 32 bits below the index of a power
+# decides a share. The others lie below the first score by one of the few
+# numbers of 2^-26 at which that bit changes the power, as the last five of
+# BELOWS do, and by one of the fewer at which a share of a row of this
+# length is another float for it: about one number in thirty million.
+LOWEST = [(0x06BA1DD1, 2), (0x06BA2961, 2), (0x06BA0756, 65), (0x06BAA98A, 4096)]
+TWO += [(Fraction(below & 7, 1 << 26), -Fraction(below & ~7, 1 << 26), length, 0)
+        for below, length in LOWEST]
+
+
+def check_lowest():
+    """The rows of LOWEST are what they are listed for: of the first two,
+    the one has another share for the first score without that bit and
+    the other for the second."""
+    changed = []
+    for (below, length), (one, others, _, shift) in zip(LOWEST, TWO[-len(LOWEST):]):
+        row = [float_of(one)] + [float_of(others)] * (length - 1)
+        assert value(row[0]) == one and value(row[1]) == others
+        assert as_fixed(row[0], shift) - as_fixed(row[1], shift) == below
+        shares = softmax(row, shift, length)
+        without = softmax(row, shift, length, 0xFFFFFFFE)
+        changed.append((shares[0] != without[0], shares[1] != without[1]))
+        assert any(changed[-1]), below
+    assert changed[:2] == [(True, False), (False, True)]
+
 PHASES = ([i << 61 for i in range(8)] + [(i << 61) - 1 & (1 << 64) - 1 for i in range(8)] +
           [(i << 61) + (1 << 32) for i in range(8)] +
           [0x9E3779B97F4A7C15 * i % (1 << 64) for i in range(1, 25)])
@@ -1279,6 +1305,7 @@ def main():
     check_constants()
     check_turn()
     check_exponential()
+    check_lowest()
     check_rows()
     check_meaning()
     check_back_rows()

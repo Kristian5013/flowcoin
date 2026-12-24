@@ -73,6 +73,14 @@ NAMES = pairs(
     ("rows", "length"),
     ("FLOAT32_CARD_THREADS", "FLOAT32_CARD_TOLD"),
     ("true", "false"),
+    ("cosine", "sine"),
+    ("cosine_negative", "sine_negative"),
+    ("float32_sine", "float32_cosine"),
+    ("FLOAT32_LOG2_E", "FLOAT32_LN_2"),
+    ("lower_at", "upper_at"),
+    ("told_low", "told_high"),
+    ("shares", "scores"),
+    ("float32_card_shift", "float32_card_turn_shift"),
 )
 NAMES.update({
     "CARD_BOOL": ["CARD_WORD"],
@@ -111,6 +119,18 @@ NAMES.update({
     "total": ["sum"],
     "shift": ["each"],
     "largest": ["false"],
+    "a_cosine": ["a_sine", "b_cosine"],
+    "a_sine": ["a_cosine", "b_sine"],
+    "b_cosine": ["b_sine", "a_cosine"],
+    "b_sine": ["b_cosine", "a_sine"],
+    "had": ["rows"],
+    "period": ["first"],
+    "turned": ["values"],
+    "even": ["odd"],
+    "causal": ["length"],
+    "near": ["some"],
+    "CARD_OP_U_MOD": ["CARD_OP_U_DIV"],
+    "CARD_OP_BITWISE_XOR": ["CARD_OP_BITWISE_OR"],
 })
 
 EQUIVALENT = [

@@ -166,10 +166,12 @@ static struct card *card;
 // Floats and others, the two means of weights, their gradients, and what
 // a function writes; the scales of vectors, and what comes back to them.
 static struct card_memory on[8];
-// The floats that the functions are given, of every array, and the length
-// of the vectors that they are taken as.
+// The floats that the functions are given, of every array, the length of
+// the vectors or rows that they are taken as, and whether a row has its
+// first scores alone.
 static size_t on_card;
 static size_t on_card_length;
+static bool on_card_before;
 
 // A function is timed from its start until the card has what it wrote.
 static void run_card_add(void)
@@ -220,13 +222,42 @@ static void run_card_norm_back(void)
     }
 }
 
+static void run_card_turn(void)
+{
+    if (!float32_card_turn(card, on[5], on[0], on_card / on_card_length, on_card_length, 0,
+                           PLACES, false) ||
+        !card_wait(card)) {
+        abort();
+    }
+}
+
+static void run_card_softmax(void)
+{
+    if (!float32_card_softmax(card, on[5], on[0], on_card / on_card_length, on_card_length, 3,
+                              on_card_before) ||
+        !card_wait(card)) {
+        abort();
+    }
+}
+
+static void run_card_softmax_back(void)
+{
+    if (!float32_card_softmax_back(card, on[7], on[5], on[4], on_card / on_card_length,
+                                   on_card_length, 3, on_card_before) ||
+        !card_wait(card)) {
+        abort();
+    }
+}
+
 // The floats of the benchmarks above, over and over, in arrays of 4096
 // vectors, and then in arrays of the 64 vectors that the processor was
 // given: the time of the first is that of the floats, and the time of the
 // second is mostly that of a call of the card. The weights of a step are
 // the others, with means of nothing before the first step. The norm takes
 // the same floats as vectors of other lengths as well, and its way back
-// what the norm before it left.
+// what the norm before it left. So do the turn and the shares, with the
+// floats times eight for scores, and the way back of the shares is given
+// those that were written before it.
 void bench_float32_card(struct card *with)
 {
     const size_t bytes = BATCH * LENGTH * sizeof(float);
@@ -268,10 +299,50 @@ void bench_float32_card(struct card *with)
         bench("float32_card_norm, 4096 of 4096", run_card_norm, on_card, TIMES * bytes);
         bench("float32_card_norm_back, 4096 of 4096", run_card_norm_back, on_card,
               TIMES * bytes);
+        on_card_length = 64;
+        bench("float32_card_turn, 262144 of 64", run_card_turn, on_card, TIMES * bytes);
+        on_card_length = 256;
+        bench("float32_card_turn, 65536 of 256", run_card_turn, on_card, TIMES * bytes);
+        on_card_length = 1024;
+        bench("float32_card_turn, 16384 of 1024", run_card_turn, on_card, TIMES * bytes);
+        on_card_length = LENGTH;
+        bench("float32_card_turn, 4096 of 4096", run_card_turn, on_card, TIMES * bytes);
+        on_card_before = true;
+        on_card_length = 64;
+        bench("float32_card_softmax, 262144 of 64, before", run_card_softmax, on_card,
+              TIMES * bytes);
+        bench("float32_card_softmax_back, 262144 of 64, before", run_card_softmax_back, on_card,
+              TIMES * bytes);
+        on_card_length = 256;
+        bench("float32_card_softmax, 65536 of 256, before", run_card_softmax, on_card,
+              TIMES * bytes);
+        on_card_length = PLACES;
+        bench("float32_card_softmax, 16384 of 1024, before", run_card_softmax, on_card,
+              TIMES * bytes);
+        bench("float32_card_softmax_back, 16384 of 1024, before", run_card_softmax_back,
+              on_card, TIMES * bytes);
+        on_card_length = LENGTH;
+        bench("float32_card_softmax, 4096 of 4096, before", run_card_softmax, on_card,
+              TIMES * bytes);
+        bench("float32_card_softmax_back, 4096 of 4096, before", run_card_softmax_back, on_card,
+              TIMES * bytes);
+        on_card_before = false;
+        on_card_length = PLACES;
+        bench("float32_card_softmax, 16384 of 1024", run_card_softmax, on_card, TIMES * bytes);
+        bench("float32_card_softmax_back, 16384 of 1024", run_card_softmax_back, on_card,
+              TIMES * bytes);
+        on_card_length = TOKENS;
+        bench("float32_card_softmax, 256 of 65536", run_card_softmax, on_card, TIMES * bytes);
+        bench("float32_card_softmax_back, 256 of 65536", run_card_softmax_back, on_card,
+              TIMES * bytes);
         on_card = BATCH * LENGTH;
+        on_card_length = LENGTH;
         bench("float32_card_add, 64 of 4096", run_card_add, on_card, bytes);
         bench("float32_card_adam, 64 of 4096", run_card_adam, on_card, bytes);
         bench("float32_card_norm, 64 of 4096", run_card_norm, on_card, bytes);
+        bench("float32_card_turn, 64 of 4096", run_card_turn, on_card, bytes);
+        on_card_length = PLACES;
+        bench("float32_card_softmax, 256 of 1024", run_card_softmax, on_card, bytes);
     }
     for (size_t i = 0; i < 8; i++) {
         card_free(card, on[i]);

@@ -8,20 +8,22 @@
 #include "engine/card.h"
 
 #include <stddef.h>
+#include <stdint.h>
 
 // The functions of float32.h on a graphics card (card.h).
 //
 // What a function of float32.h writes for floats in the memory of this
 // machine, the function here that is named after it has a card write for
 // floats in memory of its own, to the same bytes: add, square and
-// square_back for the floats of a layer, norm and norm_back for its
-// vectors, adam for a step of the weights. A float lies in the memory of a
-// card as its four bytes, the lowest first, at an address that is a
-// multiple of four, and an array of floats is the first of the piece that
-// is given for it. An array that is written may be one that is read, and
-// overlaps it in no other way; the four arrays of float32_card_adam()
-// overlap in no way at all, and the scales of vectors overlap nothing that
-// is written with them or beside them.
+// square_back for the floats of a layer, norm, norm_back and turn for its
+// vectors, softmax and softmax_back for rows of scores, adam for a step of
+// the weights. A float lies in the memory of a card as its four bytes, the
+// lowest first, at an address that is a multiple of four, and an array of
+// floats is the first of the piece that is given for it. An array that is
+// written may be one that is read, and overlaps it in no other way; the
+// four arrays of float32_card_adam() overlap in no way at all, and the
+// scales of vectors overlap nothing that is written with them or beside
+// them.
 //
 // A call starts a program and does not wait for the card. The floats are
 // there when a function that waits for it has returned true: card_wait(),
@@ -52,6 +54,27 @@
                                           struct card_memory normed, struct card_memory scales,
                                           struct card_memory gradients, size_t rows,
                                           size_t length);
+
+// float32_turn() for such vectors: `turned` and `values` are pieces for
+// all their floats. length is a multiple of FLOAT32_HEAD, and period is
+// not zero.
+[[nodiscard]] bool float32_card_turn(struct card *card, struct card_memory turned,
+                                     struct card_memory values, size_t rows, size_t length,
+                                     uint64_t first, size_t period, bool back);
+
+// float32_softmax() for `rows` rows of `length` scores, one after another:
+// `shares` and `scores` are pieces for the floats of all of them. length is
+// from 1 to FLOAT32_ROW_MAX, and power from -64 to 64.
+[[nodiscard]] bool float32_card_softmax(struct card *card, struct card_memory shares,
+                                        struct card_memory scores, size_t rows, size_t length,
+                                        int power, bool causal);
+
+// float32_softmax_back() for such rows: `back`, `shares` and `gradients`
+// are pieces for all their floats.
+[[nodiscard]] bool float32_card_softmax_back(struct card *card, struct card_memory back,
+                                             struct card_memory shares,
+                                             struct card_memory gradients, size_t rows,
+                                             size_t length, int power, bool causal);
 
 [[nodiscard]] bool float32_card_adam(struct card *card, struct card_memory weights,
                                      struct card_memory first, struct card_memory second,

@@ -53,15 +53,15 @@ void bench(const char *name, void (*run)(void), size_t items, size_t bytes)
     const double per_call = best / (double)calls;
     const double per_item = per_call / (double)items;
     if (per_item < 1e-12) {
-        printf("  %-42s %10.2f fs", name, per_item * 1e15);
+        printf("  %-48s %10.2f fs", name, per_item * 1e15);
     } else if (per_item < 1e-9) {
-        printf("  %-42s %10.2f ps", name, per_item * 1e12);
+        printf("  %-48s %10.2f ps", name, per_item * 1e12);
     } else if (per_item < 1e-5) {
-        printf("  %-42s %10.1f ns", name, per_item * 1e9);
+        printf("  %-48s %10.1f ns", name, per_item * 1e9);
     } else if (per_item < 1e-2) {
-        printf("  %-42s %10.2f us", name, per_item * 1e6);
+        printf("  %-48s %10.2f us", name, per_item * 1e6);
     } else {
-        printf("  %-42s %10.2f ms", name, per_item * 1e3);
+        printf("  %-48s %10.2f ms", name, per_item * 1e3);
     }
     if (bytes != 0) {
         printf(" %9.1f MB/s", (double)bytes / per_call * 1e-6);
