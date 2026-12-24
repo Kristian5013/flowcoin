@@ -304,15 +304,21 @@ returns that result.
   was read and written less than 4 GiB after it, and the results of a
   product that take more than 4 GiB came out wrong.
 - A program that needs nothing of a card but its integers is written
-  once, for every card. What is built for Vulkan is put into the
-  assembly language of NVIDIA's driver, instruction for instruction, by
-  code in this repository, and the cards of the RTX 50 series run that.
-  Only what that language alone reaches, the tensor cores, is written in
-  it by hand. Two descriptions of a computation agree as far as the tests
-  of that computation go. One agrees with itself, and what has to be
-  right beside it is the putting into the other language, which every
-  program shares. A sum of floats that is written so takes 8 ps a float
-  on an RTX 5090 in the driver's language, and 10 through Vulkan.
+  once, for every card, in the language of none: as a list of steps,
+  each an operation on integers, a number of the card's memory that is
+  read or written, a loop or a condition. Each way of driving a card has
+  code of its own that writes the list out, the one in the assembly
+  language of NVIDIA's driver and the other as a module for Vulkan, and
+  neither reads what the other wrote. Only what the driver's language
+  alone reaches, the tensor cores, is written in it by hand. Two
+  descriptions of a computation agree as far as the tests of that
+  computation go. One agrees with itself, and what has to be right
+  beside it is the writing out, which every program shares. At first the
+  list was the module for Vulkan itself, which the code for NVIDIA's
+  cards put into their language: the one way of driving a card then
+  depended on the code and on the language of the other, and so would a
+  third have. A sum of floats that is written so takes 8 ps a float on
+  an RTX 5090 in the driver's language, and 10 to 11 through Vulkan.
 - The tensor cores are not used through Vulkan. What Vulkan offers of
   them multiplies matrices of bytes and of floats, not of NVFP4 with its
   scale for every sixteen elements. A product of NVFP4 takes three of
