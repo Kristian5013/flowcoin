@@ -55,6 +55,14 @@ collision is easier than finding a preimage, for a quantum computer too:
 the algorithm of Brassard, Høyer and Tapp takes about 2^(n/3) steps on a
 digest of n bits. That is 2^85 for 256 bits and 2^171 for 512.
 
+Every digest of the ledger is computed under a name. cSHAKE256
+(SP 800-185) is SHAKE256 with a string before what is hashed and other
+bits after it, and each string makes a function of its own: the
+identifier of a transaction, the digest of a program and what a signature
+covers are three functions, and none of them is the SHAKE256 that
+SLH-DSA and ML-KEM compute inside. So a digest of one kind is never a
+digest of another kind for other bytes.
+
 SHAKE128, SHA3-256 and SHA3-512 are implemented because ML-KEM prescribes
 them, and are used nowhere else.
 
@@ -119,8 +127,87 @@ Coins are unspent transaction outputs. A transaction names the outputs it
 spends, so transactions that spend different outputs are checked
 independently of each other.
 
-A block holds up to 128 megabytes, which a link of 1 Gbit/s carries in
-about a second and a link of 100 Mbit/s in about ten.
+- An output is an amount and the digest of a program, in 73 bytes
+  whatever its conditions are. Whoever spends it shows the program and
+  what the program starts from, and the output is spent if the program
+  then ends with the truth. A condition that is never used is never
+  shown. The digest has 64 bytes, as every digest that a collision would
+  break: several parties may write a program together, and none of them
+  must find a second program with its digest.
+- The program is written in the language of Bitcoin's outputs: a stack
+  of strings of bytes, and the operations of Bitcoin's Script under the
+  numbers that they have there. Several keys, some of a number of keys,
+  a secret, a time: such conditions are written in it without a change
+  of the protocol, and a program that is written for Bitcoin is written
+  for this ledger operation by operation. An output that could only name
+  one key was weighed, with every other condition a form that the
+  protocol defines, and so was a language of twenty-two operations that
+  writes the same conditions: either leaves less inside the rules that
+  every node has to agree on, and neither carries over what is known of
+  Bitcoin's programs.
+- Where the language differs from Bitcoin's, a decision of this ledger
+  is the reason. A program takes no signature from its stack: it asks
+  whether a key signed. It has one hash, SHAKE256. The hashes of Bitcoin
+  are not there: for each of them a quantum computer finds two inputs
+  with one digest in fewer than 2^128 steps. The price is that an output
+  here and one of Bitcoin cannot be locked by one secret, which an
+  exchange of the two coins without a third party would rest on. A lock
+  is by the height of a transaction or the age of an output, in blocks,
+  and none by the clock. A number has up to eight bytes. And two items
+  can be joined, which Bitcoin has switched off.
+- A program runs from its first byte to its last and never goes back.
+  So it ends, and what it costs is known from its length: it has no
+  loop, it may compute one digest for every 64 bytes of itself and of
+  what it is given, and its two stacks hold 64 items of 128 bytes. A
+  block of programs then costs a node no more than a block of
+  signatures: the costliest byte of a program takes one core 7.6 ns, and
+  a byte of a signature 10.6.
+- The language has one way to write a thing. An item is put into a
+  program in the fewest bytes that put it there; false is the string of
+  no bytes, true the byte 1, a number its bytes without one to spare,
+  and an operation that takes one of these refuses anything else. A
+  byte without a meaning makes a program wrong also where it would not
+  have run. What spends an output is then hard to write a second way
+  for someone who only sees it pass.
+- A program does not read the ledger. It may ask for the height of its
+  transaction and for the age of its input, two numbers that the
+  transaction states: a block holds a transaction only at that height or
+  above it, and spends an output only when it is that old. So whether a
+  program spends depends on the transaction alone and is found once.
+- Signatures are not items of a program. A transaction has them in a
+  table, each with its public key and each over the whole transaction,
+  and a program asks whether a key is in the table. A signature is
+  29 792 bytes: a key that spends a hundred outputs in one transaction
+  signs once. A signature that no program asked for makes a transaction
+  wrong, or anyone could add theirs to a transaction of others.
+- A signature covers the identifier of the transaction, the outputs
+  that it spends and the chain that it is made for. So whoever signs is
+  not told a wrong amount, and a transaction of one chain is none of
+  another. It does not cover what the programs are given: a party that
+  signs before a secret is known has to be able to.
+- The identifier of a transaction is the digest of its bytes up to the
+  programs and signatures. Nobody changes the identifier of a
+  transaction who cannot sign it, and a node that has checked a
+  signature may drop it.
+- A transaction lists its inputs in the order of the outputs that they
+  name. An output cannot be named twice in a transaction that is written
+  so, and no check has to find out. The keys of its signatures stand in
+  their order as well.
+- Every number of a transaction has one size and one place, so a
+  transaction is written in one way only.
+
+A block holds up to 128 megabytes, signatures included, and follows the
+block before it by ten minutes on average. A transfer from one key takes
+30 kilobytes with its signature, so about 4 200 of them fill a block.
+About one megabyte of such a block is what the identifiers of its
+transactions cover, which is what stays for ever; the rest is needed
+once, to check. A link of 1 Gbit/s carries a block in about a second
+and a link of 100 Mbit/s in about ten, and one core checks it in 1.4
+seconds. Smaller blocks were weighed, since what a node has to carry
+decides who can run one: 4 MiB hold 139 transfers. So was a limit that
+counts only what stays: 4 MiB of that come with more than 500 megabytes
+of signatures, which every node has to receive and check before it may
+drop them.
 
 ## Consensus: proof of work and training
 
@@ -145,16 +232,47 @@ width at a time, and the weights that a step adds are zero: the model
 computes after a step what it computed before it, and the training goes
 on from there.
 
+The weight of a chain is the proof of work of its blocks together with
+the training that they record as verified, and a contribution to the
+training names a block that it follows. The proof of work earns a tenth
+of the coins: if it alone decided which chain holds, a tenth of what the
+network pays would be all that an attacker has to outspend. Who wants to
+replace blocks has to bring their training again as well.
+
+A contribution is not checked by computing it again in full. If every
+contribution were, the network would compute everything twice, and a node
+that joins would have to repeat the training from the first block.
+
+- A contributor publishes one digest of everything that a step computed
+  for it.
+- After that it is asked for places of what it computed. They are drawn
+  when the digest stands, so they cannot be known before. What it shows
+  is checked on a processor, by the code that defines the result: one
+  operation at a time, with what the operation was given.
+- Who left out a part of the work is found by such a check as often as
+  the part is large.
+- One operation that was not computed as the engine defines it proves a
+  contribution wrong to every node alike, since every node computes that
+  operation to the same bytes. One check anywhere is enough, and no node
+  has to trust the one that made it.
+- A node that joins takes the model by its digest and repeats nothing.
+
+The price is that a card hashes what it computes, and that a
+contribution is paid when the time for the checks has passed.
+
 Not decided yet:
 
-- Who verifies a contribution to the training, and what keeps those who
-  verify from agreeing with those who train.
-- What protects the order of the blocks when the proof of work earns a
-  tenth of the coins: the reward of the miners is what an attacker has to
-  outspend.
+- How the digest of a step is laid out, how many places are asked for
+  and by whom, for how long, and what a contributor loses that is found
+  out. A number that was changed on purpose in a step that was otherwise
+  computed is not found by drawing places: what finds it is a share of
+  the contributions computed again in full, by cards that are drawn.
+- How a step of the training is divided among contributors, and how
+  what they computed becomes one model.
 - How many tokens stand for a parameter, which sizes the model passes
   through, and where its growth ends.
 - What the model is trained on.
+- How many coins there will be, and when.
 
 ## Training and inference
 
@@ -163,12 +281,12 @@ repository, as every primitive is, and not llama.cpp, vLLM or another
 one. What the network computes is part of what the nodes agree on, and
 that is not left to a project that others maintain.
 
-Every machine computes the same bytes. A contribution to the training is
-checked by computing it again, and the nodes agree on a model only if each
-of them arrives at the same one. A result that differed in its last bit
-from one graphics card to the next would divide them. So every operation
-of the engine has one result, defined to the bit, and whatever runs it
-returns that result.
+Every machine computes the same bytes. Whether a part of a contribution
+to the training is right is settled by computing that part again, on any
+machine, and the nodes agree on a model only if each of them arrives at
+the same one. A result that differed in its last bit from one graphics
+card to the next would divide them. So every operation of the engine has
+one result, defined to the bit, and whatever runs it returns that result.
 
 - The weights, and what they are multiplied with, are numbers in NVFP4:
   elements of four bits in blocks of sixteen, each block with a scale of
@@ -408,11 +526,12 @@ up to 0.015.
   which C has no words for; and the opening of a graphics driver's
   library, without which a machine has no cards.
 - The code lies in a directory for each part of the system: `base`,
-  which every other part stands on, `crypto`, `net`, and `engine`, which
-  trains the model and runs it. A file is included by its path from the
-  root, so where one part uses another, the line says so. Tests, known
-  answers and benchmarks are in `test/`, with a directory for each
-  module, and documents in `doc/`.
+  which every other part stands on, `crypto`, `net`, `chain`, which
+  holds the rules of the ledger, and `engine`, which trains the model
+  and runs it. A file is included by its path from the root, so where
+  one part uses another, the line says so. Tests, known answers and
+  benchmarks are in `test/`, with a directory for each module, and
+  documents in `doc/`.
 - A module has a header with what it offers and portable code that
   defines every result. Its other implementations return the same bytes,
   and the fastest that the machine supports is chosen when the program
