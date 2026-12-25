@@ -18,23 +18,62 @@ primitive is taken at category 5, the highest that the standards define,
 which is the strength of a key search on AES-256. What that costs in bytes
 and in time is known today; what a wrong estimate would cost is the ledger.
 
-Every primitive is a NIST standard, used as it is written, but one: the
-cipher of the connections between peers, for the reason given there.
+Every primitive is a NIST standard, used as it is written, but two: the
+cipher of the connections between peers and the signature of
+transactions, each for the reason given there. The signature is no
+standard yet, and what breaking it costs is an estimate of its authors
+that is younger than the others: the section on signatures says what is
+known.
 
-## Signatures: SLH-DSA-SHAKE-256s
+## Signatures: SQIsign
 
-FIPS 205, category 5. A public key is 64 bytes and a signature 29 792.
+SQIsign in the parameters that its specification calls NIST-V, as version
+3.0 of 1 September 2026 states them: the submission to the third round of
+NIST's call for additional signatures. A public key is 169 bytes and a
+signature 406.
 
-- The security of SLH-DSA rests on its hash function alone. No other
-  standardized signature scheme assumes less.
-- It keeps no state between signatures. A key restored from a backup signs
-  as safely as before, which the stateful hash-based schemes cannot offer.
-- Of the SHA-2 and SHAKE forms, SHAKE: the hash of the protocol is SHAKE256
-  as well, so signatures and ledger stand on one primitive.
-- Of the small and fast parameter sets, the small one. Its signature is
-  29 792 bytes against 49 856, and the size of a signature is paid by every
-  node that receives and checks it. Its slower signing is paid once, by
-  the one who spends.
+- The size decides. A signature is most of a transaction, and every node
+  receives each one. With SLH-DSA-SHAKE-256s, which was the signature
+  before, a signature is 29 792 bytes and a transfer 30 kilobytes: a
+  block of four thousand transfers took 128 megabytes, and a year of
+  full blocks 6.7 terabytes. No machine at home downloads that chain
+  after a few years, and a chain that such machines cannot check is
+  checked by few. With SQIsign a transfer takes about one kilobyte. No
+  post-quantum signature that is known has a smaller key and signature
+  together.
+- Its security rests on one problem of number theory: to find the
+  endomorphisms of a supersingular elliptic curve, which is as hard as
+  to find an isogeny between two such curves. A public key is a curve,
+  and a signature proves that the signer knows its endomorphisms.
+- It is not a standard. NIST took it into the third round in May 2026,
+  which lasts about two years, and its authors may still change it. It
+  is implemented here as version 3.0 states it, for the one prime
+  p = 17 * 2^664 - 1, and the ledger names the kind of a key, so that
+  keys of other parameters can come beside these.
+- The cost of the best known attack fell in 2026, from p^(1/2) to
+  p^(1/3) in time and in memory, and the primes of version 3.0 were
+  raised for it. Its authors write that the exact security of the
+  parameters is uncertain since then. Their estimate for these is 2^285
+  bit operations for an attacker with memory for 2^160 curves, and
+  2^148 queries for a quantum computer, where FlowCoin asks for 2^128.
+- Every coin rests on this one assumption. SLH-DSA, whose security rests
+  on its hash function alone, was weighed again as a second kind of key
+  that an owner could choose, and was left out: one signature, and
+  simpler rules. FN-DSA-1024 and ML-DSA-87, which stand on lattices and
+  are or are about to be standards of NIST, were weighed as well: a
+  transfer takes 3.4 and 7.5 kilobytes with them.
+- Verifying is slow next to those: the code of its authors takes 78
+  million cycles for a signature, 23 ms on a processor of 2022. So a key
+  signs a transaction once, however many of its inputs ask for it.
+- The code is written in this repository from the specification,
+  verification and signing alike. The code of its authors was weighed
+  for the signing, which only a wallet does and which is the most
+  intricate procedure of any signature; it is read here, and its known
+  answers are the first test.
+- Anyone can change a signature of SQIsign into another that holds for
+  the same message. The identifier of a transaction leaves the
+  signatures out, so no identifier changes by it, and a block fixes the
+  signatures that it holds.
 
 ## Key establishment: ML-KEM-1024
 
@@ -45,7 +84,7 @@ each.
 ## Hashing: SHAKE256
 
 FIPS 202. One function computes every hash of the protocol. It is the
-function SLH-DSA-SHAKE-256s is built from, and it gives output of any
+function that SQIsign hashes with as well, and it gives output of any
 length.
 
 A digest is 64 bytes wherever two inputs with the same digest would break
@@ -60,7 +99,7 @@ Every digest of the ledger is computed under a name. cSHAKE256
 bits after it, and each string makes a function of its own: the
 identifier of a transaction, the identifier of a block, the digest of a
 program, what a signature covers and what joins two digests of a tree are
-functions of their own, and none of them is the SHAKE256 that SLH-DSA and
+functions of their own, and none of them is the SHAKE256 that SQIsign and
 ML-KEM compute inside. So a digest of one kind is never a digest of
 another kind for other bytes.
 
@@ -162,7 +201,7 @@ independently of each other.
   what it is given, and its two stacks hold 64 items of 128 bytes. A
   block of programs then costs a node no more than a block of
   signatures: the costliest byte of a program takes one core 7.6 ns, and
-  a byte of a signature 10.6.
+  a byte of a signature more than that.
 - The language has one way to write a thing. An item is put into a
   program in the fewest bytes that put it there; false is the string of
   no bytes, true the byte 1, a number its bytes without one to spare,
@@ -178,9 +217,10 @@ independently of each other.
 - Signatures are not items of a program. A transaction has them in a
   table, each with its public key and each over the whole transaction,
   and a program asks whether a key is in the table. A signature is
-  29 792 bytes: a key that spends a hundred outputs in one transaction
-  signs once. A signature that no program asked for makes a transaction
-  wrong, or anyone could add theirs to a transaction of others.
+  what a node checks longest: a key that spends a hundred outputs in one
+  transaction signs once. A signature that no program asked for makes a
+  transaction wrong, or anyone could add theirs to a transaction of
+  others.
 - A signature covers the identifier of the transaction, the outputs
   that it spends and the chain that it is made for. So whoever signs is
   not told a wrong amount, and a transaction of one chain is none of
@@ -197,19 +237,21 @@ independently of each other.
 - Every number of a transaction has one size and one place, so a
   transaction is written in one way only.
 
-A block holds up to 128 megabytes, signatures included, and follows the
-block before it by ten minutes on average. A transfer from one key takes
-30 kilobytes with its signature, so about 4 200 of them fill a block.
-About one megabyte of such a block is what the identifiers of its
-transactions cover, which is what stays for ever; the rest is needed
-once, to check. A link of 1 Gbit/s carries a block in about a second
-and a link of 100 Mbit/s in about ten, and one core checks it in 1.5
-seconds: 0.13 to hash its bytes, and the rest for its signatures.
-Smaller blocks were weighed, since what a node has to carry decides who
-can run one: 4 MiB hold 139 transfers. So was a limit that counts only
-what stays: 4 MiB of that come with more than 500 megabytes of
-signatures, which every node has to receive and check before it may drop
-them.
+A block holds up to 4 MiB, signatures included, and follows the block
+before it by ten minutes on average. A transfer from one key takes about
+a kilobyte with its key and its signature, so about four thousand of
+them fill a block, and a year of full blocks is 220 gigabytes: a chain
+that a machine at home downloads and checks. By the numbers of the
+authors of SQIsign the signatures of a full block take one core a minute
+and a half. While a signature was 29 792 bytes, a block held 128
+megabytes for as many transfers, and 4 MiB held 139 of them.
+
+A block does not commit to the outputs that are unspent. A node comes to
+them by applying the blocks from the first one on, as in Bitcoin. A root
+of them in every header was weighed, with which a node starts from a
+recent block and a wallet is shown that an output is unspent. It was
+left out: it mends a chain that is too large to download, and a smaller
+signature takes that away at its cause.
 
 A block is a header of 228 bytes, the number of its transactions and the
 transactions. The header names the block before it, the height and the
@@ -594,12 +636,12 @@ up to 0.015.
   which C has no words for; and the opening of a graphics driver's
   library, without which a machine has no cards.
 - The code lies in a directory for each part of the system: `base`,
-  which every other part stands on, `crypto`, `net`, `chain`, which
-  holds the rules of the ledger, and `engine`, which trains the model
-  and runs it. A file is included by its path from the root, so where
-  one part uses another, the line says so. Tests, known answers and
-  benchmarks are in `test/`, with a directory for each module, and
-  documents in `doc/`.
+  which every other part stands on, `crypto`, `sqisign`, which is the
+  signature of the ledger, `net`, `chain`, which holds the rules of the
+  ledger, and `engine`, which trains the model and runs it. A file is
+  included by its path from the root, so where one part uses another,
+  the line says so. Tests, known answers and benchmarks are in `test/`,
+  with a directory for each module, and documents in `doc/`.
 - A module has a header with what it offers and portable code that
   defines every result. Its other implementations return the same bytes,
   and the fastest that the machine supports is chosen when the program
@@ -607,6 +649,9 @@ up to 0.015.
 - A cryptographic primitive is one file that holds all of them: the
   portable code and the code for the vector instructions of a processor
   share one description of the algorithm and are read against each other.
+  SQIsign is too large for that. It has a directory of its own, with a
+  file for each of its layers, from the arithmetic of its field up to
+  the signature.
 - A module of the engine keeps them apart, a file for each, in the
   directory of the back end that runs it: `cpu`, `cuda`, `vulkan`. They
   are written in languages of their own there, the instructions of a
