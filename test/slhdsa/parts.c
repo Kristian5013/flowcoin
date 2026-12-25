@@ -484,7 +484,7 @@ static void check_work(void (*work)(void *))
 #endif
 }
 
-static void test_work(void)
+static void test_workers(void)
 {
     fill_pattern(work_seed, sizeof work_seed);
     fill_pattern(work_message, sizeof work_message);
@@ -509,6 +509,6 @@ void test_slhdsa_parts(void)
     test_xmss();
     test_digest();
 #if defined(__OPTIMIZE__)
-    test_work();
+    test_workers();
 #endif
 }

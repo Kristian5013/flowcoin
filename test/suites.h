@@ -29,5 +29,6 @@ void test_slhdsa_parts(void);
 void test_transaction(void);
 void test_transport(void);
 void test_transport_parts(void);
+void test_work(void);
 
 #endif

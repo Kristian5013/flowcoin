@@ -71,6 +71,7 @@ set(core_sources
   base/cpu.c
   chain/script.c
   chain/transaction.c
+  chain/work.c
   crypto/chachapoly.c
   crypto/keccak.c
   crypto/mlkem.c

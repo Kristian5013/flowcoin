@@ -170,7 +170,7 @@ static void check_packet(void (*work)(void *), struct work *argument,
     CHECK(direction->number == before.number + 1);
 }
 
-static void test_work(void)
+static void test_workers(void)
 {
     // Packets that the code for AVX2 takes at once, and packets of several
     // batches, with and without a rest.
@@ -220,6 +220,6 @@ void test_transport_parts(void)
 {
     test_nonce();
 #if defined(__OPTIMIZE__)
-    test_work();
+    test_workers();
 #endif
 }

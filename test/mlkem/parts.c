@@ -1066,7 +1066,7 @@ static void check_work(void (*work)(void *), void *argument,
 #endif
 }
 
-static void test_work(void)
+static void test_workers(void)
 {
     uint8_t pattern[MLKEM_SEED_BYTES + MLKEM_RANDOM_BYTES];
     uint8_t input[MLKEM_SYM_BYTES + 1];
@@ -1123,6 +1123,6 @@ void test_mlkem_parts(void)
     test_pke_keygen();
     test_decrypt();
 #if defined(__OPTIMIZE__)
-    test_work();
+    test_workers();
 #endif
 }

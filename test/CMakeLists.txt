@@ -34,6 +34,7 @@ set(test_sources
   transaction/tests.c
   transport/parts.c
   transport/tests.c
+  work/tests.c
 )
 
 # The tests look at what a function leaves on its stack by running it on a
