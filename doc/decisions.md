@@ -58,10 +58,11 @@ digest of n bits. That is 2^85 for 256 bits and 2^171 for 512.
 Every digest of the ledger is computed under a name. cSHAKE256
 (SP 800-185) is SHAKE256 with a string before what is hashed and other
 bits after it, and each string makes a function of its own: the
-identifier of a transaction, the digest of a program and what a signature
-covers are three functions, and none of them is the SHAKE256 that
-SLH-DSA and ML-KEM compute inside. So a digest of one kind is never a
-digest of another kind for other bytes.
+identifier of a transaction, the identifier of a block, the digest of a
+program, what a signature covers and what joins two digests of a tree are
+functions of their own, and none of them is the SHAKE256 that SLH-DSA and
+ML-KEM compute inside. So a digest of one kind is never a digest of
+another kind for other bytes.
 
 SHAKE128, SHA3-256 and SHA3-512 are implemented because ML-KEM prescribes
 them, and are used nowhere else.
@@ -202,19 +203,50 @@ block before it by ten minutes on average. A transfer from one key takes
 About one megabyte of such a block is what the identifiers of its
 transactions cover, which is what stays for ever; the rest is needed
 once, to check. A link of 1 Gbit/s carries a block in about a second
-and a link of 100 Mbit/s in about ten, and one core checks it in 1.4
-seconds. Smaller blocks were weighed, since what a node has to carry
-decides who can run one: 4 MiB hold 139 transfers. So was a limit that
-counts only what stays: 4 MiB of that come with more than 500 megabytes
-of signatures, which every node has to receive and check before it may
-drop them.
+and a link of 100 Mbit/s in about ten, and one core checks it in 1.5
+seconds: 0.13 to hash its bytes, and the rest for its signatures.
+Smaller blocks were weighed, since what a node has to carry decides who
+can run one: 4 MiB hold 139 transfers. So was a limit that counts only
+what stays: 4 MiB of that come with more than 500 megabytes of
+signatures, which every node has to receive and check before it may drop
+them.
+
+A block is a header of 228 bytes, the number of its transactions and the
+transactions. The header names the block before it, the height and the
+time of its own, the target of its proof of work, two roots and a nonce,
+and the identifier of a block is the digest of its header.
+
+- The header holds two roots: one of the identifiers of the
+  transactions, and one of the digests of all their bytes. The first is
+  what stays, and whoever keeps no more can still be shown that a
+  transaction is in a block. The second ties the programs and signatures
+  to the block. Without it, whoever passes a block on could change a
+  signature in it, and a node would refuse for good a block that is
+  right.
+- A root is that of a tree: two digests are joined into one, level by
+  level, and a digest with none beside it goes up as it is. Bitcoin
+  joins such a digest with itself, and two lists of transactions then
+  have one root there. What joins two digests is a function of its own,
+  so a node of a tree is never taken for a leaf, as a transaction of 64
+  bytes can be in Bitcoin.
+- The first transaction of a block creates its coins, and no other
+  creates any. It states the height of its block, so no two such
+  transactions are the same bytes. No other transaction is of a block
+  above the one that it stands in.
+- The nonce has 16 bytes and stands last. Whoever looks for a block
+  computes over the rest of the header once, and a try is one
+  permutation of Keccak. Nobody runs out of nonces: with the four bytes
+  that Bitcoin has, a miner changes a transaction to go on.
+- A header has one version, and a block of any other is none. Its
+  numbers have one size and one place each, as those of a transaction.
 
 ## Consensus: proof of work and training
 
 Two kinds of work earn new coins.
 
-- A light proof of work on SHAKE256 orders the blocks. It earns a tenth
-  of the coins.
+- A light proof of work on SHAKE256 orders the blocks: the identifier
+  of a block, read as a number of 512 bits, is at most the target of the
+  block. It earns a tenth of the coins.
 - The training of a neural network earns nine tenths. Participants give
   the computation of their graphics cards, a block records which of them
   contributed which updates in an epoch of the training, and a
@@ -237,7 +269,42 @@ the training that they record as verified, and a contribution to the
 training names a block that it follows. The proof of work earns a tenth
 of the coins: if it alone decided which chain holds, a tenth of what the
 network pays would be all that an attacker has to outspend. Who wants to
-replace blocks has to bring their training again as well.
+replace blocks has to bring their training again as well. The work of a
+block is the number of tries that its target takes on average: 2^512
+divided by the target.
+
+Fifty coins are new in a block, and half as many after every 210 000
+blocks, which is about four years. It is the schedule of Bitcoin, and a
+coin has 100 000 000 units as there. The first block of a chain creates
+none. That comes to 20 999 949.9769 coins, the last unit of them in
+block 6 929 999, about 132 years after the first. Of the new coins of a
+block a tenth is for whoever found it, rounded down to the unit, and the
+rest is for the training.
+
+A reward that falls a little with every block, to the same half in four
+years, was weighed: there the income of those who mine and train never
+halves from one block to the next. The halving was chosen as the
+schedule that is known and that anyone computes.
+
+The target changes every 2016 blocks, as in Bitcoin: by the time that
+these took against ten minutes for each, and by four times at most
+either way. A target that follows every block was weighed. When nine
+tenths of the miners leave, it brings the blocks back to ten minutes in
+about a week, while a target that stands for 2016 blocks stands for 140
+days then. The rule of Bitcoin was chosen as the simple one that is
+known. It is not taken over in three places:
+
+- The time of a period is counted from the last block of the period
+  before it. Bitcoin counts from the first block of the period itself,
+  which is 2015 intervals for 2016 blocks: the time from the last block
+  of a period to the first of the next counts for neither. Miners who
+  write the times of the blocks at these places can make every period
+  seem longer than it was there, and the target rise without end.
+  Counted so, the times of the periods add up to the time from the
+  first block to the last, whatever is written between.
+- A target is written in four bytes as in Bitcoin, but without a sign,
+  so every target is written in one way.
+- No target is above that of the first block.
 
 A contribution is not checked by computing it again in full. If every
 contribution were, the network would compute everything twice, and a node
@@ -272,7 +339,8 @@ Not decided yet:
 - How many tokens stand for a parameter, which sizes the model passes
   through, and where its growth ends.
 - What the model is trained on.
-- How many coins there will be, and when.
+- Which times a block may state, which the rule of the target rests on.
+- The first block of the chain, and its target.
 
 ## Training and inference
 
