@@ -2231,32 +2231,6 @@ static void test_card_far(struct card *card)
     free(read);
 }
 
-// Whether the memory of a card is memory of this process: a piece lies
-// here at its address, with its bytes, whatever is written to it. It does
-// where the programs are computed on the processor.
-static bool card_here(struct card *card)
-{
-    struct card_memory memory;
-    uint8_t written[GUARD];
-    uint8_t found[GUARD];
-
-    if (card->kind != CARD_SPIRV || !card_allocate(card, &memory, sizeof written)) {
-        return false;
-    }
-    bool here = true;
-
-    for (size_t round = 0; round < 2 && here; round++) {
-        for (size_t i = 0; i < sizeof written; i++) {
-            written[i] = (uint8_t)(151 * i + 89 * round + 7);
-        }
-        here = card_write(card, memory, written, sizeof written) && card_wait(card) &&
-               check_peek(found, (uintptr_t)memory.address, sizeof found) &&
-               memcmp(found, written, sizeof written) == 0;
-    }
-    card_free(card, memory);
-    return here;
-}
-
 // A product reads nothing but its two matrices and writes nothing but its
 // results. No result tells whether it does, and a card need not fail over
 // a read behind a piece (card.h). But where the memory of the card is
@@ -2566,13 +2540,1623 @@ static void test_card_stack(void)
 
 #endif
 
+// Matrices that a card makes itself, and many products by one program.
+
+enum : size_t {
+    // The floats that one program makes matrices of here: those of the
+    // longest sweep at every exponent.
+    MANY_FLOATS = 89 * 60096,
+    // The bytes of the matrices that are fetched as the card keeps them.
+    MANY_BYTES = (size_t)16 << 20,
+};
+
+static float many_floats[MANY_FLOATS];
+static float many_values[MANY_FLOATS];
+static float many_got[MANY_FLOATS];
+static float turned_floats[ELEMENTS_MAX];
+static uint8_t many_bytes[2][GUARD + MANY_BYTES + GUARD];
+static uint8_t many_exponents[2][GUARD + 4096 + GUARD];
+
+// Matrices on a card with their exponents, each of the two between bytes
+// that hold UNWRITTEN.
+struct on_matrices {
+    struct nvfp4_card_matrices matrices;
+    struct card_memory all;
+    struct card_memory all_exponents;
+};
+
+static bool matrices_on(struct card *card, struct on_matrices *on, size_t count, size_t rows,
+                        size_t length)
+{
+    const size_t bytes = count * nvfp4_card_bytes(rows, length);
+    const size_t exponents = count * sizeof(int32_t);
+
+    assert(bytes <= MANY_BYTES && exponents <= 4096);
+    *on = (struct on_matrices){.matrices = {.count = count, .rows = rows, .length = length}};
+    memset(many_bytes[0], UNWRITTEN, GUARD + (bytes > exponents ? bytes : exponents) + GUARD);
+    if (!card_allocate(card, &on->all, GUARD + bytes + GUARD) ||
+        !card_allocate(card, &on->all_exponents, GUARD + exponents + GUARD) ||
+        !card_write(card, on->all, many_bytes[0], GUARD + bytes + GUARD) ||
+        !card_write(card, on->all_exponents, many_bytes[0], GUARD + exponents + GUARD)) {
+        return false;
+    }
+    on->matrices.memory = card_part(on->all, GUARD, bytes);
+    on->matrices.exponents = card_part(on->all_exponents, GUARD, exponents);
+    return true;
+}
+
+static void matrices_off(struct card *card, struct on_matrices *on)
+{
+    card_free(card, on->all_exponents);
+    card_free(card, on->all);
+}
+
+// Fetches matrices as the card keeps them, into one of two places. False
+// if the card fails or the bytes around them are not as they were.
+static bool matrices_fetch(struct card *card, size_t place, const struct on_matrices *on)
+{
+    const size_t bytes = on->matrices.memory.bytes;
+    const size_t exponents = on->matrices.exponents.bytes;
+
+    return card_read(card, many_bytes[place], on->all, GUARD + bytes + GUARD) &&
+           card_read(card, many_exponents[place], on->all_exponents,
+                     GUARD + exponents + GUARD) &&
+           around_holds(many_bytes[place], GUARD, bytes, GUARD + bytes + GUARD) &&
+           around_holds(many_exponents[place], GUARD, exponents, GUARD + exponents + GUARD);
+}
+
+// Whether two sets of matrices on a card are the same bytes, those that
+// stand for vectors that a matrix has not among them, with the same
+// exponents.
+static bool matrices_same(struct card *card, const struct on_matrices *a,
+                          const struct on_matrices *b)
+{
+    return matrices_fetch(card, 0, a) && matrices_fetch(card, 1, b) &&
+           memcmp(many_bytes[0], many_bytes[1], GUARD + a->matrices.memory.bytes) == 0 &&
+           memcmp(many_exponents[0], many_exponents[1], GUARD + a->matrices.exponents.bytes) == 0;
+}
+
+// The ways in which floats become a matrix.
+enum way { NEAREST, BOTH_WAYS, AT_RANDOM };
+
+// The floats of a matrix the other way round: `length` vectors of `rows`
+// as `rows` vectors of `length`.
+static const float *turned_of(const float *values, size_t rows, size_t length)
+{
+    for (size_t i = 0; i < rows; i++) {
+        for (size_t j = 0; j < length; j++) {
+            turned_floats[i * length + j] = values[j * rows + i];
+        }
+    }
+    return turned_floats;
+}
+
+// The matrices that a card makes of `count` arrays of rows * length
+// floats in one of the three ways, as the floats are or the other way
+// round, set against those of the processor: the bytes of the matrices as
+// a card keeps them, their exponents, the values that the card makes of
+// them again, and for matrices that are made both ways their transposes.
+// Matrix m at random is made under the number `number` + m * `step`.
+static void card_quantized(struct card *card, const float *values, size_t count, size_t rows,
+                           size_t length, enum way way, bool turned,
+                           const uint8_t key[static NVFP4_KEY_BYTES], uint64_t number,
+                           uint64_t step)
+{
+    const size_t floats_of = rows * length;
+    const size_t all = count * floats_of;
+    struct on_matrices made;
+    struct on_matrices wanted;
+    struct on_matrices across = {0};
+    struct on_matrices wanted_across = {0};
+    struct card_memory on_values = {0};
+    struct card_memory on_floats = {0};
+    struct card_memory spare = {0};
+    bool placed = matrices_on(card, &made, count, rows, length) &&
+                  matrices_on(card, &wanted, count, rows, length) &&
+                  card_allocate(card, &on_values, all * sizeof(float) + 4) &&
+                  card_allocate(card, &on_floats, all * sizeof(float) + 4) &&
+                  card_allocate(card, &spare,
+                                nvfp4_card_exponents_bytes(count, floats_of) + 4) &&
+                  card_write(card, on_values, values, all * sizeof(float));
+
+    assert(all <= MANY_FLOATS && floats_of <= ELEMENTS_MAX);
+    if (placed && way == BOTH_WAYS) {
+        placed = matrices_on(card, &across, count, length, rows) &&
+                 matrices_on(card, &wanted_across, count, length, rows);
+        // A transpose has the exponents of its matrix, where they lie.
+        across.matrices.exponents = made.matrices.exponents;
+        wanted_across.matrices.exponents = wanted.matrices.exponents;
+    }
+    if (!placed) {
+        CHECK(false);
+        return;
+    }
+    for (size_t m = 0; m < count; m++) {
+        const float *const here = values + m * floats_of;
+        const float *const from = turned ? turned_of(here, rows, length) : here;
+        struct nvfp4 *const matrix = shape(&first, rows, length);
+
+        if (way == NEAREST) {
+            nvfp4_quantize(matrix, from);
+        } else if (way == BOTH_WAYS) {
+            nvfp4_quantize_transposable(matrix, from);
+        } else {
+            nvfp4_quantize_random(matrix, from, key, number + m * step);
+        }
+        CHECK(nvfp4_card_put_at(card, &wanted.matrices, m, matrix));
+        // Its values, as the floats lie, and its transpose.
+        nvfp4_values(many_values + m * floats_of, matrix);
+        if (turned) {
+            for (size_t i = 0; i < rows; i++) {
+                for (size_t j = 0; j < length; j++) {
+                    turned_floats[j * rows + i] = many_values[m * floats_of + i * length + j];
+                }
+            }
+            memcpy(many_values + m * floats_of, turned_floats, floats_of * sizeof(float));
+        }
+        if (way == BOTH_WAYS) {
+            struct nvfp4 *const transpose = shape(&second, length, rows);
+
+            nvfp4_transpose(transpose, matrix);
+            CHECK(nvfp4_card_put_at(card, &wanted_across.matrices, m, transpose));
+        }
+    }
+    CHECK(nvfp4_card_exponents(card, made.matrices.exponents, on_values, count, floats_of,
+                               spare));
+    if (way == NEAREST) {
+        CHECK(nvfp4_card_quantize(card, &made.matrices, on_values, turned));
+    } else if (way == BOTH_WAYS) {
+        CHECK(nvfp4_card_quantize_transposable(card, &made.matrices, on_values));
+        CHECK(nvfp4_card_transpose(card, &across.matrices, &made.matrices));
+    } else {
+        CHECK(nvfp4_card_quantize_random(card, &made.matrices, on_values, turned, key, number,
+                                         step));
+    }
+    CHECK(nvfp4_card_values(card, on_floats, &made.matrices, turned));
+    CHECK(matrices_same(card, &made, &wanted));
+    CHECK(card_read(card, many_got, on_floats, all * sizeof(float)));
+    CHECK(memcmp(many_got, many_values, all * sizeof(float)) == 0);
+    // The floats are as they were.
+    CHECK(card_read(card, many_got, on_values, all * sizeof(float)));
+    CHECK(memcmp(many_got, values, all * sizeof(float)) == 0);
+    if (way == BOTH_WAYS) {
+        // The exponents of the transposes are those that were set against
+        // each other above: only the bytes of the matrices are left.
+        CHECK(card_read(card, many_bytes[0], across.all, across.all.bytes) &&
+              card_read(card, many_bytes[1], wanted_across.all, wanted_across.all.bytes));
+        CHECK(memcmp(many_bytes[0], many_bytes[1], across.all.bytes) == 0);
+        matrices_off(card, &wanted_across);
+        matrices_off(card, &across);
+    }
+    card_free(card, spare);
+    card_free(card, on_floats);
+    card_free(card, on_values);
+    matrices_off(card, &wanted);
+    matrices_off(card, &made);
+    CHECK(card->failure == 0);
+}
+
+// Drawn floats for `count` matrices, each with exponents of its own.
+static void draw_many(float *values, size_t count, size_t floats_of, size_t shape_number)
+{
+    for (size_t m = 0; m < count; m++) {
+        const uint8_t low = (uint8_t)(40 + (m * 37 + shape_number * 11) % 150);
+        const uint8_t span = shape_number % 3 == 0 ? 3 : shape_number % 3 == 1 ? 12 : 60;
+
+        draw_floats(values + m * floats_of, floats_of, (uint8_t)(shape_number * 16 + m), low,
+                    span, 16);
+    }
+    // One matrix of zeros among several.
+    if (count > 1) {
+        memset(values + floats_of, 0, floats_of * sizeof(float));
+    }
+}
+
+// The matrices of the tests above, which were set against the model, made
+// by a card: the cases that were placed by hand and the drawn ones, in
+// each of the three ways.
+static void test_card_quantized_cases(struct card *card)
+{
+    uint8_t key[NVFP4_KEY_BYTES];
+
+    for (size_t c = 0; c < COUNT(nvfp4_made); c++) {
+        const struct nvfp4_made *const made = &nvfp4_made[c];
+
+        for (size_t i = 0; i < made->rows * made->length; i++) {
+            floats[i] = float_of(made->floats[i]);
+        }
+        card_quantized(card, floats, 1, made->rows, made->length, NEAREST, false, key, 0, 0);
+    }
+    for (size_t c = 0; c < COUNT(nvfp4_drawn); c++) {
+        const struct nvfp4_drawn *const drawn = &nvfp4_drawn[c];
+
+        draw_floats(floats, drawn->rows * drawn->length, drawn->number, drawn->low, drawn->span,
+                    drawn->zeros);
+        card_quantized(card, floats, 1, drawn->rows, drawn->length, NEAREST, false, key, 0, 0);
+        card_quantized(card, floats, 1, drawn->rows, drawn->length, NEAREST, true, key, 0, 0);
+    }
+    for (size_t c = 0; c < COUNT(nvfp4_random_made); c++) {
+        const struct nvfp4_random_made *const made = &nvfp4_random_made[c];
+
+        CHECK(unhex(key, sizeof key, made->key) == sizeof key);
+        for (size_t i = 0; i < made->rows * made->length; i++) {
+            floats[i] = float_of(made->floats[i]);
+        }
+        card_quantized(card, floats, 1, made->rows, made->length, AT_RANDOM, false, key,
+                       made->number, 0);
+    }
+    for (size_t c = 0; c < COUNT(nvfp4_random_drawn); c++) {
+        const struct nvfp4_random_drawn *const drawn = &nvfp4_random_drawn[c];
+
+        CHECK(unhex(key, sizeof key, drawn->key) == sizeof key);
+        draw_floats(floats, drawn->rows * drawn->length, drawn->floats, drawn->low, drawn->span,
+                    drawn->zeros);
+        card_quantized(card, floats, 1, drawn->rows, drawn->length, AT_RANDOM, false, key,
+                       drawn->number, 0);
+        card_quantized(card, floats, 1, drawn->rows, drawn->length, AT_RANDOM, true, key,
+                       drawn->number, 0);
+    }
+    for (size_t c = 0; c < COUNT(nvfp4_transposable_made); c++) {
+        const struct nvfp4_transposable_made *const made = &nvfp4_transposable_made[c];
+
+        memset(floats, 0, made->rows * made->length * sizeof *floats);
+        for (size_t p = 0; p < made->count; p++) {
+            floats[made->places[p].row * made->length + made->places[p].column] =
+                float_of(made->places[p].bits);
+        }
+        card_quantized(card, floats, 1, made->rows, made->length, BOTH_WAYS, false, key, 0, 0);
+    }
+    for (size_t c = 0; c < COUNT(nvfp4_transposable_drawn); c++) {
+        const struct nvfp4_transposable_drawn *const drawn = &nvfp4_transposable_drawn[c];
+
+        draw_floats(floats, drawn->rows * drawn->length, drawn->number, drawn->low, drawn->span,
+                    drawn->zeros);
+        card_quantized(card, floats, 1, drawn->rows, drawn->length, BOTH_WAYS, false, key, 0, 0);
+    }
+}
+
+// The floats on the lines of the rounding, at every exponent of a matrix
+// by one program: 89 matrices that differ in their exponents alone. A
+// sweep is one vector on the processor. Here its groups are the vectors of
+// a matrix, which is the same bytes, where no number depends on the place
+// of an element in its vector; the numbers r of random rounding do, so
+// there a matrix is the one vector.
+static void test_card_swept(struct card *card)
+{
+    static sweep_function *const sweeps[] = {sweep_scales, sweep_elements, sweep_groups};
+    static sweep_function *const random_sweeps[] = {sweep_random_scales, sweep_random_elements};
+    enum : size_t { EXPONENTS = NVFP4_EXPONENT_MAX - NVFP4_EXPONENT_MIN + 1 };
+    size_t count = 0;
+
+    for (size_t s = 0; s < COUNT(sweeps); s++) {
+        for (size_t e = 0; e < EXPONENTS; e++) {
+            count = sweeps[s](floats, NVFP4_EXPONENT_MIN + (int)e);
+            assert(EXPONENTS * count <= MANY_FLOATS);
+            memcpy(many_floats + e * count, floats, count * sizeof(float));
+        }
+        card_quantized(card, many_floats, EXPONENTS, count / NVFP4_GROUP, NVFP4_GROUP, NEAREST,
+                       false, swept_key, 0, 0);
+    }
+    sweep_r();
+    for (size_t s = 0; s < COUNT(random_sweeps); s++) {
+        for (size_t e = 0; e < EXPONENTS; e++) {
+            count = random_sweeps[s](floats, NVFP4_EXPONENT_MIN + (int)e);
+            memcpy(many_floats + e * count, floats, count * sizeof(float));
+        }
+        card_quantized(card, many_floats, EXPONENTS, 1, count, AT_RANDOM, false, swept_key,
+                       swept_number, 0);
+    }
+    // The exponent of a matrix, at every exponent and beyond the limits,
+    // to either side of the float that decides it and on it.
+    count = 0;
+    for (int exponent = NVFP4_EXPONENT_MIN - 3; exponent <= NVFP4_EXPONENT_MAX + 3; exponent++) {
+        for (uint32_t near = 0; near < 3; near++) {
+            memset(many_floats + count, 0, NVFP4_GROUP * sizeof(float));
+            many_floats[count] = float_of(number_bits(6 * 448, exponent) + near - 1);
+            count += NVFP4_GROUP;
+        }
+    }
+    card_quantized(card, many_floats, count / NVFP4_GROUP, 1, NVFP4_GROUP, NEAREST, false,
+                   swept_key, 0, 0);
+    card_quantized(card, many_floats, count / NVFP4_GROUP, 1, NVFP4_GROUP, AT_RANDOM, false,
+                   swept_key, 7, 3);
+}
+
+// Drawn matrices of the shapes that take every way through the programs:
+// vectors around those of a record and of a block, one group and many, one
+// matrix and many with exponents of their own, floats in one piece of 4096
+// for the largest of them, in several and in pieces of pieces.
+static void test_card_quantized_shapes(struct card *card)
+{
+    static const size_t shapes[][3] = {
+        {1, 1, 64},     {3, 5, 64},     {2, 32, 64},   {2, 33, 128},   {7, 31, 64},
+        {4, 64, 64},    {1, 100, 320},  {5, 7, 1024},  {16, 64, 64},   {2, 129, 192},
+        {40, 3, 64},    {1, 63, 8192},  {3, 2, 65536}, {1, 1, 524288}, {2, 127, 4096},
+        {129, 1, 64},   {1, 4096, 64},  {2, 1, 4096},  {2, 1, 4160},
+    };
+    static const size_t squares[][3] = {
+        {1, 64, 64},   {4, 64, 64},   {2, 64, 1024}, {1, 128, 192}, {3, 192, 128},
+        {1, 1024, 64}, {5, 256, 256}, {40, 64, 64},  {1, 64, 8192}, {1, 4096, 64},
+    };
+    uint8_t key[NVFP4_KEY_BYTES];
+
+    fill_pattern(key, sizeof key);
+    for (size_t s = 0; s < COUNT(shapes); s++) {
+        const size_t count = shapes[s][0];
+        const size_t rows = shapes[s][1];
+        const size_t length = shapes[s][2];
+
+        draw_many(many_floats, count, rows * length, s);
+        card_quantized(card, many_floats, count, rows, length, NEAREST, false, key, 0, 0);
+        card_quantized(card, many_floats, count, rows, length, NEAREST, true, key, 0, 0);
+        card_quantized(card, many_floats, count, rows, length, AT_RANDOM, false, key,
+                       UINT64_C(0x0123456789abcdef) + s, s % 2 == 0 ? 256 : UINT64_C(0x100000001));
+        card_quantized(card, many_floats, count, rows, length, AT_RANDOM, true, key,
+                       UINT64_MAX - s, s % 2 == 0 ? 1 : 0);
+    }
+    for (size_t s = 0; s < COUNT(squares); s++) {
+        draw_many(many_floats, squares[s][0], squares[s][1] * squares[s][2], 20 + s);
+        card_quantized(card, many_floats, squares[s][0], squares[s][1], squares[s][2], BOTH_WAYS,
+                       false, key, 0, 0);
+    }
+}
+
+// What the drawn floats do not come to. The ends of the floats, each the
+// largest of a matrix of its own: floats that are no numbers, with every
+// bit of the mantissa set and with one, in either sign, the infinite ones,
+// the largest and the smallest that are numbers, and the two zeros. And
+// matrices both ways in which one of the sixteen scales of a square lies
+// far below the others and is brought up to them, each of the sixteen in
+// turn: the first thread of a block works that out, and leaves it where
+// every thread finds the scales of its own vector.
+static void test_card_ends(struct card *card)
+{
+    static const uint32_t ends[] = {
+        0x7fffffff, 0xffffffff, 0x7fc00000, 0xff800001, 0x7f800000, 0xff800000,
+        0x7f7fffff, 0xff7fffff, 0x00800000, 0x80800000, 0x007fffff, 0x807fffff,
+        0x00000001, 0x80000001, 0x00000000, 0x80000000,
+    };
+    enum : size_t { SIDE = NVFP4_GROUP, EACH = SIDE * SIDE, TILES = 16 };
+    uint8_t key[NVFP4_KEY_BYTES];
+
+    static_assert(COUNT(ends) * EACH <= MANY_FLOATS && TILES * NVFP4_BLOCK * NVFP4_BLOCK == EACH);
+    fill_pattern(key, sizeof key);
+    // Small floats of every size, which count for nothing beside a float
+    // that is no number and decide the matrix beside a zero.
+    draw_floats(many_floats, COUNT(ends) * EACH, 91, 1, 40, 16);
+    for (size_t m = 0; m < COUNT(ends); m++) {
+        many_floats[m * EACH + 37 * m % EACH] = float_of(ends[m]);
+    }
+    card_quantized(card, many_floats, COUNT(ends), SIDE, SIDE, NEAREST, false, key, 0, 0);
+    card_quantized(card, many_floats, COUNT(ends), SIDE, SIDE, NEAREST, true, key, 0, 0);
+    card_quantized(card, many_floats, COUNT(ends), SIDE, SIDE, AT_RANDOM, false, key, 11, 1);
+    card_quantized(card, many_floats, COUNT(ends), SIDE, SIDE, BOTH_WAYS, false, key, 0, 0);
+
+    // Floats near a thousand, and near thirty in one tile of sixteen
+    // vectors by sixteen elements: a scale some exponents below the
+    // others, and not so far below that it is zero.
+    draw_floats(many_floats, TILES * EACH, 92, 135, 2, 0);
+    draw_floats(many_values, TILES * EACH, 93, 130, 2, 0);
+    for (size_t m = 0; m < TILES; m++) {
+        for (size_t i = 0; i < NVFP4_BLOCK * NVFP4_BLOCK; i++) {
+            const size_t at = m * EACH + (NVFP4_BLOCK * (m / 4) + i / NVFP4_BLOCK) * SIDE +
+                              NVFP4_BLOCK * (m % 4) + i % NVFP4_BLOCK;
+
+            many_floats[at] = many_values[at];
+        }
+    }
+    card_quantized(card, many_floats, TILES, SIDE, SIDE, BOTH_WAYS, false, key, 0, 0);
+    // The scale of that tile is one that was brought up: the smallest of
+    // an exponent, its mantissa bits zero, and no larger than a scale of
+    // the other tiles.
+    for (size_t m = 0; m < TILES; m++) {
+        const struct nvfp4 *const matrix = transposable_checked(&first, SIDE, SIDE,
+                                                                many_floats + m * EACH);
+        const uint8_t low = first.scales[nvfp4_scales_bytes(NVFP4_BLOCK * (m / 4), SIDE) + m % 4];
+        const uint8_t other = first.scales[nvfp4_scales_bytes(NVFP4_BLOCK * ((m / 4 + 1) % 4),
+                                                              SIDE) + m % 4];
+
+        CHECK(nvfp4_transposable(matrix) && low % 8 == 0 && low >= 16 && low <= other);
+    }
+}
+
+// The values of chosen vectors of a matrix on a card: each as the
+// processor has it, the first vector and the last among them, some of
+// them more than once, and none where none is chosen.
+static void test_card_chosen(struct card *card)
+{
+    static const size_t shapes[][3] = {
+        // The vectors of the matrix, their length, and the chosen.
+        {1, 64, 1},  {33, 64, 200}, {100, 320, 77}, {64, 1024, 5}, {7, 64, 129},
+        {300, 128, 0}, {65, 192, 64},
+    };
+    static uint8_t numbers[4 * 256];
+
+    for (size_t s = 0; s < COUNT(shapes); s++) {
+        const size_t rows = shapes[s][0];
+        const size_t length = shapes[s][1];
+        const size_t chosen = shapes[s][2];
+        const struct nvfp4 *const matrix = draw_matrix(&first, (uint8_t)(60 + s), rows, length);
+        struct on_matrices on;
+        struct card_memory on_which = {0};
+        struct card_memory on_floats = {0};
+        const size_t bytes = chosen * length * sizeof(float);
+
+        assert(chosen <= 256 && chosen * length <= MANY_FLOATS && rows * length <= MANY_FLOATS);
+        nvfp4_values(many_values, matrix);
+        for (size_t i = 0; i < chosen; i++) {
+            const size_t row = i == 0 ? 0 : i == 1 ? rows - 1 : (i * 7919 + s) % rows;
+
+            store32_le(numbers + 4 * i, (uint32_t)row);
+            memcpy(many_floats + i * length, many_values + row * length, length * sizeof(float));
+        }
+        memset(many_got, UNWRITTEN, bytes + GUARD * sizeof(float));
+        if (!matrices_on(card, &on, 1, rows, length) ||
+            !card_allocate(card, &on_which, 4 * chosen + 4) ||
+            !card_allocate(card, &on_floats, bytes + GUARD * sizeof(float)) ||
+            !card_write(card, on_which, numbers, 4 * chosen) ||
+            !card_write(card, on_floats, many_got, bytes + GUARD * sizeof(float))) {
+            CHECK(false);
+            return;
+        }
+        CHECK(nvfp4_card_put_at(card, &on.matrices, 0, matrix));
+        CHECK(nvfp4_card_values_of(card, on_floats, &on.matrices, on_which, chosen));
+        CHECK(card_read(card, many_got, on_floats, bytes + GUARD * sizeof(float)));
+        CHECK(memcmp(many_got, many_floats, bytes) == 0);
+        CHECK(all_bytes((const uint8_t *)(const void *)many_got + bytes, GUARD * sizeof(float),
+                        UNWRITTEN));
+        card_free(card, on_floats);
+        card_free(card, on_which);
+        matrices_off(card, &on);
+        CHECK(card->failure == 0);
+    }
+}
+
+// The products of `count` pairs of matrices by one program, set against
+// those of the processor one by one. A matrix is put on the card as one of
+// many and fetched back as it was; the card writes its floats into the
+// middle of a piece of memory, and nothing beside them.
+static void card_many_checked(struct card *card, size_t count, size_t rows_a, size_t rows_b,
+                              size_t length, uint8_t number)
+{
+    const size_t floats_of = rows_a * rows_b;
+    const size_t bytes = (GUARD + count * floats_of + GUARD) * sizeof(float);
+    struct on_matrices on_a;
+    struct on_matrices on_b;
+    struct card_memory out = {0};
+
+    assert(count * floats_of + 2 * GUARD <= MANY_FLOATS && floats_of <= CARD_SUMS);
+    if (!matrices_on(card, &on_a, count, rows_a, length) ||
+        !matrices_on(card, &on_b, count, rows_b, length) || !card_allocate(card, &out, bytes)) {
+        CHECK(false);
+        return;
+    }
+    for (size_t m = 0; m < count; m++) {
+        const struct nvfp4 *const a =
+            draw_matrix(&first, (uint8_t)(number + 2 * m), rows_a, length);
+        const struct nvfp4 *const b =
+            draw_matrix(&second, (uint8_t)(number + 2 * m + 1), rows_b, length);
+
+        nvfp4_product(many_values + m * floats_of, a, b);
+        CHECK(nvfp4_card_put_at(card, &on_a.matrices, m, a));
+        CHECK(nvfp4_card_put_at(card, &on_b.matrices, m, b));
+
+        struct nvfp4 *const back = shape(&third, rows_a, length);
+
+        back->exponent = INT_MAX;
+        CHECK(nvfp4_card_get_at(card, back, &on_a.matrices, m));
+        CHECK(guards_hold(&third) && same_matrix(back, a));
+    }
+    memset(many_got, UNWRITTEN, bytes);
+    CHECK(card_write(card, out, many_got, bytes));
+    CHECK(nvfp4_card_products(card,
+                              card_part(out, GUARD * sizeof(float),
+                                        count * floats_of * sizeof(float)),
+                              &on_a.matrices, &on_b.matrices));
+    CHECK(card_read(card, many_got, out, bytes));
+    CHECK(around_holds(many_got, GUARD * sizeof(float), count * floats_of * sizeof(float),
+                       bytes));
+    CHECK(memcmp(many_got + GUARD, many_values, count * floats_of * sizeof(float)) == 0);
+    // The matrices are as they were, and so is what lies around them.
+    CHECK(matrices_fetch(card, 0, &on_a) && matrices_fetch(card, 1, &on_b));
+    card_free(card, out);
+    matrices_off(card, &on_b);
+    matrices_off(card, &on_a);
+    CHECK(card->failure == 0);
+}
+
+// Many products by one program: the products of the model one at a time,
+// and pairs of matrices of the numbers of vectors around those of a tile
+// and of a block, of one group and of several, one pair and many.
+static void test_card_many(struct card *card)
+{
+    static const size_t shapes[][4] = {
+        // The pairs, the vectors of the two matrices, and their length.
+        {1, 1, 1, 64},     {3, 5, 7, 64},      {4, 64, 32, 64},  {2, 65, 33, 128},
+        {5, 64, 64, 64},   {2, 129, 65, 192},  {9, 32, 16, 64},  {3, 31, 100, 320},
+        {33, 1, 1, 64},    {16, 64, 64, 64},   {2, 129, 129, 832}, {7, 17, 15, 64},
+        {4, 63, 31, 128},  {0, 5, 5, 64},      {3, 0, 5, 64},    {3, 5, 0, 64},
+    };
+
+    for (size_t c = 0; c < COUNT(nvfp4_multiplied); c++) {
+        const struct nvfp4_multiplied *const multiplied = &nvfp4_multiplied[c];
+        const struct nvfp4_matrix *const left = &nvfp4_matrices[multiplied->a];
+        const struct nvfp4_matrix *const right = &nvfp4_matrices[multiplied->b];
+        const struct nvfp4 *const a =
+            draw_matrix(&first, left->number, left->rows, left->length);
+        const struct nvfp4 *const b =
+            draw_matrix(&second, right->number, right->rows, right->length);
+        const size_t count = a->rows * b->rows;
+        struct on_matrices on_a;
+        struct on_matrices on_b;
+        struct card_memory out = {0};
+
+        if (!matrices_on(card, &on_a, 1, a->rows, a->length) ||
+            !matrices_on(card, &on_b, 1, b->rows, b->length) ||
+            !card_allocate(card, &out, count * sizeof(float) + 4)) {
+            CHECK(false);
+            return;
+        }
+        CHECK(nvfp4_card_put_at(card, &on_a.matrices, 0, a));
+        CHECK(nvfp4_card_put_at(card, &on_b.matrices, 0, b));
+        CHECK(nvfp4_card_products(card, out, &on_a.matrices, &on_b.matrices));
+        CHECK(card_read(card, card_floats, out, count * sizeof(float)));
+        check_floats_digest(card_floats, count, multiplied->product);
+        card_free(card, out);
+        matrices_off(card, &on_b);
+        matrices_off(card, &on_a);
+    }
+    for (size_t s = 0; s < COUNT(shapes); s++) {
+        card_many_checked(card, shapes[s][0], shapes[s][1], shapes[s][2], shapes[s][3],
+                          (uint8_t)(100 + 7 * s));
+    }
+    CHECK(card->failure == 0);
+}
+
+// Starts what makes matrices of floats in one of the three ways, the
+// exponents first, on pieces that the caller names.
+static bool card_make(struct card *card, const struct nvfp4_card_matrices *to,
+                      struct card_memory values, struct card_memory spare, enum way way,
+                      bool turned, const uint8_t key[static NVFP4_KEY_BYTES], uint64_t number,
+                      uint64_t step)
+{
+    if (!nvfp4_card_exponents(card, to->exponents, values, to->count, to->rows * to->length,
+                              spare)) {
+        return false;
+    }
+    if (way == NEAREST) {
+        return nvfp4_card_quantize(card, to, values, turned);
+    }
+    if (way == BOTH_WAYS) {
+        return nvfp4_card_quantize_transposable(card, to, values);
+    }
+    return nvfp4_card_quantize_random(card, to, values, turned, key, number, step);
+}
+
+// A piece between pages that may not be touched, as a piece of a card
+// whose memory is memory of this process.
+static struct card_memory fenced_piece(struct check_piece *piece, size_t bytes, bool before)
+{
+    *piece = check_piece(bytes, before);
+    return (struct card_memory){(uintptr_t)piece->at, bytes};
+}
+
+// Matrices of floats, their values and their transposes, made between
+// pages that may not be touched: the same bytes as in pieces of the card,
+// which the tests above set against the processor, and nothing read or
+// written beside the floats, the matrices, the exponents and the spare
+// memory.
+static void card_made_fenced(struct card *card, const float *values, size_t count, size_t rows,
+                             size_t length, enum way way, bool turned)
+{
+    enum : size_t { VALUES, MATRICES, EXPONENTS, SPARE, FLOATS, ACROSS, PIECES };
+    const size_t all = count * rows * length * sizeof(float);
+    const size_t bytes = count * nvfp4_card_bytes(rows, length);
+    const size_t words = count * sizeof(int32_t);
+    const size_t work = nvfp4_card_exponents_bytes(count, rows * length);
+    struct on_matrices on;
+    struct on_matrices across = {0};
+    struct card_memory on_values = {0};
+    struct card_memory on_floats = {0};
+    struct card_memory spare = {0};
+    uint8_t key[NVFP4_KEY_BYTES];
+
+    fill_pattern(key, sizeof key);
+    if (!matrices_on(card, &on, count, rows, length) || !card_allocate(card, &on_values, all) ||
+        !card_allocate(card, &on_floats, all) || !card_allocate(card, &spare, work + 4) ||
+        !card_write(card, on_values, values, all) ||
+        (way == BOTH_WAYS && !matrices_on(card, &across, count, length, rows))) {
+        CHECK(false);
+        return;
+    }
+    across.matrices.exponents = on.matrices.exponents;
+    CHECK(card_make(card, &on.matrices, on_values, spare, way, turned, key, 77, 5));
+    CHECK(nvfp4_card_values(card, on_floats, &on.matrices, turned));
+    CHECK(way != BOTH_WAYS || nvfp4_card_transpose(card, &across.matrices, &on.matrices));
+    CHECK(matrices_fetch(card, 0, &on));
+    CHECK(card_read(card, many_got, on_floats, all));
+    // A transpose takes the bytes of its matrix: both are whole records.
+    CHECK(way != BOTH_WAYS || card_read(card, many_bytes[1], across.matrices.memory, bytes));
+
+    for (size_t before = 0; before < 2; before++) {
+        struct check_piece pieces[PIECES];
+        const struct card_memory of_values = fenced_piece(&pieces[VALUES], all, before != 0);
+        const struct nvfp4_card_matrices made = {
+            .memory = fenced_piece(&pieces[MATRICES], bytes, before != 0),
+            .exponents = fenced_piece(&pieces[EXPONENTS], words, before != 0),
+            .count = count,
+            .rows = rows,
+            .length = length,
+        };
+        const struct card_memory of_spare = fenced_piece(&pieces[SPARE], work, before != 0);
+        const struct card_memory of_floats = fenced_piece(&pieces[FLOATS], all, before != 0);
+        const struct nvfp4_card_matrices made_across = {
+            .memory = fenced_piece(&pieces[ACROSS], way == BOTH_WAYS ? bytes : 0, before != 0),
+            .exponents = made.exponents,
+            .count = count,
+            .rows = length,
+            .length = rows,
+        };
+
+        memcpy(pieces[VALUES].at, values, all);
+        CHECK(card_make(card, &made, of_values, of_spare, way, turned, key, 77, 5));
+        CHECK(nvfp4_card_values(card, of_floats, &made, turned));
+        CHECK(way != BOTH_WAYS || nvfp4_card_transpose(card, &made_across, &made));
+        CHECK(card_wait(card));
+        CHECK(memcmp(pieces[MATRICES].at, many_bytes[0] + GUARD, bytes) == 0);
+        CHECK(memcmp(pieces[EXPONENTS].at, many_exponents[0] + GUARD, words) == 0);
+        CHECK(memcmp(pieces[FLOATS].at, many_got, all) == 0);
+        CHECK(memcmp(pieces[VALUES].at, values, all) == 0);
+        CHECK(way != BOTH_WAYS || memcmp(pieces[ACROSS].at, many_bytes[1], bytes) == 0);
+        for (size_t i = 0; i < PIECES; i++) {
+            check_piece_free(&pieces[i]);
+        }
+    }
+    if (way == BOTH_WAYS) {
+        matrices_off(card, &across);
+    }
+    card_free(card, spare);
+    card_free(card, on_floats);
+    card_free(card, on_values);
+    matrices_off(card, &on);
+    CHECK(card->failure == 0);
+}
+
+// The same for many products and for the values of chosen vectors: the
+// matrices, their exponents, the numbers of the chosen and the floats that
+// are written lie between pages that may not be touched, and the floats
+// are those of the processor.
+static void card_read_fenced(struct card *card, size_t count, size_t rows_a, size_t rows_b,
+                             size_t length, uint8_t number)
+{
+    enum : size_t { A, A_EXPONENTS, B, B_EXPONENTS, PRODUCTS, WHICH, CHOSEN, PIECES };
+    enum : size_t { VECTORS = 37 };
+    const size_t products = count * rows_a * rows_b * sizeof(float);
+    const size_t chosen = VECTORS * length * sizeof(float);
+    struct on_matrices on_a;
+    struct on_matrices on_b;
+    uint32_t which[VECTORS];
+
+    assert(count * rows_a * rows_b <= MANY_FLOATS && (rows_a + VECTORS) * length <= MANY_FLOATS);
+    if (!matrices_on(card, &on_a, count, rows_a, length) ||
+        !matrices_on(card, &on_b, count, rows_b, length)) {
+        CHECK(false);
+        return;
+    }
+    for (size_t m = 0; m < count; m++) {
+        const struct nvfp4 *const a =
+            draw_matrix(&first, (uint8_t)(number + 2 * m), rows_a, length);
+        const struct nvfp4 *const b =
+            draw_matrix(&second, (uint8_t)(number + 2 * m + 1), rows_b, length);
+
+        nvfp4_product(many_values + m * rows_a * rows_b, a, b);
+        CHECK(nvfp4_card_put_at(card, &on_a.matrices, m, a));
+        CHECK(nvfp4_card_put_at(card, &on_b.matrices, m, b));
+    }
+    // The vectors that are chosen of the last of the first matrices, which
+    // is still in its slot: the first, the last, and others, some of them
+    // more than once.
+    nvfp4_values(many_floats, &first.matrix);
+    for (size_t i = 0; i < VECTORS; i++) {
+        which[i] = (uint32_t)(i == 0 ? 0 : i == 1 ? rows_a - 1 : i * 7919 % rows_a);
+        memcpy(many_floats + (rows_a + i) * length, many_floats + which[i] * length,
+               length * sizeof(float));
+    }
+    for (size_t before = 0; before < 2; before++) {
+        struct check_piece pieces[PIECES];
+        const struct nvfp4_card_matrices a = {
+            .memory = fenced_piece(&pieces[A], on_a.matrices.memory.bytes, before != 0),
+            .exponents = fenced_piece(&pieces[A_EXPONENTS], on_a.matrices.exponents.bytes,
+                                      before != 0),
+            .count = count,
+            .rows = rows_a,
+            .length = length,
+        };
+        const struct nvfp4_card_matrices b = {
+            .memory = fenced_piece(&pieces[B], on_b.matrices.memory.bytes, before != 0),
+            .exponents = fenced_piece(&pieces[B_EXPONENTS], on_b.matrices.exponents.bytes,
+                                      before != 0),
+            .count = count,
+            .rows = rows_b,
+            .length = length,
+        };
+        const struct card_memory of_products = fenced_piece(&pieces[PRODUCTS], products,
+                                                            before != 0);
+        const struct card_memory of_which = fenced_piece(&pieces[WHICH], sizeof which,
+                                                         before != 0);
+        const struct card_memory of_chosen = fenced_piece(&pieces[CHOSEN], chosen, before != 0);
+        // The last of the first matrices by itself, with its exponent.
+        const size_t each = nvfp4_card_bytes(rows_a, length);
+        const struct nvfp4_card_matrices last = {
+            .memory = card_part(a.memory, (count - 1) * each, each),
+            .exponents = card_part(a.exponents, (count - 1) * sizeof(int32_t), sizeof(int32_t)),
+            .count = 1,
+            .rows = rows_a,
+            .length = length,
+        };
+
+        // The records and the exponents, as the card holds them.
+        CHECK(card_read(card, pieces[A].at, on_a.matrices.memory, a.memory.bytes));
+        CHECK(card_read(card, pieces[A_EXPONENTS].at, on_a.matrices.exponents,
+                        a.exponents.bytes));
+        CHECK(card_read(card, pieces[B].at, on_b.matrices.memory, b.memory.bytes));
+        CHECK(card_read(card, pieces[B_EXPONENTS].at, on_b.matrices.exponents,
+                        b.exponents.bytes));
+        memcpy(pieces[WHICH].at, which, sizeof which);
+        CHECK(nvfp4_card_products(card, of_products, &a, &b));
+        CHECK(nvfp4_card_values_of(card, of_chosen, &last, of_which, VECTORS));
+        CHECK(card_wait(card));
+        CHECK(memcmp(pieces[PRODUCTS].at, many_values, products) == 0);
+        CHECK(memcmp(pieces[CHOSEN].at, many_floats + rows_a * length, chosen) == 0);
+        for (size_t i = 0; i < PIECES; i++) {
+            check_piece_free(&pieces[i]);
+        }
+    }
+    matrices_off(card, &on_b);
+    matrices_off(card, &on_a);
+    CHECK(card->failure == 0);
+}
+
+// The programs that make matrices and that multiply many read nothing but
+// what they are given and write nothing but their results, as the products
+// above: where the memory of the card is memory of this process, their
+// pieces lie between pages that may not be touched. The shapes are such
+// that a block has threads without a record, without a vector and with
+// all of them, an array of floats one piece, several, and pieces of
+// pieces, and the last piece fewer floats than the others.
+static void test_card_made_fenced(struct card *card)
+{
+    static const size_t shapes[][3] = {
+        {1, 1, 64},   {3, 5, 64},    {2, 33, 128}, {5, 7, 64},   {1, 100, 320},
+        {2, 31, 192}, {1, 3, 16448}, {7, 1, 64},
+    };
+    static const size_t squares[][3] = {{1, 64, 64}, {3, 64, 128}, {2, 128, 64}, {5, 64, 64}};
+    static const size_t pairs[][4] = {
+        {1, 1, 1, 64},    {3, 5, 7, 64},  {2, 65, 33, 128}, {5, 64, 64, 64},
+        {2, 97, 17, 192}, {4, 33, 65, 64}, {7, 40, 31, 64},
+    };
+
+    for (size_t s = 0; s < COUNT(shapes); s++) {
+        draw_many(many_floats, shapes[s][0], shapes[s][1] * shapes[s][2], 40 + s);
+        for (size_t turned = 0; turned < 2; turned++) {
+            card_made_fenced(card, many_floats, shapes[s][0], shapes[s][1], shapes[s][2], NEAREST,
+                             turned != 0);
+            card_made_fenced(card, many_floats, shapes[s][0], shapes[s][1], shapes[s][2],
+                             AT_RANDOM, turned != 0);
+        }
+    }
+    for (size_t s = 0; s < COUNT(squares); s++) {
+        draw_many(many_floats, squares[s][0], squares[s][1] * squares[s][2], 60 + s);
+        card_made_fenced(card, many_floats, squares[s][0], squares[s][1], squares[s][2],
+                         BOTH_WAYS, false);
+    }
+    for (size_t s = 0; s < COUNT(pairs); s++) {
+        card_read_fenced(card, pairs[s][0], pairs[s][1], pairs[s][2], pairs[s][3],
+                         (uint8_t)(30 + 16 * s));
+    }
+}
+
+// Matrices of floats that lie more than 4 GiB into their piece, and
+// matrices that lie that far into theirs: what a card makes there, and
+// what it makes of that, are the processor's bytes, as are the first, which
+// a card that counted a place in 32 bits would write over. Only a card
+// that gives pieces that large shows it.
+//
+// The floats are those of three small matrices, over and over, so every
+// matrix is one of three. Of 62500 matrices of five vectors, which take a
+// record for every group as 32 vectors would, the floats and the records
+// both reach past 4 GiB. The same records are then taken as other
+// matrices: as one of two million vectors, of which each 32nd and the four
+// after it are vectors of the small ones and the others zeros, for the
+// values of chosen vectors; and eighteen at a time as matrices of 576
+// vectors, each multiplied with itself by one program, whose products
+// reach past 4 GiB as well. The floats are also taken as matrices of 64
+// vectors, to be made both ways and transposed. Of everything the first is
+// read back, the last, and what lies around the place 4 GiB in.
+static void test_card_made_far(struct card *card)
+{
+    enum : size_t {
+        ROWS = 5,
+        LENGTH = 4096,
+        EACH = ROWS * LENGTH,
+        KINDS = 3,
+        COUNT_OF = 62500,
+        // The floats that pass to the card at a time: those of the three
+        // matrices 87 times.
+        CHUNK = 87 * KINDS * EACH,
+        // The bytes of a matrix on the card: a record for each of its 64
+        // groups.
+        BYTES = 64 * 1152,
+        // The matrices of 64 vectors that the floats are.
+        SQUARE_EACH = NVFP4_GROUP * LENGTH,
+        SQUARES = 4882,
+        // The matrices that are multiplied, each eighteen of the small
+        // ones, and their vectors.
+        TOGETHER = 18,
+        PAIRS = 3472,
+        VECTORS = TOGETHER * NVFP4_CARD_VECTORS,
+        PRODUCT = VECTORS * VECTORS,
+        // The vectors that are chosen of each matrix that is read back:
+        // its five, and one that it has not.
+        OF_EACH = ROWS + 1,
+    };
+    // The matrices that are read back: the place 4 GiB into the floats
+    // lies in the second of those from the middle, and the place 4 GiB
+    // into the records in the second of those after them.
+    static const size_t chosen[] = {0,     1,     2,     52427, 52428, 52429,
+                                    58253, 58254, 58255, 62497, 62498, 62499};
+    static const size_t chosen_squares[] = {0, 1, 4095, 4096, 4097, 4880, 4881};
+    static const size_t chosen_pairs[] = {0, 1, 3235, 3236, 3237, 3470, 3471};
+    static const uint8_t lows[KINDS] = {100, 118, 131};
+    static uint32_t numbers[COUNT(chosen) * OF_EACH];
+    const size_t all = (size_t)COUNT_OF * EACH * sizeof(float);
+    // What the exponents of the matrices of five vectors take is more than
+    // those of the matrices of 64 do.
+    const size_t work = nvfp4_card_exponents_bytes(COUNT_OF, EACH);
+    const uint64_t number = UINT64_C(0x0123456789abcdef);
+    const uint64_t step = UINT64_C(0x100000001);
+    struct nvfp4_card_matrices made = {.count = COUNT_OF, .rows = ROWS, .length = LENGTH};
+    struct nvfp4_card_matrices squares = {
+        .count = SQUARES, .rows = NVFP4_GROUP, .length = LENGTH};
+    struct nvfp4_card_matrices across = {
+        .count = SQUARES, .rows = LENGTH, .length = NVFP4_GROUP};
+    struct card_memory on_floats = {0};
+    struct card_memory on_results = {0};
+    struct card_memory spare = {0};
+    struct card_memory on_which = {0};
+    struct card_memory on_chosen = {0};
+    struct exact small[KINDS];
+    uint8_t key[NVFP4_KEY_BYTES];
+    bool same = true;
+
+    static_assert(BYTES == 32 * (LENGTH / 2 + LENGTH / NVFP4_BLOCK));
+    static_assert((size_t)CHUNK <= MANY_FLOATS &&
+                  (KINDS + COUNT(chosen) * OF_EACH) * EACH <= MANY_FLOATS);
+    static_assert(52428 * EACH * sizeof(float) < UINT64_C(1) << 32 &&
+                  52429 * EACH * sizeof(float) > UINT64_C(1) << 32);
+    static_assert(58254 * BYTES < UINT64_C(1) << 32 && 58255 * BYTES > UINT64_C(1) << 32);
+    // The matrices of 64 vectors are within the floats, and the place
+    // 4 GiB in is where one of them begins.
+    static_assert(SQUARES * SQUARE_EACH <= COUNT_OF * EACH &&
+                  4096 * SQUARE_EACH * sizeof(float) == UINT64_C(1) << 32);
+    // The matrices that are multiplied are within the records, a product
+    // takes as many bytes as its matrix, and the place 4 GiB in lies in
+    // the second of those from the middle of either.
+    static_assert(PAIRS * TOGETHER <= COUNT_OF && PRODUCT * sizeof(float) == TOGETHER * BYTES);
+    static_assert(3236 * PRODUCT * sizeof(float) < UINT64_C(1) << 32 &&
+                  3237 * PRODUCT * sizeof(float) > UINT64_C(1) << 32);
+    static_assert((size_t)PRODUCT <= MANY_FLOATS && KINDS * ROWS <= ROWS_MAX);
+    assert(work >= nvfp4_card_exponents_bytes(SQUARES, SQUARE_EACH));
+
+    fill_pattern(key, sizeof key);
+    if (!card_allocate(card, &on_floats, all) ||
+        !card_allocate(card, &made.memory, (size_t)COUNT_OF * BYTES) ||
+        !card_allocate(card, &on_results, all) ||
+        !card_allocate(card, &squares.memory, (size_t)SQUARES * 2 * BYTES) ||
+        !card_allocate(card, &across.memory, (size_t)SQUARES * 2 * BYTES)) {
+        CHECK(card->failure == 0);
+        printf("skip the matrices beyond 4 GiB on %s: it has no pieces that large\n", card->name);
+        card_free(card, across.memory);
+        card_free(card, squares.memory);
+        card_free(card, on_results);
+        card_free(card, made.memory);
+        card_free(card, on_floats);
+        return;
+    }
+    if (!card_allocate(card, &made.exponents, COUNT_OF * sizeof(int32_t)) ||
+        !card_allocate(card, &squares.exponents, SQUARES * sizeof(int32_t)) ||
+        !card_allocate(card, &spare, work) ||
+        !card_allocate(card, &on_which, sizeof numbers) ||
+        !card_allocate(card, &on_chosen, sizeof numbers / 4 * LENGTH * sizeof(float))) {
+        CHECK(false);
+        return;
+    }
+    across.exponents = squares.exponents;
+
+    // The floats, and what the processor makes of the three matrices: the
+    // matrices, and their values behind the floats.
+    for (size_t kind = 0; kind < KINDS; kind++) {
+        draw_floats(many_floats + kind * EACH, EACH, (uint8_t)(70 + kind), lows[kind], 12, 10);
+    }
+    for (size_t i = KINDS * EACH; i < CHUNK; i++) {
+        many_floats[i] = many_floats[i - KINDS * EACH];
+    }
+    for (size_t at = 0; at < all; at += CHUNK * sizeof(float)) {
+        const size_t bytes = all - at < CHUNK * sizeof(float) ? all - at : CHUNK * sizeof(float);
+
+        CHECK(card_write(card, card_part(on_floats, at, bytes), many_floats, bytes));
+    }
+    for (size_t kind = 0; kind < KINDS; kind++) {
+        small[kind] = exact_copy(quantize_checked(&first, ROWS, LENGTH, many_floats + kind * EACH));
+        nvfp4_values(many_values + kind * EACH, &small[kind].matrix);
+    }
+    CHECK(small[0].matrix.exponent != small[1].matrix.exponent &&
+          small[1].matrix.exponent != small[2].matrix.exponent);
+
+    // To the nearest, and the values of that.
+    CHECK(card_make(card, &made, on_floats, spare, NEAREST, false, key, 0, 0));
+    CHECK(nvfp4_card_values(card, on_results, &made, false));
+    for (size_t c = 0; c < COUNT(chosen); c++) {
+        const size_t m = chosen[c];
+        struct nvfp4 *const back = shape(&third, ROWS, LENGTH);
+
+        CHECK(nvfp4_card_get_at(card, back, &made, m));
+        same &= same_matrix(back, &small[m % KINDS].matrix);
+        CHECK(card_read(card, many_got,
+                        card_part(on_results, m * EACH * sizeof(float), EACH * sizeof(float)),
+                        EACH * sizeof(float)));
+        same &= memcmp(many_got, many_values + m % KINDS * EACH, EACH * sizeof(float)) == 0;
+        // The floats are as they were.
+        CHECK(card_read(card, many_got,
+                        card_part(on_floats, m * EACH * sizeof(float), EACH * sizeof(float)),
+                        EACH * sizeof(float)));
+        same &= memcmp(many_got, many_floats + m % KINDS * EACH, EACH * sizeof(float)) == 0;
+    }
+    CHECK(same);
+
+    // The values of chosen vectors of the one matrix that the records are.
+    // It has the exponent of the first small matrix, whichever of them a
+    // vector is from.
+    const struct nvfp4_card_matrices one = {
+        made.memory, made.exponents, 1, COUNT_OF * NVFP4_CARD_VECTORS, LENGTH};
+    float *const expected = many_values + KINDS * EACH;
+
+    for (size_t c = 0; c < COUNT(chosen); c++) {
+        for (size_t j = 0; j < OF_EACH; j++) {
+            float *const values = expected + (c * OF_EACH + j) * LENGTH;
+
+            store32_le((uint8_t *)&numbers[c * OF_EACH + j],
+                       (uint32_t)(chosen[c] * NVFP4_CARD_VECTORS + j));
+            memset(values, 0, LENGTH * sizeof(float));
+            if (j < ROWS) {
+                struct nvfp4 vector = row_of(&small[chosen[c] % KINDS].matrix, j);
+
+                vector.exponent = small[0].matrix.exponent;
+                nvfp4_values(values, &vector);
+            }
+        }
+    }
+    CHECK(card_write(card, on_which, numbers, sizeof numbers));
+    CHECK(nvfp4_card_values_of(card, on_chosen, &one, on_which, COUNT(numbers)));
+    CHECK(card_read(card, many_got, on_chosen, COUNT(numbers) * LENGTH * sizeof(float)));
+    CHECK(memcmp(many_got, expected, COUNT(numbers) * LENGTH * sizeof(float)) == 0);
+
+    // The products of the records as matrices of 576 vectors, each with
+    // itself: a sum of two vectors of the small matrices where both
+    // vectors are such, and of nothing elsewhere. A product has the
+    // exponents that lie at its number, those of one small matrix.
+    const struct nvfp4_card_matrices pairs = {
+        made.memory, made.exponents, PAIRS, VECTORS, LENGTH};
+    struct nvfp4 *const fifteen = shape(&second, KINDS * ROWS, LENGTH);
+
+    for (size_t kind = 0; kind < KINDS; kind++) {
+        memcpy(second.elements + nvfp4_elements_bytes(kind * ROWS, LENGTH),
+               small[kind].matrix.elements, nvfp4_elements_bytes(ROWS, LENGTH));
+        memcpy(second.scales + nvfp4_scales_bytes(kind * ROWS, LENGTH), small[kind].matrix.scales,
+               nvfp4_scales_bytes(ROWS, LENGTH));
+    }
+    fifteen->exponent = 0;
+    nvfp4_sums(sums, fifteen, fifteen);
+    CHECK(nvfp4_card_products(card, on_results, &pairs, &pairs));
+    same = true;
+    for (size_t c = 0; c < COUNT(chosen_pairs); c++) {
+        const size_t p = chosen_pairs[c];
+        const int exponent = 2 * small[p % KINDS].matrix.exponent - 20;
+
+        CHECK(card_read(card, many_got,
+                        card_part(on_results, p * PRODUCT * sizeof(float),
+                                  PRODUCT * sizeof(float)),
+                        PRODUCT * sizeof(float)));
+        for (size_t i = 0; i < PRODUCT; i++) {
+            const size_t row = i / VECTORS;
+            const size_t column = i % VECTORS;
+            const size_t a = (p * TOGETHER + row / NVFP4_CARD_VECTORS) % KINDS * ROWS +
+                             row % NVFP4_CARD_VECTORS;
+            const size_t b = (p * TOGETHER + column / NVFP4_CARD_VECTORS) % KINDS * ROWS +
+                             column % NVFP4_CARD_VECTORS;
+            const bool both = row % NVFP4_CARD_VECTORS < ROWS &&
+                              column % NVFP4_CARD_VECTORS < ROWS;
+
+            same &= bits_of(many_got[i]) ==
+                    (both ? bits_of(nvfp4_float(sums[a * KINDS * ROWS + b], exponent)) : 0);
+        }
+    }
+    CHECK(same);
+
+    // At random, the other way round: each matrix under a number of its
+    // own.
+    CHECK(card_make(card, &made, on_floats, spare, AT_RANDOM, true, key, number, step));
+    same = true;
+    for (size_t c = 0; c < COUNT(chosen); c++) {
+        const size_t m = chosen[c];
+        const struct nvfp4 *const wanted = random_checked(
+            &first, ROWS, LENGTH, turned_of(many_floats + m % KINDS * EACH, ROWS, LENGTH), key,
+            number + m * step);
+        struct nvfp4 *const back = shape(&third, ROWS, LENGTH);
+
+        CHECK(nvfp4_card_get_at(card, back, &made, m));
+        same &= same_matrix(back, wanted);
+    }
+    CHECK(same);
+
+    // Both ways, and the transposes: the floats as matrices of 64 vectors,
+    // which begin at other places of the three small ones from one to the
+    // next.
+    CHECK(card_make(card, &squares, on_floats, spare, BOTH_WAYS, false, key, 0, 0));
+    CHECK(nvfp4_card_transpose(card, &across, &squares));
+    same = true;
+    for (size_t c = 0; c < COUNT(chosen_squares); c++) {
+        const size_t s = chosen_squares[c];
+
+        for (size_t i = 0; i < SQUARE_EACH; i++) {
+            floats[i] = many_floats[(s * SQUARE_EACH + i) % (KINDS * EACH)];
+        }
+        const struct nvfp4 *const wanted = transposable_checked(&first, NVFP4_GROUP, LENGTH,
+                                                                floats);
+        struct nvfp4 *const turned = shape(&second, LENGTH, NVFP4_GROUP);
+        struct nvfp4 *back = shape(&third, NVFP4_GROUP, LENGTH);
+
+        nvfp4_transpose(turned, wanted);
+        CHECK(nvfp4_card_get_at(card, back, &squares, s));
+        same &= same_matrix(back, wanted);
+        back = shape(&third, LENGTH, NVFP4_GROUP);
+        CHECK(nvfp4_card_get_at(card, back, &across, s));
+        same &= same_matrix(back, turned);
+    }
+    CHECK(same);
+
+    for (size_t kind = 0; kind < KINDS; kind++) {
+        exact_free(&small[kind]);
+    }
+    card_free(card, on_chosen);
+    card_free(card, on_which);
+    card_free(card, spare);
+    card_free(card, squares.exponents);
+    card_free(card, made.exponents);
+    card_free(card, across.memory);
+    card_free(card, squares.memory);
+    card_free(card, on_results);
+    card_free(card, made.memory);
+    card_free(card, on_floats);
+    CHECK(card->failure == 0);
+}
+
+// The calls for many products and for matrices that a card makes itself
+// which are refused, each for one thing that is amiss, beside the calls
+// that are not. They reach no driver either: the card is one that has
+// failed, which answers false whatever it is asked.
+enum made_call {
+    MADE_PUT,
+    MADE_GET,
+    MADE_PRODUCTS,
+    MADE_EXPONENTS,
+    MADE_QUANTIZE,
+    MADE_RANDOM,
+    MADE_VALUES,
+    MADE_CHOSEN,
+    MADE_BOTH_WAYS,
+    MADE_TRANSPOSE,
+    MADE_CALLS,
+};
+
+struct on_made {
+    enum made_call call;
+    struct card card;
+    struct nvfp4 matrix;
+    // The matrices of a call, and the second ones: those of a product, and
+    // the transposes.
+    struct nvfp4_card_matrices a;
+    struct nvfp4_card_matrices b;
+    // The floats of a call: its products, or the floats of its matrices.
+    struct card_memory floats;
+    struct card_memory spare;
+    struct card_memory which;
+    size_t index;
+    // For the exponents: the arrays, and the floats of each.
+    size_t count;
+    size_t each;
+    size_t chosen;
+};
+
+static void run_made(void *argument)
+{
+    static const uint8_t key[NVFP4_KEY_BYTES] = {1, 2, 3};
+    struct on_made *const on = argument;
+    bool answered;
+
+    switch (on->call) {
+    case MADE_PUT:
+        answered = nvfp4_card_put_at(&on->card, &on->a, on->index, &on->matrix);
+        break;
+    case MADE_GET:
+        answered = nvfp4_card_get_at(&on->card, &on->matrix, &on->a, on->index);
+        break;
+    case MADE_PRODUCTS:
+        answered = nvfp4_card_products(&on->card, on->floats, &on->a, &on->b);
+        break;
+    case MADE_EXPONENTS:
+        answered = nvfp4_card_exponents(&on->card, on->a.exponents, on->floats, on->count,
+                                        on->each, on->spare);
+        break;
+    case MADE_QUANTIZE:
+        answered = nvfp4_card_quantize(&on->card, &on->a, on->floats, false);
+        break;
+    case MADE_RANDOM:
+        answered = nvfp4_card_quantize_random(&on->card, &on->a, on->floats, true, key, 5, 7);
+        break;
+    case MADE_VALUES:
+        answered = nvfp4_card_values(&on->card, on->floats, &on->a, true);
+        break;
+    case MADE_CHOSEN:
+        answered = nvfp4_card_values_of(&on->card, on->floats, &on->a, on->which, on->chosen);
+        break;
+    case MADE_BOTH_WAYS:
+        answered = nvfp4_card_quantize_transposable(&on->card, &on->a, on->floats);
+        break;
+    default:
+        answered = nvfp4_card_transpose(&on->card, &on->b, &on->a);
+        break;
+    }
+    if (answered) {
+        abort();
+    }
+}
+
+// Matrices of a shape at an address, in the bytes that they take, with
+// their exponents at another.
+static struct nvfp4_card_matrices made_at(uint64_t address, uint64_t exponents, size_t count,
+                                          size_t rows, size_t length)
+{
+    return (struct nvfp4_card_matrices){
+        {address, count * nvfp4_card_bytes(rows, length)},
+        {exponents, count * sizeof(int32_t)},
+        count,
+        rows,
+        length,
+    };
+}
+
+// Whether a call is taken as it is, and refused with a member of it
+// changed: the member is set, the call made, and the member put back.
+#define REFUSED_WITH(on, member, value)                                                       \
+    do {                                                                                      \
+        struct on_made changed_ = *(on);                                                      \
+                                                                                              \
+        changed_.member = (value);                                                            \
+        CHECK(check_aborts(run_made, &changed_));                                             \
+    } while (false)
+
+static void test_card_made_refused(void)
+{
+    enum : size_t { ROWS = 33, FEW = 5, LENGTH = 128, COUNT_OF = 3, CHOSEN = 10 };
+    enum : uint64_t {
+        AT_A = UINT64_C(1) << 12,
+        AT_A_EXPONENTS = UINT64_C(1) << 16,
+        AT_B_EXPONENTS = UINT64_C(1) << 17,
+        AT_B = UINT64_C(1) << 20,
+        AT_FLOATS = UINT64_C(1) << 21,
+        AT_SPARE = UINT64_C(1) << 22,
+        AT_WHICH = UINT64_C(1) << 23,
+        // Where large pieces lie apart from each other.
+        FAR_A = UINT64_C(1) << 40,
+        FAR_B = UINT64_C(1) << 44,
+        FAR_SPARE = UINT64_C(1) << 45,
+        FAR_FLOATS = UINT64_C(1) << 48,
+    };
+    const struct on_made base = {
+        .card = {.failure = 1, .threads = CARD_THREADS},
+        .matrix = *draw_matrix(&first, 23, ROWS, LENGTH),
+        .a = made_at(AT_A, AT_A_EXPONENTS, COUNT_OF, ROWS, LENGTH),
+        .b = made_at(AT_B, AT_B_EXPONENTS, COUNT_OF, FEW, LENGTH),
+        .index = COUNT_OF - 1,
+    };
+    struct on_made on;
+
+    static_assert(NVFP4_CARD_ROWS_MAX == 4294967232 && CARD_BLOCKS == 2147483647);
+    static_assert(NVFP4_LENGTH_MAX == 524288);
+
+    // A matrix as one of many: one that there is none of, among matrices
+    // that have not the memory for all of them, and one of other sizes
+    // than they have.
+    for (size_t way = 0; way < 2; way++) {
+        on = base;
+        on.call = way == 0 ? MADE_PUT : MADE_GET;
+        CHECK(!check_aborts(run_made, &on));
+        REFUSED_WITH(&on, index, COUNT_OF);
+        // Also where the memory has room for one more.
+        on.a = made_at(AT_A, AT_A_EXPONENTS, COUNT_OF + 1, ROWS, LENGTH);
+        on.a.count = COUNT_OF;
+        CHECK(!check_aborts(run_made, &on));
+        REFUSED_WITH(&on, index, COUNT_OF);
+        on.a = base.a;
+        REFUSED_WITH(&on, a.memory.bytes, on.a.memory.bytes - 1);
+        REFUSED_WITH(&on, a.exponents.bytes, on.a.exponents.bytes - 1);
+        REFUSED_WITH(&on, a.exponents.address, on.a.exponents.address + 2);
+        REFUSED_WITH(&on, matrix.rows, ROWS - 1);
+        REFUSED_WITH(&on, matrix.length, LENGTH - NVFP4_GROUP);
+    }
+
+    // Many products: matrices of two numbers or of two lengths; either
+    // kind without its memory, or with exponents where no word lies;
+    // floats where none lies, without room for all of them, and over each
+    // of the four pieces that are read.
+    on = base;
+    on.call = MADE_PRODUCTS;
+    on.floats = (struct card_memory){AT_FLOATS, COUNT_OF * ROWS * FEW * sizeof(float)};
+    CHECK(!check_aborts(run_made, &on));
+    REFUSED_WITH(&on, b.count, COUNT_OF - 1);
+    REFUSED_WITH(&on, b.length, LENGTH - NVFP4_GROUP);
+    REFUSED_WITH(&on, a.memory.bytes, on.a.memory.bytes - 1);
+    REFUSED_WITH(&on, a.exponents.bytes, on.a.exponents.bytes - 1);
+    REFUSED_WITH(&on, a.exponents.address, on.a.exponents.address + 2);
+    REFUSED_WITH(&on, b.memory.bytes, on.b.memory.bytes - 1);
+    REFUSED_WITH(&on, b.exponents.bytes, on.b.exponents.bytes - 1);
+    REFUSED_WITH(&on, b.exponents.address, on.b.exponents.address + 2);
+    REFUSED_WITH(&on, floats.address, AT_FLOATS + 2);
+    REFUSED_WITH(&on, floats.bytes, on.floats.bytes - 1);
+    REFUSED_WITH(&on, floats.address, AT_A + 4);
+    REFUSED_WITH(&on, floats.address, AT_B + 4);
+    REFUSED_WITH(&on, floats.address, AT_A_EXPONENTS + 8 - on.floats.bytes);
+    REFUSED_WITH(&on, floats.address, AT_B_EXPONENTS + 8);
+    // Floats that end where the first matrices begin, and floats that
+    // begin where they end, are over nothing.
+    on.floats.address = AT_A - on.floats.bytes;
+    CHECK(!check_aborts(run_made, &on));
+    on.floats.address = AT_A + on.a.memory.bytes;
+    CHECK(!check_aborts(run_made, &on));
+    // Nor are floats over matrices of vectors without elements, which
+    // take no memory: the first, and then the second.
+    on.floats.address = AT_FLOATS;
+    on.a = made_at(AT_FLOATS + 4, AT_A_EXPONENTS, COUNT_OF, ROWS, 0);
+    on.b = made_at(AT_B, AT_B_EXPONENTS, COUNT_OF, FEW, 0);
+    CHECK(!check_aborts(run_made, &on));
+    on.a = made_at(AT_A, AT_A_EXPONENTS, COUNT_OF, ROWS, 0);
+    on.b = made_at(AT_FLOATS + 4, AT_B_EXPONENTS, COUNT_OF, FEW, 0);
+    CHECK(!check_aborts(run_made, &on));
+    // Products of nothing need no memory.
+    on.floats.bytes = 0;
+    on.a.count = on.b.count = 0;
+    CHECK(!check_aborts(run_made, &on));
+    // A vector more than a card numbers, in either matrix.
+    on = base;
+    on.call = MADE_PRODUCTS;
+    on.a = made_at(FAR_A, AT_A_EXPONENTS, 1, NVFP4_CARD_ROWS_MAX + 1, NVFP4_GROUP);
+    on.b = made_at(FAR_B, AT_B_EXPONENTS, 1, 1, NVFP4_GROUP);
+    on.floats = (struct card_memory){FAR_FLOATS, (NVFP4_CARD_ROWS_MAX + 1) * sizeof(float)};
+    CHECK(check_aborts(run_made, &on));
+    on.a.rows = NVFP4_CARD_ROWS_MAX;
+    CHECK(!check_aborts(run_made, &on));
+    on.a = made_at(FAR_B, AT_B_EXPONENTS, 1, 1, NVFP4_GROUP);
+    on.b = made_at(FAR_A, AT_A_EXPONENTS, 1, NVFP4_CARD_ROWS_MAX + 1, NVFP4_GROUP);
+    CHECK(check_aborts(run_made, &on));
+    on.b.rows = NVFP4_CARD_ROWS_MAX;
+    CHECK(!check_aborts(run_made, &on));
+    // More blocks than a card runs: for one product, of 46341 blocks
+    // either way, and for two products of 46340 by 46340 blocks each. The
+    // card is of no kind, and is asked as one of the PTX kind is: a block
+    // takes 64 vectors of the first matrix and 32 of the second.
+    on.a = made_at(FAR_A, AT_A_EXPONENTS, 2, 46341 * 64, NVFP4_GROUP);
+    on.b = made_at(FAR_B, AT_B_EXPONENTS, 2, 46341 * 32, NVFP4_GROUP);
+    on.floats = (struct card_memory){FAR_FLOATS, 2 * on.a.rows * on.b.rows * sizeof(float)};
+    on.a.count = on.b.count = 1;
+    CHECK(check_aborts(run_made, &on));
+    on.a.rows = 46340 * 64;
+    CHECK(!check_aborts(run_made, &on));
+    on.a.count = on.b.count = 2;
+    on.b.rows = 46340 * 32;
+    CHECK(check_aborts(run_made, &on));
+    on.a.count = on.b.count = 1;
+    CHECK(!check_aborts(run_made, &on));
+    // So many products of 2^30 blocks each that a number of 64 bits has
+    // 2^30 for all their blocks, and 2^43 for the bytes of their floats:
+    // of vectors without elements, whose matrices take no memory.
+    on.a = made_at(FAR_A, AT_A_EXPONENTS, (UINT64_C(1) << 34) + 1, 64 << 15, 0);
+    on.b = made_at(FAR_A, FAR_B, (UINT64_C(1) << 34) + 1, 32 << 15, 0);
+    on.floats = (struct card_memory){FAR_FLOATS, UINT64_C(1) << 43};
+    CHECK(check_aborts(run_made, &on));
+
+    // The exponents: of arrays without floats; where no float lies, no
+    // word for an exponent and none for the spare memory; without a word
+    // for every exponent, without the floats, without the spare memory;
+    // and with any two of the three pieces over each other.
+    on = base;
+    on.call = MADE_EXPONENTS;
+    on.count = COUNT_OF;
+    on.each = 5000;
+    on.floats = (struct card_memory){AT_FLOATS, COUNT_OF * 5000 * sizeof(float)};
+    on.spare = (struct card_memory){AT_SPARE, nvfp4_card_exponents_bytes(COUNT_OF, 5000)};
+    CHECK(on.spare.bytes == COUNT_OF * 2 * sizeof(uint32_t));
+    CHECK(!check_aborts(run_made, &on));
+    REFUSED_WITH(&on, each, 0);
+    REFUSED_WITH(&on, floats.address, AT_FLOATS + 2);
+    REFUSED_WITH(&on, a.exponents.address, AT_A_EXPONENTS + 2);
+    REFUSED_WITH(&on, spare.address, AT_SPARE + 2);
+    REFUSED_WITH(&on, a.exponents.bytes, on.a.exponents.bytes - 1);
+    REFUSED_WITH(&on, floats.bytes, on.floats.bytes - 1);
+    REFUSED_WITH(&on, spare.bytes, on.spare.bytes - 1);
+    REFUSED_WITH(&on, a.exponents.address, AT_FLOATS + 8);
+    REFUSED_WITH(&on, spare.address, AT_FLOATS + 400);
+    REFUSED_WITH(&on, spare.address, AT_A_EXPONENTS + 8);
+    // Arrays of one piece need no spare memory, wherever none of it lies.
+    on.each = 4096;
+    on.floats.bytes = COUNT_OF * 4096 * sizeof(float);
+    on.spare = (struct card_memory){AT_FLOATS + 8, 0};
+    CHECK(!check_aborts(run_made, &on));
+    // Nothing is asked for no arrays, whatever the pieces.
+    on.count = 0;
+    on.floats.bytes = on.spare.bytes = on.a.exponents.bytes = 0;
+    CHECK(!check_aborts(run_made, &on));
+    // 2^24 arrays of one float are as many blocks.
+    on.count = (size_t)1 << 24;
+    on.each = 1;
+    on.a.exponents = (struct card_memory){FAR_A, on.count * sizeof(int32_t)};
+    on.floats = (struct card_memory){FAR_FLOATS, on.count * sizeof(float)};
+    CHECK(!check_aborts(run_made, &on));
+    on.a.exponents.address = AT_A_EXPONENTS;
+    // More blocks than a card runs: 46341 arrays of 46341 pieces each.
+    on.count = 46341;
+    on.each = 4096 * 46341;
+    on.a.exponents.bytes = on.count * sizeof(int32_t);
+    on.floats = (struct card_memory){FAR_FLOATS, on.count * on.each * sizeof(float)};
+    on.spare = (struct card_memory){FAR_SPARE, nvfp4_card_exponents_bytes(on.count, on.each)};
+    CHECK(check_aborts(run_made, &on));
+    on.count = 46340;
+    CHECK(!check_aborts(run_made, &on));
+    // An array of the most floats that a number counts, and so many arrays
+    // of 2^30 pieces each that a number of 64 bits has 2^30 for all their
+    // pieces: with pieces of the bytes that such a number has for theirs.
+    on.count = 1;
+    on.each = SIZE_MAX;
+    CHECK(check_aborts(run_made, &on));
+    on.count = ((size_t)1 << 34) + 1;
+    on.each = (size_t)4096 << 30;
+    on.a.exponents = (struct card_memory){FAR_A, on.count * sizeof(int32_t)};
+    on.floats = (struct card_memory){FAR_FLOATS, on.count * on.each * sizeof(float)};
+    on.spare = (struct card_memory){UINT64_C(1) << 56,
+                                    nvfp4_card_exponents_bytes(on.count, on.each)};
+    CHECK(on.floats.bytes == UINT64_C(1) << 44 && on.spare.bytes < UINT64_C(1) << 55);
+    CHECK(check_aborts(run_made, &on));
+
+    // Matrices of floats, to the nearest and at random, and the values of
+    // matrices: matrices without their memory or where no word lies, with
+    // exponents that have not theirs, of a length that is no multiple of
+    // 64 or beyond the longest, of more vectors than a card numbers, and
+    // of more records than a word counts; floats where none lies, and too
+    // few of them; and two pieces over each other, of which one is read
+    // and one written.
+    on = base;
+    on.call = MADE_QUANTIZE;
+    on.floats = (struct card_memory){AT_FLOATS, COUNT_OF * ROWS * LENGTH * sizeof(float)};
+    CHECK(!check_aborts(run_made, &on));
+    REFUSED_WITH(&on, a.memory.bytes, on.a.memory.bytes - 1);
+    REFUSED_WITH(&on, a.exponents.bytes, on.a.exponents.bytes - 1);
+    REFUSED_WITH(&on, a.exponents.address, AT_A_EXPONENTS + 2);
+    REFUSED_WITH(&on, a.memory.address, AT_A + 2);
+    REFUSED_WITH(&on, a.length, LENGTH - NVFP4_GROUP / 2);
+    REFUSED_WITH(&on, floats.address, AT_FLOATS + 2);
+    REFUSED_WITH(&on, floats.bytes, on.floats.bytes - 1);
+    REFUSED_WITH(&on, floats.address, AT_A + 4);
+    REFUSED_WITH(&on, a.exponents.address, AT_A + 8);
+    for (size_t other = 0; other < 2; other++) {
+        on.call = other == 0 ? MADE_RANDOM : MADE_VALUES;
+        CHECK(!check_aborts(run_made, &on));
+        REFUSED_WITH(&on, a.memory.bytes, on.a.memory.bytes - 1);
+        REFUSED_WITH(&on, a.memory.address, AT_A + 2);
+        REFUSED_WITH(&on, floats.address, AT_FLOATS + 2);
+        REFUSED_WITH(&on, floats.bytes, on.floats.bytes - 1);
+        REFUSED_WITH(&on, floats.address, AT_A + 4);
+    }
+    // At random the exponents are read and the matrices written, and for
+    // the values the exponents are read and the floats written.
+    on.call = MADE_RANDOM;
+    REFUSED_WITH(&on, a.exponents.address, AT_A + 8);
+    on.call = MADE_VALUES;
+    REFUSED_WITH(&on, a.exponents.address, AT_FLOATS + 16);
+    // No matrices, no vectors and no groups ask nothing, and need nothing.
+    on.call = MADE_QUANTIZE;
+    on.floats.bytes = 0;
+    on.a = made_at(AT_A, AT_A_EXPONENTS, 0, ROWS, LENGTH);
+    CHECK(!check_aborts(run_made, &on));
+    on.a = made_at(AT_A, AT_A_EXPONENTS, COUNT_OF, 0, LENGTH);
+    CHECK(!check_aborts(run_made, &on));
+    on.a = made_at(AT_A, AT_A_EXPONENTS, COUNT_OF, ROWS, 0);
+    CHECK(!check_aborts(run_made, &on));
+    // The longest vectors, and vectors of 64 more.
+    on.a = made_at(FAR_A, AT_A_EXPONENTS, 1, 2, NVFP4_LENGTH_MAX + NVFP4_GROUP);
+    on.floats = (struct card_memory){FAR_FLOATS,
+                                     2 * (NVFP4_LENGTH_MAX + NVFP4_GROUP) * sizeof(float)};
+    CHECK(check_aborts(run_made, &on));
+    on.a.length = NVFP4_LENGTH_MAX;
+    CHECK(!check_aborts(run_made, &on));
+    // The most vectors, and one more.
+    on.a = made_at(FAR_A, AT_A_EXPONENTS, 1, NVFP4_CARD_ROWS_MAX + 1, NVFP4_GROUP);
+    on.floats = (struct card_memory){
+        FAR_FLOATS, (NVFP4_CARD_ROWS_MAX + 1) * NVFP4_GROUP * sizeof(float)};
+    CHECK(check_aborts(run_made, &on));
+    on.a.rows = NVFP4_CARD_ROWS_MAX;
+    CHECK(!check_aborts(run_made, &on));
+    // The most records: 2^32 less 64 in one matrix, and twice as many in
+    // two.
+    on.a = made_at(FAR_A, AT_A_EXPONENTS, 2, NVFP4_CARD_ROWS_MAX, 32 * NVFP4_GROUP);
+    on.floats = (struct card_memory){
+        FAR_FLOATS, 2 * NVFP4_CARD_ROWS_MAX * 32 * NVFP4_GROUP * sizeof(float)};
+    for (size_t call = MADE_QUANTIZE; call <= MADE_VALUES; call++) {
+        on.call = (enum made_call)call;
+        on.a.count = 2;
+        CHECK(check_aborts(run_made, &on));
+        on.a.count = 1;
+        CHECK(!check_aborts(run_made, &on));
+    }
+
+    // The values of chosen vectors: of more matrices than one, or of one
+    // without its memory; floats and numbers where none lies; fewer
+    // numbers than vectors are chosen, and fewer floats than they have;
+    // and floats over the matrix, over its exponent and over the numbers.
+    on = base;
+    on.call = MADE_CHOSEN;
+    on.a = made_at(AT_A, AT_A_EXPONENTS, 1, ROWS, LENGTH);
+    on.chosen = CHOSEN;
+    on.floats = (struct card_memory){AT_FLOATS, CHOSEN * LENGTH * sizeof(float)};
+    on.which = (struct card_memory){AT_WHICH, CHOSEN * sizeof(uint32_t)};
+    CHECK(!check_aborts(run_made, &on));
+    REFUSED_WITH(&on, a.memory.bytes, on.a.memory.bytes - 1);
+    REFUSED_WITH(&on, a.memory.address, AT_A + 2);
+    REFUSED_WITH(&on, a, made_at(AT_A, AT_A_EXPONENTS, 2, ROWS, LENGTH));
+    REFUSED_WITH(&on, floats.address, AT_FLOATS + 2);
+    REFUSED_WITH(&on, which.address, AT_WHICH + 2);
+    REFUSED_WITH(&on, which.bytes, on.which.bytes - 1);
+    REFUSED_WITH(&on, floats.bytes, on.floats.bytes - 1);
+    REFUSED_WITH(&on, floats.address, AT_A + 4);
+    REFUSED_WITH(&on, a.exponents.address, AT_FLOATS + 8);
+    REFUSED_WITH(&on, which.address, AT_FLOATS + 16);
+    // No vector is chosen: nothing is asked, and no memory is needed.
+    on.chosen = 0;
+    on.floats.bytes = on.which.bytes = 0;
+    CHECK(!check_aborts(run_made, &on));
+    // More blocks than a card runs: a block has the 128 groups of so many
+    // vectors, and the longest vector has 8192.
+    on.a = made_at(FAR_A, AT_A_EXPONENTS, 1, 2, NVFP4_LENGTH_MAX);
+    on.chosen = 33554432;
+    on.floats = (struct card_memory){FAR_FLOATS, on.chosen * NVFP4_LENGTH_MAX * sizeof(float)};
+    on.which = (struct card_memory){FAR_B, on.chosen * sizeof(uint32_t)};
+    CHECK(check_aborts(run_made, &on));
+    on.chosen--;
+    CHECK(!check_aborts(run_made, &on));
+    // So many vectors that a number of 64 bits has 8192 for their groups,
+    // and 2^21 for the bytes of their floats.
+    on.chosen = ((size_t)1 << 51) + 1;
+    on.floats = (struct card_memory){FAR_FLOATS, (size_t)1 << 21};
+    on.which = (struct card_memory){UINT64_C(1) << 56, on.chosen * sizeof(uint32_t)};
+    CHECK(check_aborts(run_made, &on));
+
+    // Matrices both ways: what is refused of matrices of floats, and
+    // vectors that are no multiple of 64, more vectors than the longest
+    // vector has numbers, and more squares than a card runs blocks.
+    on = base;
+    on.call = MADE_BOTH_WAYS;
+    // The floats of these matrices would reach from the matrices to their
+    // exponents where those lay above: here they lie further away.
+    on.a = made_at(AT_A, AT_WHICH, COUNT_OF, 2 * NVFP4_GROUP, LENGTH);
+    on.floats = (struct card_memory){AT_FLOATS,
+                                     COUNT_OF * 2 * NVFP4_GROUP * LENGTH * sizeof(float)};
+    CHECK(!check_aborts(run_made, &on));
+    REFUSED_WITH(&on, a.memory.bytes, on.a.memory.bytes - 1);
+    REFUSED_WITH(&on, a.memory.address, AT_A + 2);
+    REFUSED_WITH(&on, a.rows, 2 * NVFP4_GROUP - NVFP4_GROUP / 2);
+    REFUSED_WITH(&on, floats.address, AT_FLOATS + 2);
+    REFUSED_WITH(&on, floats.bytes, on.floats.bytes - 1);
+    REFUSED_WITH(&on, floats.address, AT_A + 4);
+    REFUSED_WITH(&on, a.exponents.address, AT_A + 8);
+    on.a = made_at(FAR_A, AT_A_EXPONENTS, 1, NVFP4_LENGTH_MAX + NVFP4_GROUP, NVFP4_GROUP);
+    on.floats = (struct card_memory){
+        FAR_FLOATS, (NVFP4_LENGTH_MAX + NVFP4_GROUP) * NVFP4_GROUP * sizeof(float)};
+    CHECK(check_aborts(run_made, &on));
+    on.a.rows = NVFP4_LENGTH_MAX;
+    CHECK(!check_aborts(run_made, &on));
+    on.a = made_at(FAR_A, AT_A_EXPONENTS, 32, NVFP4_LENGTH_MAX, NVFP4_LENGTH_MAX);
+    on.floats = (struct card_memory){
+        FAR_FLOATS, 32 * NVFP4_LENGTH_MAX * NVFP4_LENGTH_MAX * sizeof(float)};
+    CHECK(check_aborts(run_made, &on));
+    on.a.count = 31;
+    CHECK(!check_aborts(run_made, &on));
+
+    // Transposes: of matrices without their memory, into such; of another
+    // number, or of sizes that are not those of the matrices the other
+    // way round; with exponents of their own; and over the matrices or
+    // over the exponents.
+    on = base;
+    on.call = MADE_TRANSPOSE;
+    on.a = made_at(AT_A, AT_A_EXPONENTS, COUNT_OF, NVFP4_GROUP, LENGTH);
+    on.b = made_at(AT_B, AT_A_EXPONENTS, COUNT_OF, LENGTH, NVFP4_GROUP);
+    CHECK(!check_aborts(run_made, &on));
+    REFUSED_WITH(&on, a.memory.bytes, on.a.memory.bytes - 1);
+    REFUSED_WITH(&on, a.memory.address, AT_A + 2);
+    REFUSED_WITH(&on, b.memory.bytes, on.b.memory.bytes - 1);
+    REFUSED_WITH(&on, b.memory.address, AT_B + 2);
+    REFUSED_WITH(&on, b.count, COUNT_OF - 1);
+    REFUSED_WITH(&on, b.rows, LENGTH - NVFP4_GROUP);
+    REFUSED_WITH(&on, b.exponents.address, AT_A_EXPONENTS + 4);
+    REFUSED_WITH(&on, b.memory.address, AT_A + 4);
+    // Matrices of 64 more numbers a vector than the matrices that are read
+    // have vectors, with the memory for it.
+    on.b = made_at(AT_B, AT_A_EXPONENTS, COUNT_OF, LENGTH, 2 * NVFP4_GROUP);
+    CHECK(check_aborts(run_made, &on));
+    // Matrices of vectors that are no whole squares, and transposes of as
+    // many numbers a vector.
+    on.a = made_at(AT_A, AT_A_EXPONENTS, COUNT_OF, NVFP4_GROUP + NVFP4_GROUP / 2, LENGTH);
+    on.b = made_at(AT_B, AT_A_EXPONENTS, COUNT_OF, LENGTH, NVFP4_GROUP + NVFP4_GROUP / 2);
+    CHECK(check_aborts(run_made, &on));
+    on.a = made_at(AT_A, AT_A_EXPONENTS, COUNT_OF, NVFP4_GROUP, LENGTH);
+    // The exponents, which are those of both, in the memory that is
+    // written.
+    on.b = made_at(AT_B, AT_B + 8, COUNT_OF, LENGTH, NVFP4_GROUP);
+    on.a.exponents = on.b.exponents;
+    CHECK(check_aborts(run_made, &on));
+}
+
+#if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__)
+
+// The stack of the functions for many products and for matrices that a
+// card makes, which nvfp4_card.h puts below 32 KiB as well: each with a
+// card that has failed, as above.
+static void test_card_made_stack(void)
+{
+    enum : size_t { ROWS = 128, LENGTH = 1088, COUNT_OF = 3, CHOSEN = 9, MOST = 32 * 1024 };
+    struct on_made on = {
+        .card = {.failure = 1, .threads = CARD_THREADS},
+        .matrix = *draw_matrix(&first, 25, ROWS, LENGTH),
+        .a = made_at(1 << 12, 1 << 26, COUNT_OF, ROWS, LENGTH),
+        .floats = {UINT64_C(1) << 32, COUNT_OF * ROWS * LENGTH * sizeof(float)},
+        .spare = {UINT64_C(1) << 34, nvfp4_card_exponents_bytes(COUNT_OF, ROWS * LENGTH)},
+        .which = {UINT64_C(1) << 36, CHOSEN * sizeof(uint32_t)},
+        .count = COUNT_OF,
+        .each = ROWS * LENGTH,
+        .chosen = CHOSEN,
+    };
+
+    for (size_t call = 0; call < MADE_CALLS; call++) {
+        on.call = (enum made_call)call;
+        // The second matrices: those of a product, of other vectors, and
+        // the transposes of the first.
+        on.b = call == MADE_TRANSPOSE
+                   ? made_at(1 << 27, 1 << 26, COUNT_OF, LENGTH, ROWS)
+                   : made_at(1 << 27, 1 << 28, COUNT_OF, ROWS, LENGTH);
+        on.a.count = call == MADE_CHOSEN ? 1 : COUNT_OF;
+        CHECK(check_stack(run_made, &on).len < MOST);
+    }
+}
+
+#endif
+
 static void test_cards(void)
 {
     const size_t count = check_cards();
 
     test_card_refused();
+    test_card_made_refused();
 #if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__)
     test_card_stack();
+    test_card_made_stack();
 #endif
     if (count == 0) {
         printf("skip nvfp4 on a card: there is none to test with\n");
@@ -2593,7 +4177,7 @@ static void test_cards(void)
         const uint32_t maker = card.maker;
         const size_t threads = card.threads;
         const size_t shapes = card.kind == CARD_SPIRV && threads >= 256 ? 2 : 1;
-        const bool here = card_here(&card);
+        const bool here = check_card_here(&card);
 
         for (size_t s = 0; s < shapes; s++) {
             if (s == 1) {
@@ -2606,6 +4190,7 @@ static void test_cards(void)
             test_card_shapes(&card);
             test_card_exponents(&card);
             test_card_empty(&card);
+            test_card_many(&card);
             test_card_far(&card);
             if (here) {
                 test_card_fenced(&card);
@@ -2615,9 +4200,20 @@ static void test_cards(void)
             card.maker = CARD_NVIDIA + 1;
             card.threads = 128;
             test_card_products(&card);
+            test_card_many(&card);
         }
         card.maker = maker;
         card.threads = threads;
+        // What a card makes of floats is one program for every card.
+        test_card_quantized_cases(&card);
+        test_card_swept(&card);
+        test_card_quantized_shapes(&card);
+        test_card_ends(&card);
+        test_card_chosen(&card);
+        test_card_made_far(&card);
+        if (here) {
+            test_card_made_fenced(&card);
+        }
         CHECK(card.failure == 0);
         card_close(&card);
     }

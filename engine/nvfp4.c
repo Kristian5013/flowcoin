@@ -192,9 +192,6 @@ static void nvfp4_quantize_transposable_portable(struct nvfp4 *matrix, const flo
     }
 }
 
-// The eight magnitudes of an element, in quarters of the scale.
-static const uint8_t nvfp4_quarters[8] = {0, 2, 4, 6, 8, 12, 16, 24};
-
 // The code of an element that is one of the two values its float lies
 // between, the upper one if r / 2^24 is less than the part of the way at
 // which it lies. The scale is not zero.

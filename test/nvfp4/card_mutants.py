@@ -3,37 +3,35 @@
 # file LICENSE or https://opensource.org/license/mit.
 
 """The mutants of the code of nvfp4 for a graphics card, for mutate.py: what
-puts matrices on a card and starts their product, changed mechanically, and
-the two programs that a card runs. The one in SPIR-V is built by code, which
-is changed as the rest is. The one in PTX is text in strings: each of its
-instructions taken out, each of its numbers one more and one less, and its
-operations put one for another.
+puts matrices on a card and starts its programs, changed mechanically, and
+the programs that a card runs. Those in SPIR-V, and those that are described
+once for both kinds of card, are built by code, which is changed as the rest
+is. The products in PTX are text in strings, of which statements of every
+kind are changed.
 
-A mutant of the code that builds the program in SPIR-V changes a word of
-an entry or changes none. The first is caught on any machine, without a
-card: parts.c knows the entries by their digests. The
-tests on cards would let many of these pass, because a driver takes
-modules that the rules of SPIR-V refuse and computes the same sums with
-them.
+A mutant of the code that builds or describes a program changes a word of an
+entry or changes none, and a mutant of the text in PTX is another text.
+parts.c knows every entry and the text by their digests, on any machine,
+without a card. The tests on cards would let many of these pass, because a
+driver takes modules that the rules of SPIR-V refuse and computes the same
+sums with them. And a changed statement of the text is not tried on a card
+at all: one that reads or writes where a card has no memory ends the driver
+for every program of its process.
 
-The other mutants are caught on cards alone, and those of the program in
-PTX on a card of its kind: a machine needs one of either. The tests are
-told how many cards to find by FLOWCOIN_CARDS in the environment (see
-test/check.h), without which a machine that has none lets them pass. A
-mutant may leave a card busy until its run is ended, so few of them are run
-at a time. The driver of the PTX kind keeps what it has translated in a
-cache of its own, which CUDA_CACHE_DISABLE=1 keeps these hundreds of
-programs out of.
+The other mutants, of what puts a matrix on a card and of what asks a card
+for a program, are caught by what a card holds afterwards. A card that
+computes on the processor serves for that, in memory of the mutant's own
+process: the software device of Vulkan, which the environment is set to
+here unless it says otherwise (see test/check.h). No mutant runs on a card
+of the machine."""
 
-Two of the mutants that pass are defects all the same: a warp that goes on
-where the first matrix has no more vectors loads from behind the matrix,
-and changes no sum by it. No test asks a card for that, because a load from
-where a card has no memory ends the driver for the whole process;
-faults.c does, run by hand."""
-
-import re
+import os
 
 import mutate
+
+os.environ.setdefault("VK_LOADER_DRIVERS_SELECT", "*lvp*")
+os.environ.setdefault("FLOWCOIN_CARD_KINDS", "6")
+os.environ.setdefault("FLOWCOIN_CARDS", "1")
 
 # The code is the same for every processor.
 STAGES = [mutate.RELEASE, mutate.SANITIZERS]
@@ -181,6 +179,9 @@ BLOCKS = ("card_run() refuses more blocks than CARD_BLOCKS as well, and the prod
           "two numbers does not overflow on the way to it: the sums fit their memory")
 
 LONGER = "the array is longer by what nothing reads or writes"
+SAME_COUNT = "the assertion before it says that the two have as many matrices"
+FEW_BLOCKS = ("card_run() refuses more blocks than CARD_BLOCKS as well, and what the changed "
+              "assertion lets through is too little for its blocks to overflow a number")
 POINTER = ("a parameter that is written as an array is a pointer, whatever number its brackets"
            " hold")
 SQUARE = "the smaller shape has as many threads along either matrix"
@@ -195,8 +196,9 @@ EQUIVALENT_BUILT = [
     ("uint32_t factors[NVFP4_CODE_BLOCKS])", "NVFP4_CODE_BLOCKS -> NVFP4_CODE_BYTES", POINTER),
     ("uint32_t scale[NVFP4_CODE_BLOCKS];", "NVFP4_CODE_BLOCKS -> NVFP4_CODE_BYTES", LONGER),
     ("uint32_t exponent[NVFP4_CODE_BLOCKS];", "NVFP4_CODE_BLOCKS -> NVFP4_CODE_BYTES", LONGER),
-    ("const uint32_t exponent = floats ? nvfp4_code_low(code, card_code_parameter(code, 7)) : 0;",
-     "0 -> 1", "the number stands where no float is made, and nothing reads it there"),
+    ("uint32_t exponent = floats && !many ? nvfp4_code_low(code, card_code_parameter(code, 7)) : 0;",
+     "0 -> 1", "the number stands where no float is made, or where the exponents of the "
+     "matrices are put in its place: nothing reads it"),
     ("uint32_t factors_at[NVFP4_CODE_BLOCKS];", "NVFP4_CODE_BLOCKS -> NVFP4_CODE_BYTES", LONGER),
     ("uint32_t factors_of[NVFP4_CODE_BLOCKS];", "NVFP4_CODE_BLOCKS -> NVFP4_CODE_BYTES", LONGER),
     ("uint32_t halves[2];", "2 -> 3", LONGER),
@@ -213,7 +215,7 @@ EQUIVALENT_CARD = [
      NO_RECORDS),
     ("const size_t some = count - first < NVFP4_CARD_RECORDS ? count - first", "< -> <=",
      EITHER),
-    ("assert(to->memory.bytes >= nvfp4_card_bytes(matrix->rows, matrix->length));", "removed",
+    ("assert(memory.bytes >= nvfp4_card_bytes(matrix->rows, matrix->length));", "removed",
      "card_part() refuses the same memory, where the last records are written"),
     ("assert(a->memory.bytes >= nvfp4_card_bytes(a->rows, a->length));", "a -> b #3",
      SAME_LENGTH),
@@ -222,231 +224,133 @@ EQUIVALENT_CARD = [
     ("a->length / NVFP4_GROUP,", "a -> b", SAME_LENGTH),
     ("assert(down <= CARD_BLOCKS / across);", "/ -> *", BLOCKS),
     ("assert(down <= CARD_BLOCKS / across);", "removed", BLOCKS),
+    # Many products.
+    ("if (a->count == 0 || a->rows == 0 || b->rows == 0) {", "a -> b #1", SAME_COUNT),
+    ("assert(a->count <= CARD_BLOCKS / (down * across));", "a -> b", SAME_COUNT),
+    ("assert(a->count <= CARD_BLOCKS / (down * across));", "* -> +", FEW_BLOCKS),
+    ("card_part(product, 0, a->count * a->rows * b->rows * sizeof(float));", "a -> b #1",
+     SAME_COUNT),
+    ("nvfp4_card_bytes(a->rows, a->length),", "a -> b #2", SAME_LENGTH),
+    ("nvfp4_card_bytes(b->rows, b->length),", "b -> a #2", SAME_LENGTH),
+    ('return card_run(card, &nvfp4_card_program, "nvfp4_products", a->count * down * across,',
+     "a -> b", SAME_COUNT),
+    # Matrices of floats.
+    ("uint32_t halves[16];", "16 -> 17", LONGER),
+    ("uint32_t scales[NVFP4_GROUP / NVFP4_BLOCK];", "/ -> *", LONGER),
+    ("static const uint32_t constants[4] = {", "4 -> 5", LONGER),
+    ("uint32_t key[8];", "8 -> 9", LONGER),
+    ("uint32_t magnitudes[7];", "7 -> 8", LONGER),
+    ("uint32_t distances[7];", "7 -> 8", LONGER),
+    ("uint32_t state[16];", "16 -> 17", LONGER),
+    ("uint32_t first[16];", "16 -> 17", LONGER),
+    ("for (size_t level = 0; nvfp4_card_level(floats, level, &size, &per) && per > 1; level++) {",
+     "size -> per",
+     "the function writes the numbers of an array before it reads them for the pieces, "
+     "and what counts the bytes takes the pieces alone"),
+    ("assert(chosen <= (size_t)CARD_BLOCKS * each / groups);", "* -> +", FEW_BLOCKS),
+    ("assert(chosen <= (size_t)CARD_BLOCKS * each / groups);", "/ -> *", FEW_BLOCKS),
+    ("const size_t blocks = nvfp4_card_squares(from);", "from -> to",
+     "a transpose has as many squares as its matrix"),
+    ("nvfp4_card_apart(to->memory, from->exponents));", "from -> to",
+     "the assertion before it says that the two have their exponents at one address"),
 ]
+
+# The names of nvfp4_card.c: those above, and those of the code that
+# describes its entries.
+NAMES_CARD = pairs(
+    ("CARD_WORD", "CARD_WIDE"),
+    ("CARD_OP_BITWISE_AND", "CARD_OP_BITWISE_OR"),
+    ("CARD_OP_I_ADD", "CARD_OP_I_SUB"),
+    ("CARD_OP_U_DIV", "CARD_OP_U_MOD"),
+    ("CARD_OP_SHIFT_LEFT_LOGICAL", "CARD_OP_SHIFT_RIGHT_LOGICAL"),
+    ("CARD_OP_U_LESS_THAN", "CARD_OP_U_GREATER_THAN"),
+    ("CARD_OP_S_LESS_THAN", "CARD_OP_S_GREATER_THAN"),
+    ("CARD_OP_I_EQUAL", "CARD_OP_I_NOT_EQUAL"),
+    ("nvfp4_entry_left", "nvfp4_entry_right"),
+    ("nvfp4_entry_widen", "nvfp4_entry_low"),
+    ("nvfp4_entry_word", "nvfp4_entry_wide"),
+    ("nvfp4_entry_op", "nvfp4_entry_far"),
+    ("nvfp4_entry_scale_mantissa", "nvfp4_entry_scale_exponent"),
+    ("nvfp4_card_matrices_right", "nvfp4_card_matrices_held"),
+    ("zero", "one"),
+    ("least", "most"),
+    ("below", "above"),
+    ("exists", "there"),
+    ("memory", "exponents"),
+    ("to", "from"),
+    ("matrix", "within"),
+    ("near", "far"),
+    ("low", "high"),
+    ("quarters", "steps"),
+    ("nonce_low", "nonce_high"),
+    ("written", "read"),
+)
+NAMES_CARD.update({
+    "CARD_BOOL": ["CARD_WORD"],
+    "CARD_OP_BITWISE_XOR": ["CARD_OP_BITWISE_OR"],
+    "CARD_OP_I_MUL": ["CARD_OP_I_ADD"],
+    "CARD_OP_LOGICAL_AND": ["CARD_OP_LOGICAL_OR"],
+    "nvfp4_entry_is": ["nvfp4_entry_op"],
+    "nvfp4_entry_plus": ["nvfp4_entry_masked"],
+    "nvfp4_card_matrices_square": ["nvfp4_card_matrices_right"],
+    "vector": ["group"],
+    "record": ["vector"],
+    "values": ["records"],
+    "records": ["values"],
+    "exponent": ["largest"],
+    "largest": ["exponent"],
+    "turned": ["count"],
+    "block": ["thread"],
+    "thread": ["block"],
+    "scale": ["exponent"],
+    "mantissa": ["field"],
+    "field": ["mantissa"],
+    "chosen": ["groups"],
+    "which": ["values"],
+    "number": ["step"],
+    "step": ["number"],
+    "per": ["size"],
+    "size": ["per"],
+    "spare": ["values"],
+    "worked": ["written"],
+    "floats": ["count"],
+    "product": ["a"],
+    "half": ["block"],
+    "set": ["within"],
+    "along": ["each"],
+    "each": ["along"],
+    "down": ["across"],
+})
+for name, others in NAMES.items():
+    NAMES_CARD.setdefault(name, others)
 
 mutate.mechanical("engine/nvfp4_backend.h", STAGES, SUITES, NAMES, [],
                   begin="// The code for a card.")
-mutate.mechanical("engine/nvfp4_card.c", STAGES, SUITES, NAMES, EQUIVALENT_CARD)
+mutate.mechanical("engine/nvfp4_card.c", STAGES, SUITES, NAMES_CARD, EQUIVALENT_CARD)
 mutate.mechanical(PATH, STAGES, SUITES, NAMES, [])
 mutate.mechanical("engine/vulkan/nvfp4.c", STAGES, SUITES, NAMES_BUILT, EQUIVALENT_BUILT)
 mutate.mechanical("engine/nvfp4_card.h", STAGES, SUITES, {}, [])
 
-# The program. A statement of it is a line of the source, between quotes;
-# the instruction of the tensor cores takes several lines, and its operands
-# are changed further down.
+# The text of the products. A statement of it is a line of the source,
+# between quotes: of every kind of them one is changed, as is the
+# instruction of the tensor cores in its operands, and what the entry for
+# many products adds to the text. The digest of the text sees each.
 PROGRAM = mutate.Region(PATH, "// The instruction of the tensor cores",
                         "#pragma GCC diagnostic pop")
-PROGRAM_AT = mutate.source(PATH).index(PROGRAM.begin)
-STATEMENT = re.compile(r'^( *)"([a-z@][^\n]*;)\\n"(,?) *\\?\n', re.M)
-NUMBER = re.compile(r"(?<![\w.%])(0x[0-9a-f]+|\d+)(?![\w.])")
-
-# An operation, and those that are put for it.
-OPERATIONS = [
-    ("add.rm.f32", ["add.rn.f32", "add.rp.f32"]),
-    ("add.rp.f32", ["add.rn.f32", "add.rm.f32"]),
-    ("add.u32", ["sub.u32"]),
-    ("add.u64", ["sub.u64"]),
-    ("add.s64", ["sub.s64"]),
-    ("sub.u32", ["add.u32"]),
-    ("sub.s32", ["add.s32"]),
-    ("sub.u64", ["add.u64"]),
-    ("shl.b32", ["shr.u32"]),
-    ("shl.b64", ["shr.u64"]),
-    ("shr.u32", ["shl.b32", "shr.s32"]),
-    ("shr.u64", ["shl.b64", "shr.s64"]),
-    ("shr.s32", ["shr.u32"]),
-    ("shr.s64", ["shr.u64"]),
-    ("and.b32", ["or.b32"]),
-    ("and.b64", ["or.b64"]),
-    ("or.b32", ["and.b32", "xor.b32"]),
-    ("xor.b32", ["or.b32"]),
-    ("xor.b64", ["or.b64"]),
-    ("and.pred", ["or.pred"]),
-    ("or.pred", ["and.pred"]),
-    ("setp.lt.", ["setp.le."]),
-    ("setp.ge.", ["setp.gt."]),
-    ("setp.gt.", ["setp.ge."]),
-    ("setp.ne.", ["setp.eq."]),
-    ("setp.eq.", ["setp.ne."]),
-    ("setp.neu.", ["setp.equ.", "setp.ne."]),
-    ("div.u32", ["rem.u32"]),
-    ("rem.u32", ["div.u32"]),
-    ("mul.lo.u64", ["mul.hi.u64"]),
-    ("mad.lo.u64", ["mad.hi.u64"]),
-    ("cvt.s64.s32", ["cvt.u64.u32"]),
-    ("cvt.u64.u32", ["cvt.s64.s32"]),
-    ("clz.b64", ["popc.b64"]),
-    ("vote.sync.any.", ["vote.sync.all."]),
-    ("@%p ", ["@!%p "]),
-    ("@%any ", ["@!%any "]),
-    ("ld.global.v2.b32 {%b0_0, %b0_1}", ["ld.global.v2.b32 {%b0_1, %b0_0}"]),
-    ("ld.global.v2.b32 {%a0_0, %a0_2}", ["ld.global.v2.b32 {%a0_2, %a0_0}"]),
-    ("ld.global.v2.b32 {%a1_1, %a1_3}", ["ld.global.v2.b32 {%a1_3, %a1_1}"]),
-    ("selp.b32 %h, 0x800000, 0, %p", ["selp.b32 %h, 0, 0x800000, %p"]),
-    ("selp.u32 %up, 1, 0, %p2", ["selp.u32 %up, 0, 1, %p2"]),
-    ("selp.u32 %bits, 0, %bits, %p2", ["selp.u32 %bits, %bits, 0, %p2"]),
-    # One register for another of its kind.
-    ("%rows_a;", ["%rows_b;"]),
-    ("%rows_b;", ["%rows_a;"]),
-    ("%tile_a;", ["%tile_b;"]),
-    ("%tile_b;", ["%tile_a;"]),
-    ("[%at_a", ["[%at_b"]),
-    ("[%at_b", ["[%at_a"]),
-    ("[%at_sa", ["[%at_sb"]),
-    ("[%at_sb", ["[%at_sa"]),
-    ("[p_a]", ["[p_b]"]),
-    ("[p_b]", ["[p_a]"]),
-    ("[p_rows_a]", ["[p_rows_b]"]),
-    ("[p_rows_b]", ["[p_rows_a]"]),
-    ("%vector;", ["%quarter;"]),
-    ("%quarter, 1;", ["%vector, 1;"]),
-    ("%lane, 3;", ["%warp, 3;"]),
-    ("%half, 6;", ["%quarter, 6;"]),
-]
 
 
-# The mutants of the program that are expected to pass: a statement, what
-# is done to it as the name of the mutant has it in brackets, and why that
-# makes no difference. Where the program has the statement more than once
-# and the reason is for one of them, a fourth member says for which.
-SMALL = "the number is a place in a block or in a record, or a bit: far below 2^31"
-TILE = ("the number of a tile is below 2^31 unless a matrix has 2^35 vectors, a terabyte of "
-        "a card and more")
-ALL_PLACES = ("a shift by as many places as the register has leaves the sign in every bit, "
-              "as the shift by one place fewer does")
-NUMBERS = "the two differ where a sum is no number, and every float of a thread is one"
-MASK = ("the cards that were tried count the votes of all threads of a warp whatever the "
-        "mask says: test_card_single() has each thread vote alone")
-BEHIND = ("no sum changes while the card has memory behind the first matrix, which the "
-          "warp then loads from; faults.c puts the matrix where the memory ends")
-FOR_NOTHING = ("the warp then works on a record that the second matrix has, and stores "
-               "none of its sums: the branch saves that work, and no more")
-SAME_SCALES = ("the second number names the threads of each four that the scales are taken "
-               "from, and all four load them")
-
-PROGRAM_EQUIVALENT = [
-    # Numbers without a sign.
-    ("shr.u32 %warp, %t32, 5;", "shr.u32 -> shr.s32", SMALL),
-    ("shr.u32 %vector, %lane, 2;", "shr.u32 -> shr.s32", SMALL),
-    ("shr.u32 %t32, %warp, 1;", "shr.u32 -> shr.s32", SMALL),
-    ("cvt.u64.u32 %u64, %t32;", "cvt.u64.u32 -> cvt.s64.s32", SMALL, 2),
-    ("cvt.u64.u32 %u64, %t32;", "cvt.u64.u32 -> cvt.s64.s32", SMALL, 3),
-    ("cvt.u64.u32 %u64, %t32;", "cvt.u64.u32 -> cvt.s64.s32", SMALL, 4),
-    ("cvt.u64.u32 %t64, %t32;", "cvt.u64.u32 -> cvt.s64.s32", SMALL),
-    ("cvt.u64.u32 %t64, %vector;", "cvt.u64.u32 -> cvt.s64.s32", SMALL),
-    ("cvt.u64.u32 %u64, %up;", "cvt.u64.u32 -> cvt.s64.s32", SMALL),
-    ("cvt.u64.u32 %row, %tile_a;", "cvt.u64.u32 -> cvt.s64.s32", TILE),
-    ("cvt.u64.u32 %column, %tile_b;", "cvt.u64.u32 -> cvt.s64.s32", TILE),
-    ("cvt.u64.u32 %u64, %tile_a;", "cvt.u64.u32 -> cvt.s64.s32", TILE),
-    ("shr.u32 %t32, %tile_b, 1;", "shr.u32 -> shr.s32", TILE),
-    ("cvt.u64.u32 %u64, %t32;", "cvt.u64.u32 -> cvt.s64.s32",
-     "half of a number of 32 bits is below 2^31", 1),
-    # A warp without sums to store.
-    ("setp.ge.u64 %p, %row, %rows_a;", "setp.ge. -> setp.gt.", BEHIND),
-    ("@%p bra L_end;", "removed", BEHIND, 1),
-    ("setp.ge.u64 %p, %column, %rows_b;", "removed", FOR_NOTHING),
-    ("setp.ge.u64 %p, %column, %rows_b;", "setp.ge. -> setp.gt.", FOR_NOTHING),
-    ("@%p bra L_end;", "removed", FOR_NOTHING, 2),
-    # Whether a sum is exact.
-    ('add.rm.f32 %low, %f" #i #j "_" #r ", %d" #r ";', "removed",
-     "%low is then read and never written. On the cards that were tried it is equal to no "
-     "sum rounded up, so every instruction goes to the integers: the same sums, in up to "
-     "twice the time"),
-    ("setp.neu.f32 %inexact, %low, %g0;", "setp.neu. -> setp.ne.", NUMBERS),
-    ("setp.neu.f32 %p, %low, %g1;", "setp.neu. -> setp.ne.", NUMBERS),
-    ("setp.neu.f32 %p, %low, %g2;", "setp.neu. -> setp.ne.", NUMBERS),
-    ("setp.neu.f32 %p, %low, %g3;", "setp.neu. -> setp.ne.", NUMBERS),
-    ("vote.sync.any.pred %any, %inexact, 0xffffffff;", "0xffffffff -> 0x100000000", MASK),
-    ("vote.sync.any.pred %any, %inexact, 0xffffffff;", "0xffffffff -> 0xfffffffe", MASK),
-    # The integer of a float.
-    ("shr.u32 %e, %w, 23;", "shr.u32 -> shr.s32",
-     "the statement after it keeps the lowest eight bits, which are the same"),
-    ("or.b32 %m, %m, %h;", "or.b32 -> xor.b32", NO_BIT_SHARED),
-    ("shr.s32 %s, %w, 31;", "31 -> 32", ALL_PLACES),
-    ("cvt.s64.s32 %v, %m;", "cvt.s64.s32 -> cvt.u64.u32",
-     "the 38 places up push out every bit that differs"),
-    # The float of a sum.
-    ("shr.s64 %sign, %v, 63;", "63 -> 64", ALL_PLACES),
-    ("shr.s64 %sign, %v, 63;", "63 -> 62",
-     "a sum is below 2^62 either way, so its bit 62 is its sign as well"),
-    ("and.b64 %dropped, %u64, 0xffffffffff;", "0xffffffffff -> 0xfffffffffe",
-     "the bit that is then left out is zero: a sum has fewer than 63 bits, and is moved up "
-     "by two places at least"),
-    ("or.b32 %bits, %bits, %t32;", "or.b32 -> xor.b32", NO_BIT_SHARED),
-]
-program_met = set()
+def add(name, change):
+    mutate.add("program: " + name, PATH, change, STAGES, SUITES)
 
 
-def program_line(at):
-    return mutate.source(PATH).count("\n", 0, PROGRAM_AT + at) + 1
-
-
-def program_change(start, end, new):
-    return PROGRAM.all(lambda text: text[:start] + new + text[end:])
-
-
-def program_reason(statement, what, nth):
-    for index, (text, change, reason, *which) in enumerate(PROGRAM_EQUIVALENT):
-        if text == statement and change == what and which in ([], [nth]):
-            program_met.add(index)
-            return reason
-    return None
-
-
-def program_add(at, statement, nth, what, start, end, new):
-    mutate.add("%d: %s  [%s]" % (program_line(at), statement[:58], what), PATH,
-               program_change(start, end, new), STAGES, SUITES,
-               program_reason(statement, what, nth))
-
-
-statements_met = {}
-for match in STATEMENT.finditer(PROGRAM.text):
-    statement = match.group(2)
-    nth = statements_met[statement] = statements_met.get(statement, 0) + 1
-    # Where a comma follows, the string is an argument of a macro, which
-    # stays one without the statement.
-    empty = match.group(1) + '"",\n' if match.group(3) else ""
-    program_add(match.start(), statement, nth, "removed", match.start(), match.end(), empty)
-    for number in NUMBER.finditer(statement):
-        value = int(number.group(1), 0)
-        for other in (value + 1, value - 1):
-            if other < 0:
-                continue
-            new = hex(other) if number.group(1).startswith("0x") else str(other)
-            program_add(match.start(), statement, nth, "%s -> %s" % (number.group(1), new),
-                        match.start(2) + number.start(), match.start(2) + number.end(), new)
-    for old, others in OPERATIONS:
-        at = statement.find(old)
-        if at >= 0:
-            for other in others:
-                program_add(match.start(), statement, nth,
-                            "%s -> %s" % (old.strip(), other.strip()),
-                            match.start(2) + at, match.start(2) + at + len(old), other)
-assert len(program_met) == len(PROGRAM_EQUIVALENT), [
-    PROGRAM_EQUIVALENT[index][:2] for index in range(len(PROGRAM_EQUIVALENT))
-    if index not in program_met]
-
-
-def add(name, change, equivalent=None):
-    mutate.add("program: " + name, PATH, change, STAGES, SUITES, equivalent)
-
-
-# The operands of the instruction of the tensor cores, and what the
-# statements above do not reach.
 add("the scales of the two matrices changed over",
     PROGRAM.sub('"%sa" #i ", {0, 0}, %sb" #j ", {0, 0};\\n"',
                 '"%sb" #j ", {0, 0}, %sa" #i ", {0, 0};\\n"'))
-for place in (0, 1):
-    for numbers, reason in (("{1, 0}", None), ("{0, 1}", SAME_SCALES)):
-        operands = ["{0, 0}", "{0, 0}"]
-        operands[place] = numbers
-        add("the scales of matrix %d under %s" % (place, numbers),
-            PROGRAM.sub('"%sa" #i ", {0, 0}, %sb" #j ", {0, 0};\\n"',
-                        '"%%sa" #i ", %s, %%sb" #j ", %s;\\n"' % tuple(operands)), reason)
+add("the scales of the first matrix from other threads",
+    PROGRAM.sub('"%sa" #i ", {0, 0}, %sb" #j ", {0, 0};\\n"',
+                '"%sa" #i ", {1, 0}, %sb" #j ", {0, 0};\\n"'))
 add("the results in another order",
     PROGRAM.sub('"{%d0, %d1, %d2, %d3}, {%a"', '"{%d1, %d0, %d2, %d3}, {%a"'))
-add("the results of the two halves changed over",
-    PROGRAM.sub('"{%d0, %d1, %d2, %d3}, {%a"', '"{%d2, %d3, %d0, %d1}, {%a"'))
 add("the words of the sixteen vectors in another order",
     PROGRAM.sub('#i "_0, %a" #i "_1, %a" #i "_2, %a" #i "_3}, "',
                 '#i "_1, %a" #i "_0, %a" #i "_2, %a" #i "_3}, "'))
@@ -454,18 +358,31 @@ add("the words of the eight vectors in another order",
     PROGRAM.sub('"{%b" #j "_0, %b" #j "_1}, {%zero', '"{%b" #j "_1, %b" #j "_0}, {%zero'))
 add("the instruction adds to its last results",
     PROGRAM.sub("{%zero, %zero, %zero, %zero}, ", "{%d0, %d1, %d2, %d3}, "))
-for result in range(4):
-    add("float %d of a pair is that of another result" % result,
-        PROGRAM.sub('"mov.f32 %%f" #i #j "_%d, %%g%d;\\n"' % (result, result),
-                    '"mov.f32 %%f" #i #j "_%d, %%g%d;\\n"' % (result, result ^ 1)))
-add("the floats are kept for half of an instruction's pairs",
-    PROGRAM.sub("    NVFP4_CARD_KEEP(i, j, 2)                                             "
-                "                     \\\n    NVFP4_CARD_KEEP(i, j, 3)                    "
-                "                                              \\\n", ""))
+add("a float of a pair is that of another result",
+    PROGRAM.sub('"mov.f32 %f" #i #j "_0, %g0;\\n"', '"mov.f32 %f" #i #j "_0, %g1;\\n"'))
+add("a sum rounded the other way",
+    PROGRAM.sub('"add.rm.f32 %low, %f" #i #j "_" #r ", %d" #r ";\\n"',
+                '"add.rp.f32 %low, %f" #i #j "_" #r ", %d" #r ";\\n"'))
+add("a warp goes on behind the first matrix",
+    PROGRAM.sub('"setp.ge.u64 %p, %row, %rows_a;\\n"', '"setp.gt.u64 %p, %row, %rows_a;\\n"'))
 add("an entry of another name",
-    PROGRAM.sub('NVFP4_CARD_ENTRY("nvfp4_sums", "", "", NVFP4_CARD_STORE_SUM)',
-                'NVFP4_CARD_ENTRY("nvfp4_sum", "", "", NVFP4_CARD_STORE_SUM)'))
+    PROGRAM.sub('NVFP4_CARD_ENTRY("nvfp4_sums", ', 'NVFP4_CARD_ENTRY("nvfp4_sum", '))
 add("a parameter fewer", PROGRAM.sub('".param .u64 p_across" parameter ")\\n"',
                                     '"" parameter ")\\n"'))
 add("for another generation of cards",
     PROGRAM.sub('".target sm_120a\\n"', '".target sm_100a\\n"'))
+add("many products: the product of a block is the remainder of its number",
+    PROGRAM.sub('"div.u32 %pair, %t32, %per;\\n"', '"rem.u32 %pair, %t32, %per;\\n"'))
+add("many products: every product is of the first matrices",
+    PROGRAM.sub('"mad.lo.u64 " at ", %u64, %each, " at ";\\n"', '""'))
+add("many products: the floats of a product one place further",
+    PROGRAM.sub('"mul.lo.u64 %t64, %t64, %u64;\\n"                                         '
+                '                 \\\n    "shl.b64 %t64, %t64, 2;\\n"',
+                '"mul.lo.u64 %t64, %t64, %u64;\\n"                                         '
+                '                 \\\n    "shl.b64 %t64, %t64, 3;\\n"'))
+add("many products: the exponents of the second matrices for the first",
+    PROGRAM.sub('"ld.param.u64 %t64, [p_exponents_a];\\n"',
+                '"ld.param.u64 %t64, [p_exponents_b];\\n"'))
+add("many products: every float half as large",
+    PROGRAM.sub('"add.u32 %exponent, %exponent, 169;\\n"',
+                '"add.u32 %exponent, %exponent, 168;\\n"'))

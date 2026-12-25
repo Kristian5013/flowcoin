@@ -115,10 +115,12 @@ static_assert(NVFP4_CARD_RECORD == 1152);
     ".reg .b32 %w, %e, %m, %h, %s, %c;\n"                                                     \
     ".reg .s64 %v;\n"
 
-// The place of a thread. The blocks are numbered along the second matrix
-// first, p_across of them, and the four warps of a block likewise. A tile
-// is 32 vectors of the first matrix and sixteen of the second.
-#define NVFP4_CARD_PLACE                                                                      \
+// The place of a thread. The blocks of a product are numbered along the
+// second matrix first, p_across of them, and the four warps of a block
+// likewise. A tile is 32 vectors of the first matrix and sixteen of the
+// second. BLOCK leaves in %t32 the number that the block has among those
+// of its product.
+#define NVFP4_CARD_PLACE(BLOCK)                                                               \
     "mov.u32 %t32, %tid.x;\n"                                                                 \
     "and.b32 %lane, %t32, 31;\n"                                                              \
     "shr.u32 %warp, %t32, 5;\n"                                                               \
@@ -126,7 +128,7 @@ static_assert(NVFP4_CARD_RECORD == 1152);
     "and.b32 %quarter, %lane, 3;\n"                                                           \
     "ld.param.u64 %t64, [p_across];\n"                                                        \
     "cvt.u32.u64 %u32, %t64;\n"                                                               \
-    "mov.u32 %t32, %ctaid.x;\n"                                                               \
+    BLOCK                                                                                     \
     "div.u32 %tile_a, %t32, %u32;\n"                                                          \
     "rem.u32 %tile_b, %t32, %u32;\n"                                                          \
     "shl.b32 %tile_a, %tile_a, 1;\n"                                                          \
@@ -150,15 +152,18 @@ static_assert(NVFP4_CARD_RECORD == 1152);
 // vector of each sixteen: the threads of a vector take those of the
 // vector itself and of the one eight further on by turns, as the
 // instruction wants them, and for the eight of the second matrix those of
-// the vector itself.
-#define NVFP4_CARD_ADDRESSES                                                                  \
+// the vector itself. OF_A and OF_B come after the address of a matrix is
+// loaded, and go on from it to the matrix of the product.
+#define NVFP4_CARD_ADDRESSES(OF_A, OF_B)                                                      \
     "ld.param.u64 %t64, [p_groups];\n"                                                        \
     "cvt.u32.u64 %left, %t64;\n"                                                              \
     "mul.lo.u64 %t64, %t64, 1152;\n"                                                          \
     "ld.param.u64 %at_a, [p_a];\n"                                                            \
+    OF_A                                                                                      \
     "cvt.u64.u32 %u64, %tile_a;\n"                                                            \
     "mad.lo.u64 %at_a, %u64, %t64, %at_a;\n"                                                  \
     "ld.param.u64 %at_b, [p_b];\n"                                                            \
+    OF_B                                                                                      \
     "shr.u32 %t32, %tile_b, 1;\n"                                                             \
     "cvt.u64.u32 %u64, %t32;\n"                                                               \
     "mad.lo.u64 %at_b, %u64, %t64, %at_b;\n"                                                  \
@@ -338,20 +343,23 @@ static_assert(NVFP4_CARD_RECORD == 1152);
 // tile lies outside the product ends at once: beyond the vectors of the
 // first matrix it has no record to load, and what it loaded would lie
 // behind the memory of the matrix. A warp of a product without groups
-// stores its zeros. `parameter` and `prepare` are what the entry has for
-// itself before it stores, and STORE is how it stores a sum.
-#define NVFP4_CARD_ENTRY(name, parameter, prepare, STORE)                                     \
+// stores its zeros. `parameter`, `registers` and `prepare` are what the
+// entry has for itself, the last of them before it stores; BLOCK, OF_A and
+// OF_B are for its place and its addresses, as above; and STORE is how it
+// stores a sum.
+#define NVFP4_CARD_ENTRY(name, parameter, registers, BLOCK, OF_A, OF_B, prepare, STORE)       \
     ".visible .entry " name "(.param .u64 p_a, .param .u64 p_b, .param .u64 p_out, "          \
     ".param .u64 p_rows_a, .param .u64 p_rows_b, .param .u64 p_groups, "                      \
     ".param .u64 p_across" parameter ")\n"                                                    \
     "{\n"                                                                                     \
     NVFP4_CARD_REGISTERS                                                                      \
-    NVFP4_CARD_PLACE                                                                          \
+    registers                                                                                 \
+    NVFP4_CARD_PLACE(BLOCK)                                                                   \
     "setp.ge.u64 %p, %row, %rows_a;\n"                                                        \
     "@%p bra L_end;\n"                                                                        \
     "setp.ge.u64 %p, %column, %rows_b;\n"                                                     \
     "@%p bra L_end;\n"                                                                        \
-    NVFP4_CARD_ADDRESSES                                                                      \
+    NVFP4_CARD_ADDRESSES(OF_A, OF_B)                                                          \
     "mov.f32 %zero, 0f00000000;\n"                                                            \
     NVFP4_CARD_PAIRS(NVFP4_CARD_CLEAR)                                                        \
     "setp.eq.u32 %p, %left, 0;\n"                                                             \
@@ -370,7 +378,7 @@ static_assert(NVFP4_CARD_RECORD == 1152);
     "setp.ne.u32 %p, %left, 0;\n"                                                             \
     "@%p bra L_group;\n"                                                                      \
     "L_sums:\n"                                                                               \
-    NVFP4_CARD_PLACE                                                                          \
+    NVFP4_CARD_PLACE(BLOCK)                                                                   \
     "cvt.u64.u32 %t64, %vector;\n"                                                            \
     "add.u64 %row, %row, %t64;\n"                                                             \
     "shl.b32 %t32, %quarter, 1;\n"                                                            \
@@ -392,14 +400,71 @@ static_assert(NVFP4_CARD_RECORD == 1152);
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Woverlength-strings"
 
+// The block of an entry for one product: its number in the run.
+#define NVFP4_CARD_BLOCK "mov.u32 %t32, %ctaid.x;\n"
+
+// Many products in one run, each of the matrix that has its number among
+// those of the one kind with the one that has it among the other. The
+// blocks of a product follow each other, p_blocks of them, so the number of
+// a block says which product it is of, %pair, and which block of that. The
+// matrices of a kind lie one after another, each in p_bytes_a or p_bytes_b
+// bytes, and so do the products, each of all its sums. The exponent of a
+// matrix is a word in the memory of the card, at four times its number
+// from p_exponents_a or p_exponents_b: with the two of a product, %exponent
+// is what the entry for one product is given.
+#define NVFP4_CARD_MANY_PARAMETERS                                                            \
+    ", .param .u64 p_blocks, .param .u64 p_bytes_a, .param .u64 p_bytes_b, "                  \
+    ".param .u64 p_exponents_a, .param .u64 p_exponents_b"
+
+#define NVFP4_CARD_MANY_REGISTERS                                                             \
+    ".reg .u32 %pair, %per;\n"                                                                \
+    ".reg .u64 %each;\n"
+
+#define NVFP4_CARD_MANY_BLOCK                                                                 \
+    "ld.param.u64 %t64, [p_blocks];\n"                                                        \
+    "cvt.u32.u64 %per, %t64;\n"                                                               \
+    "mov.u32 %t32, %ctaid.x;\n"                                                               \
+    "div.u32 %pair, %t32, %per;\n"                                                            \
+    "rem.u32 %t32, %t32, %per;\n"
+
+#define NVFP4_CARD_MANY_OF(bytes, at)                                                         \
+    "cvt.u64.u32 %u64, %pair;\n"                                                              \
+    "ld.param.u64 %each, [" bytes "];\n"                                                      \
+    "mad.lo.u64 " at ", %u64, %each, " at ";\n"
+
+// The field of a float is its exponent and 127, and that of a sum whose
+// highest bit is bit 63, less one, is 169 more than the two exponents:
+// 127 + 63 - 1, and the -20 of the unit that a sum counts in.
+static_assert(NVFP4_SUM_EXPONENT + 127 + 63 - 1 == 169);
+
+#define NVFP4_CARD_MANY_PREPARE                                                               \
+    "cvt.u64.u32 %u64, %pair;\n"                                                              \
+    "mul.lo.u64 %t64, %rows_a, %rows_b;\n"                                                    \
+    "mul.lo.u64 %t64, %t64, %u64;\n"                                                          \
+    "shl.b64 %t64, %t64, 2;\n"                                                                \
+    "add.u64 %out, %out, %t64;\n"                                                             \
+    "shl.b64 %u64, %u64, 2;\n"                                                                \
+    "ld.param.u64 %t64, [p_exponents_a];\n"                                                   \
+    "add.u64 %t64, %t64, %u64;\n"                                                             \
+    "ld.global.u32 %exponent, [%t64];\n"                                                      \
+    "ld.param.u64 %t64, [p_exponents_b];\n"                                                   \
+    "add.u64 %t64, %t64, %u64;\n"                                                             \
+    "ld.global.u32 %t32, [%t64];\n"                                                           \
+    "add.u32 %exponent, %exponent, %t32;\n"                                                   \
+    "add.u32 %exponent, %exponent, 169;\n"
+
 const char nvfp4_card_ptx[] =
     ".version 8.8\n"
     ".target sm_120a\n"
     ".address_size 64\n"
-    NVFP4_CARD_ENTRY("nvfp4_sums", "", "", NVFP4_CARD_STORE_SUM)
-    NVFP4_CARD_ENTRY("nvfp4_product", ", .param .u64 p_exponent",
+    NVFP4_CARD_ENTRY("nvfp4_sums", "", "", NVFP4_CARD_BLOCK, "", "", "", NVFP4_CARD_STORE_SUM)
+    NVFP4_CARD_ENTRY("nvfp4_product", ", .param .u64 p_exponent", "", NVFP4_CARD_BLOCK, "", "",
                      "ld.param.u64 %t64, [p_exponent];\n"
                      "cvt.u32.u64 %exponent, %t64;\n",
+                     NVFP4_CARD_STORE_FLOAT)
+    NVFP4_CARD_ENTRY("nvfp4_products", NVFP4_CARD_MANY_PARAMETERS, NVFP4_CARD_MANY_REGISTERS,
+                     NVFP4_CARD_MANY_BLOCK, NVFP4_CARD_MANY_OF("p_bytes_a", "%at_a"),
+                     NVFP4_CARD_MANY_OF("p_bytes_b", "%at_b"), NVFP4_CARD_MANY_PREPARE,
                      NVFP4_CARD_STORE_FLOAT);
 
 #pragma GCC diagnostic pop

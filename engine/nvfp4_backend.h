@@ -22,6 +22,9 @@
 // Twice the value of an element, by its code.
 static const int8_t nvfp4_halves[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
 
+// The eight magnitudes of an element, in quarters of the scale.
+static const uint8_t nvfp4_quarters[8] = {0, 2, 4, 6, 8, 12, 16, 24};
+
 // A scale is mantissa * 2^(exponent - 10): with the exponent e of its byte
 // and the mantissa m, (8 + m) * 2^(e - 10), and m * 2^(1 - 10) for an e of
 // zero. A value is therefore half * mantissa * 2^(exponent - 11) times the

@@ -11,9 +11,11 @@
 // card are no one's but the module's, and are looked at here as well, and
 // so are the integer that a thread of a card takes a float for, in the
 // program in PTX, and the float that it makes of a sum, in the program in
-// SPIR-V. Of the program in SPIR-V the words themselves are looked at,
-// which takes no card, with what it refuses to be built as and the shape
-// that a card gets.
+// SPIR-V. Of the programs the words and the texts themselves are looked
+// at, which takes no card, with what they refuse to be built as and the
+// shape that a card gets. And what a function asks of a card is in no
+// result either: card_run() is replaced here by a function that notes what
+// it is asked.
 //
 // So this file is all the files of nvfp4 with tests after them. The names
 // that they offer each other and the rest of the library are renamed here,
@@ -32,6 +34,17 @@
 #define nvfp4_card_get nvfp4_parts_card_get
 #define nvfp4_card_sums nvfp4_parts_card_sums
 #define nvfp4_card_product nvfp4_parts_card_product
+#define nvfp4_card_put_at nvfp4_parts_card_put_at
+#define nvfp4_card_get_at nvfp4_parts_card_get_at
+#define nvfp4_card_products nvfp4_parts_card_products
+#define nvfp4_card_exponents_bytes nvfp4_parts_card_exponents_bytes
+#define nvfp4_card_exponents nvfp4_parts_card_exponents
+#define nvfp4_card_quantize nvfp4_parts_card_quantize
+#define nvfp4_card_values nvfp4_parts_card_values
+#define nvfp4_card_values_of nvfp4_parts_card_values_of
+#define nvfp4_card_quantize_transposable nvfp4_parts_card_quantize_transposable
+#define nvfp4_card_transpose nvfp4_parts_card_transpose
+#define nvfp4_card_quantize_random nvfp4_parts_card_quantize_random
 #define nvfp4_scales_valid_portable nvfp4_parts_scales_valid_portable
 #define nvfp4_avx2 nvfp4_parts_avx2
 #define nvfp4_card_ptx nvfp4_parts_card_ptx
@@ -39,13 +52,27 @@
 #define nvfp4_card_spirv nvfp4_parts_card_spirv
 #define nvfp4_card_spirv_block nvfp4_parts_card_spirv_block
 
+#include "engine/card.h"
+
+// The runs that the functions of nvfp4_card.c start go through this one,
+// which notes them where a test asks for that, and has the card run them
+// where none does.
+static bool nvfp4_parts_card_run(struct card *card, const struct card_program *program,
+                                 const char *entry, size_t blocks, size_t threads,
+                                 const uint64_t *parameters, size_t count);
+#define card_run nvfp4_parts_card_run
+
 #include "engine/cpu/nvfp4_avx2.c"
 #include "engine/cuda/nvfp4.c"
 #include "engine/nvfp4.c"
 #include "engine/nvfp4_card.c"
 #include "engine/vulkan/nvfp4.c"
 
+#undef card_run
+
+#include "base/bytes.h"
 #include "crypto/keccak.h"
+#include "engine/cuda/ptx.h"
 #include "engine/vulkan/spirv.h"
 #include "test/check.h"
 #include "test/suites.h"
@@ -53,6 +80,49 @@
 #include <stdlib.h>
 
 #define COUNT(array) (sizeof(array) / sizeof((array)[0]))
+
+// What the functions of nvfp4_card.c asked of a card, run by run, and what
+// the card is to answer, while a test notes the runs.
+enum : size_t { NOTED_MAX = 6 };
+
+struct noted_run {
+    struct card *card;
+    const struct card_program *program;
+    const char *entry;
+    size_t blocks;
+    size_t threads;
+    uint64_t parameters[CARD_PARAMETERS];
+    size_t count;
+};
+
+static struct {
+    bool on;
+    // The runs that the card answers with true, from the first on.
+    size_t answered;
+    size_t calls;
+    struct noted_run runs[NOTED_MAX];
+} noted;
+
+static bool nvfp4_parts_card_run(struct card *card, const struct card_program *program,
+                                 const char *entry, size_t blocks, size_t threads,
+                                 const uint64_t *parameters, size_t count)
+{
+    if (!noted.on) {
+        return card_run(card, program, entry, blocks, threads, parameters, count);
+    }
+    assert(count <= CARD_PARAMETERS && noted.calls < NOTED_MAX);
+    struct noted_run *const run = &noted.runs[noted.calls++];
+
+    run->card = card;
+    run->program = program;
+    run->entry = entry;
+    run->blocks = blocks;
+    run->threads = threads;
+    run->count = count;
+    memset(run->parameters, 0x5c, sizeof run->parameters);
+    memcpy(run->parameters, parameters, count * sizeof parameters[0]);
+    return noted.calls <= noted.answered;
+}
 
 #if defined(CPU_X86_64)
 
@@ -581,19 +651,60 @@ static void test_card_floats(struct card *card)
     CHECK(card->failure == 0);
 }
 
-// The entries of the program in SPIR-V are the same words on every machine,
-// whatever compiled this file: so many of them, and this the SHAKE256 of
-// the module as a file, its words in little-endian order.
+// The SHAKE256 of a module as a file, its words in little-endian order,
+// set against the digest that is expected of it.
+static void check_module(const uint32_t *words, size_t count, const char *hex)
+{
+    struct keccak sponge;
+    uint8_t expected[32];
+    uint8_t digest[32];
+
+    shake256_init(&sponge);
+    for (size_t i = 0; i < count; i++) {
+        uint8_t word[4];
+
+        store32_le(word, words[i]);
+        keccak_absorb(&sponge, word, sizeof word);
+    }
+    keccak_squeeze(&sponge, digest, sizeof digest);
+    CHECK(unhex(expected, sizeof expected, hex) == sizeof expected);
+    CHECK_BYTES(digest, expected, sizeof digest);
+}
+
+// The same for a text.
+static void check_text(const char *text, size_t bytes, const char *hex)
+{
+    uint8_t expected[32];
+    uint8_t digest[32];
+
+    shake256(digest, sizeof digest, (const uint8_t *)text, bytes);
+    CHECK(unhex(expected, sizeof expected, hex) == sizeof expected);
+    CHECK_BYTES(digest, expected, sizeof digest);
+}
+
+// The entries of the programs are the same on every machine, whatever
+// compiled this file. Those of the products in SPIR-V, for blocks of
+// either shape: so many words, and this the SHAKE256 of the module. Those
+// that make matrices of floats and floats of matrices, which are described
+// once for both kinds of card: so many steps for so many parameters, and
+// what each kind is given of that, so many words of a module and so many
+// bytes of a text in PTX, with the SHAKE256 of each. And the text of the
+// products in PTX, which is written by hand: so many bytes, with this
+// digest.
 //
 // They are the modules that the validator of SPIRV-Tools accepted under the
-// rules of Vulkan 1.3, and that the cards were measured with. No test on a
-// card stands in for that. Of the modules that mechanical changes to the
-// code make, the three drivers that were tried took 26 that the validator
+// rules of Vulkan 1.3 and the texts that the driver of the RTX 5090
+// translated, and what the cards were measured with. No test on a card
+// stands in for that. Of the modules that mechanical changes to the code
+// make, the three drivers that were tried took 26 that the validator
 // refuses, each with a value of the wrong type for its operation, and
 // computed every sum of the tests with them; and one that reads beyond
 // the words that its block shares found zeros there under two of the
-// drivers. So an entry that differs from these is another program: it is
-// validated and measured again before its digest is written here.
+// drivers. And a text that reads or writes where a card has no memory ends
+// the driver for every program of its process, so a changed statement of
+// the text is not tried on a card to see what the tests make of it. An
+// entry that differs from these is another program: it is validated and
+// measured again before its digest is written here.
 static void test_card_entries(void)
 {
     static const struct {
@@ -601,37 +712,81 @@ static void test_card_entries(void)
         size_t threads;
         size_t count;
         const char *digest;
-    } entries[] = {
+    } products[] = {
         {"nvfp4_sums", 128, 17884,
          "d6f2da0abf8fd20464875207fb283d5c8d4257ecafcb723d6120acfdd1214926"},
         {"nvfp4_product", 128, 22906,
          "e89c783b39f9e314d3aa7a088a7c10d8d9f30f4bd702d1919a6a578796d2388a"},
+        {"nvfp4_products", 128, 23086,
+         "03a041bd99890bd9e28d73e1dec7d7b4ad1c328a8248ee68d82e0c5bf07325bf"},
         {"nvfp4_sums", 256, 10332,
          "6d52cbf5e23c88a422ec2520ae51c87375732351af1343380595b1b8daa300a0"},
         {"nvfp4_product", 256, 12862,
          "36d3472b62a25e618889a1b62bc5300ff15507b61991e9a0aac0153d351c02b4"},
+        {"nvfp4_products", 256, 13042,
+         "79882cb87720087d2d63ad10f6cb86b5f5369b2c8b7578852a2652104cdcca9c"},
+    };
+    static const struct {
+        const char *entry;
+        size_t steps;
+        size_t parameters;
+        size_t words;
+        const char *module;
+        size_t bytes;
+        const char *text;
+    } described[] = {
+        {"nvfp4_largest", 85, 5, 813,
+         "b023df301b0f3f853d49c49f49aff6a7392f0291595afb2f446f7fc25fdfb723", 2409,
+         "bdb16b14317256fdd4dad71fafc270f74f0319a9903851bdcb210cebd00b4fa1"},
+        {"nvfp4_values", 414, 7, 2965,
+         "aed67d76750bdf5a609b82c844c187e6f58e204ba9fac715774363f9d6b93aee", 13319,
+         "1e817e299c769b64e8abd999a3df26449e0b26a732922b1d518881b1a4bc42ea"},
+        {"nvfp4_values_of", 389, 6, 2863,
+         "53239e55ddd22c044423df4e4b234be66e16715b8e5769239a6581e8f9668ecd", 12624,
+         "ee96669f8fdf33995ed9beb33c113b3ae90648910bcb3e7c9a60a5d7b7ccf155"},
+        {"nvfp4_quantize", 1030, 7, 6938,
+         "9482d6921affa9a8199a74fb93c495adb8918f08405360a859caa6ecb32a009a", 36106,
+         "23b71b5ad7722fa6f7e20b05c103c8bc385a57670786d47eade4b0d7785ac5ae"},
+        {"nvfp4_quantize_transposable", 770, 5, 5250,
+         "484e18f991ceca81f668508914e5c98dc9a53d4ce542d3c48be9957e0e47aa2f", 28996,
+         "99afaa9a6c220d3db4a110f809e3bb485ec775e336cd4877caeed4a8860cfab7"},
+        {"nvfp4_transpose", 218, 4, 1705,
+         "345a12bdf70417552249f040b5f127261dfb1d11dd46a166b556e99205eace38", 6316,
+         "feb2cad219b7fa4228dacf8132bdc26c3dee29209f27587292ff06b096396884"},
+        {"nvfp4_quantize_random", 2023, 13, 11438,
+         "f853241b7d8b06369204796495d7d5fd85af0f6444ec3981fd12d364fda58ed6", 67525,
+         "c665b471d3db0753de9fa1c9424bf9757fbc1a2497f148e4dc091a21c2b03dcb"},
     };
     static uint32_t words[CARD_SPIRV_WORDS];
-    static uint8_t bytes[4 * CARD_SPIRV_WORDS];
+    static char text[CARD_PTX_BYTES];
 
-    for (size_t e = 0; e < COUNT(entries); e++) {
-        uint8_t expected[32];
-        uint8_t digest[32];
+    for (size_t e = 0; e < COUNT(products); e++) {
         const size_t count = card_spirv(
-            words, card_code_take(&nvfp4_card_program, entries[e].entry, entries[e].threads));
+            words, card_code_take(&nvfp4_card_program, products[e].entry, products[e].threads));
 
         card_code_give();
-        CHECK(unhex(expected, sizeof expected, entries[e].digest) == sizeof expected);
-        CHECK(count == entries[e].count);
-        for (size_t i = 0; i < count; i++) {
-            bytes[4 * i] = (uint8_t)words[i];
-            bytes[4 * i + 1] = (uint8_t)(words[i] >> 8);
-            bytes[4 * i + 2] = (uint8_t)(words[i] >> 16);
-            bytes[4 * i + 3] = (uint8_t)(words[i] >> 24);
-        }
-        shake256(digest, sizeof digest, bytes, 4 * count);
-        CHECK_BYTES(digest, expected, sizeof digest);
+        CHECK(count == products[e].count);
+        check_module(words, count, products[e].digest);
     }
+    CHECK(NVFP4_ENTRY_THREADS == 128);
+    for (size_t e = 0; e < COUNT(described); e++) {
+        const struct card_code *const code =
+            card_code_take(&nvfp4_card_entries, described[e].entry, NVFP4_ENTRY_THREADS);
+        const size_t count = card_spirv(words, code);
+        const size_t bytes = card_ptx(text, code);
+
+        CHECK(code->count == described[e].steps && code->parameters == described[e].parameters);
+        card_code_give();
+        CHECK(count == described[e].words && bytes == described[e].bytes);
+        check_module(words, count, described[e].module);
+        check_text(text, bytes, described[e].text);
+    }
+    // The program of the products is run by its text on a card of the PTX
+    // kind, and the other program by what is described.
+    CHECK(nvfp4_card_program.ptx == nvfp4_card_ptx && nvfp4_card_entries.ptx == nullptr);
+    CHECK(strlen(nvfp4_card_ptx) == 90479);
+    check_text(nvfp4_card_ptx, strlen(nvfp4_card_ptx),
+               "4f8116e2f5ad36ce56ef61e404c3e14c62e43cb1b937a91631b2ecc49ce904d2");
 }
 
 // An entry that is asked of a program, and a program that builds the sums
@@ -648,7 +803,7 @@ static void shaped_build(struct card_code *code, const char *entry, size_t threa
 {
     (void)entry;
     (void)threads;
-    nvfp4_code_entry(code, shaped, false);
+    nvfp4_code_entry(code, shaped, false, false);
 }
 
 static const struct card_program shaped_program = {.build = shaped_build};
@@ -663,10 +818,11 @@ static void run_asked(void *argument)
     card_code_give();
 }
 
-// What the program is not built as. It has the two entries, each for
-// blocks of the threads of one of its two shapes, and no other. And the
-// shape of a block gives no thread a tile of more than eight vectors of a
-// matrix, of which the arrays of the code have room for no more; it has
+// What the programs are not built as. That of the products has its three
+// entries, each for blocks of the threads of one of its two shapes, and no
+// other; the other program has its seven, for blocks of 128 threads. And
+// the shape of a block gives no thread a tile of more than eight vectors of
+// a matrix, of which the arrays of the code have room for no more; it has
 // each thread take apart the same number of words of codes, which are all
 // those of a vector or half of them.
 static void test_card_refused(void)
@@ -676,12 +832,46 @@ static void test_card_refused(void)
         size_t threads;
         bool refused;
     } entries[] = {
-        {"nvfp4_sums", 128, false},   {"nvfp4_sums", 256, false},
-        {"nvfp4_product", 128, false}, {"nvfp4_product", 256, false},
-        {"other", 128, true},          {"other", 256, true},
-        {"nvfp4_sums", 64, true},      {"nvfp4_sums", 255, true},
-        {"nvfp4_sums", 257, true},     {"nvfp4_product", 1, true},
-        {"nvfp4_product", 127, true},  {"nvfp4_product", CARD_THREADS, true},
+        {"nvfp4_sums", 128, false},     {"nvfp4_sums", 256, false},
+        {"nvfp4_product", 128, false},  {"nvfp4_product", 256, false},
+        {"nvfp4_products", 128, false}, {"nvfp4_products", 256, false},
+        {"other", 128, true},           {"other", 256, true},
+        {"nvfp4_sums", 64, true},       {"nvfp4_sums", 255, true},
+        {"nvfp4_sums", 257, true},      {"nvfp4_product", 1, true},
+        {"nvfp4_product", 127, true},   {"nvfp4_product", CARD_THREADS, true},
+        {"nvfp4_products", 64, true},   {"nvfp4_products", 129, true},
+        {"nvfp4_productss", 128, true}, {"nvfp4_produc", 128, true},
+        {"nvfp4_sum", 256, true},       {"nvfp4_quantize", 128, true},
+    }, described[] = {
+        {"nvfp4_largest", 128, false},
+        {"nvfp4_values", 128, false},
+        {"nvfp4_values_of", 128, false},
+        {"nvfp4_quantize", 128, false},
+        {"nvfp4_quantize_transposable", 128, false},
+        {"nvfp4_transpose", 128, false},
+        {"nvfp4_quantize_random", 128, false},
+        {"nvfp4_largest", 64, true},
+        {"nvfp4_values", 127, true},
+        {"nvfp4_values_of", 129, true},
+        {"nvfp4_quantize", 256, true},
+        {"nvfp4_quantize_transposable", 64, true},
+        {"nvfp4_transpose", 256, true},
+        {"nvfp4_quantize_random", CARD_THREADS, true},
+        {"nvfp4_larges", 128, true},
+        {"nvfp4_largests", 128, true},
+        {"nvfp4_value", 128, true},
+        {"nvfp4_values_o", 128, true},
+        {"nvfp4_values_off", 128, true},
+        {"nvfp4_quantiz", 128, true},
+        {"nvfp4_quantize_", 128, true},
+        {"nvfp4_quantize_transposabl", 128, true},
+        {"nvfp4_quantize_transposables", 128, true},
+        {"nvfp4_transpos", 128, true},
+        {"nvfp4_transposes", 128, true},
+        {"nvfp4_quantize_rando", 128, true},
+        {"nvfp4_quantize_randoms", 128, true},
+        {"nvfp4_products", 128, true},
+        {"other", 128, true},
     };
     static const struct {
         struct nvfp4_code_shape shape;
@@ -708,6 +898,11 @@ static void test_card_refused(void)
 
         CHECK(check_aborts(run_asked, &asked) == entries[e].refused);
     }
+    for (size_t e = 0; e < COUNT(described); e++) {
+        struct asked asked = {&nvfp4_card_entries, described[e].entry, described[e].threads};
+
+        CHECK(check_aborts(run_asked, &asked) == described[e].refused);
+    }
     for (size_t s = 0; s < COUNT(shapes); s++) {
         struct asked asked = {&shaped_program, "shaped",
                               shapes[s].shape.along_a * shapes[s].shape.along_b};
@@ -715,6 +910,420 @@ static void test_card_refused(void)
         shaped = shapes[s].shape;
         CHECK(check_aborts(run_asked, &asked) == shapes[s].refused);
     }
+}
+
+// What the card is asked.
+
+// Whether run `index` of those that were noted is this one.
+static bool noted_is(size_t index, const struct card *card, const struct card_program *program,
+                     const char *entry, size_t blocks, size_t threads,
+                     const uint64_t *parameters, size_t count)
+{
+    const struct noted_run *const run = &noted.runs[index];
+
+    return index < noted.calls && run->card == card && run->program == program &&
+           strcmp(run->entry, entry) == 0 && run->blocks == blocks && run->threads == threads &&
+           run->count == count &&
+           memcmp(run->parameters, parameters, count * sizeof parameters[0]) == 0;
+}
+
+// Notes the runs from here on, for a card that is good and answers as is
+// said, or for one that has failed.
+static void noted_begin(struct card *card, bool answer, bool failed)
+{
+    memset(&noted, 0, sizeof noted);
+    noted.on = true;
+    noted.answered = answer ? SIZE_MAX : 0;
+    card->failure = failed ? 7 : 0;
+}
+
+// The bytes of a matrix on a card: 32 bytes of elements and four scales
+// for every group of each vector that the card keeps.
+static size_t on_card_bytes(size_t rows, size_t length)
+{
+    return (rows + 31) / 32 * 32 * (length / 2 + length / 16);
+}
+
+// The kinds of card that the products are laid out for: a block takes 64
+// vectors of the first matrix, and of the second so many, in so many
+// threads.
+static const struct {
+    enum card_kind kind;
+    uint32_t maker;
+    size_t card_threads;
+    size_t vectors_b;
+    size_t threads;
+} noted_cards[] = {
+    {CARD_PTX, CARD_NVIDIA, CARD_THREADS, 32, 128},
+    {CARD_SPIRV, CARD_NVIDIA, CARD_THREADS, 64, 128},
+    {CARD_SPIRV, 0x8086, CARD_THREADS, 64, 256},
+    {CARD_SPIRV, 0x8086, 128, 64, 128},
+};
+
+// What a product asks of a card: one run of its entry in the program of
+// the products, in as many blocks as have room for every vector of the one
+// matrix with every vector of the other, by the threads that a block has
+// on the card. Its parameters are the addresses of the two matrices and of
+// the results, the vectors of each matrix, the groups of a vector, the
+// blocks along the second matrix, and for floats the exponent field of a
+// sum whose highest bit is bit 63, less one: 169 more than the exponents of
+// the two matrices. For many products that last number is the blocks of
+// one product, and then follow the bytes of a matrix of either kind and
+// where the exponents of either kind lie. The function returns what the
+// card answers. A product without floats asks nothing, and returns whether
+// the card is good.
+static void test_card_products_asked(void)
+{
+    static const size_t shapes[][4] = {
+        // The pairs, the vectors of the two matrices, and their length.
+        {1, 1, 1, 64},     {3, 64, 32, 128},  {5, 65, 33, 64},   {2, 129, 65, 192},
+        {7, 128, 64, 64},  {4, 1, 100, 320},  {2, 63, 31, 0},    {1, 4294967232, 1, 64},
+        {1, 1, 4294967232, 64}, {0, 5, 7, 64}, {3, 0, 7, 64},    {3, 5, 0, 64},
+    };
+    static const int exponents[][2] = {{-48, -48}, {40, 40}, {-7, 13}, {0, 0}};
+
+    for (size_t k = 0; k < COUNT(noted_cards); k++) {
+        struct card card = {.kind = noted_cards[k].kind,
+                            .maker = noted_cards[k].maker,
+                            .threads = noted_cards[k].card_threads};
+
+        for (size_t s = 0; s < COUNT(shapes); s++) {
+            const size_t count = shapes[s][0];
+            const size_t rows_a = shapes[s][1];
+            const size_t rows_b = shapes[s][2];
+            const size_t length = shapes[s][3];
+            const size_t down = (rows_a + 63) / 64;
+            const size_t across = (rows_b + noted_cards[k].vectors_b - 1) /
+                                  noted_cards[k].vectors_b;
+            const struct nvfp4_card_matrices a = {
+                {UINT64_C(0x1235) << 44, count * on_card_bytes(rows_a, length)},
+                {UINT64_C(0x1236) << 44, count * 4}, count, rows_a, length,
+            };
+            const struct nvfp4_card_matrices b = {
+                {UINT64_C(0x1237) << 44, count * on_card_bytes(rows_b, length)},
+                {UINT64_C(0x1238) << 44, count * 4}, count, rows_b, length,
+            };
+            const struct card_memory out = {UINT64_C(0x1239) << 44,
+                                            count * rows_a * rows_b * sizeof(int64_t)};
+            const int *const of = exponents[(k + s) % COUNT(exponents)];
+            const struct nvfp4_card one_a = {a.memory, rows_a, length, of[0]};
+            const struct nvfp4_card one_b = {b.memory, rows_b, length, of[1]};
+            const uint64_t expected[12] = {
+                a.memory.address,
+                b.memory.address,
+                out.address,
+                rows_a,
+                rows_b,
+                length / 64,
+                across,
+                down * across,
+                on_card_bytes(rows_a, length),
+                on_card_bytes(rows_b, length),
+                a.exponents.address,
+                b.exponents.address,
+            };
+            uint64_t expected_one[8];
+            const bool nothing = count == 0 || rows_a == 0 || rows_b == 0;
+
+            memcpy(expected_one, expected, sizeof expected_one);
+            expected_one[7] = (uint64_t)(of[0] + of[1] + 169);
+            for (int answer = 0; answer < 2; answer++) {
+                noted_begin(&card, answer != 0, nothing && answer == 0);
+                CHECK(nvfp4_card_products(&card, out, &a, &b) == (answer != 0));
+                CHECK(nothing ? noted.calls == 0
+                              : noted.calls == 1 &&
+                                    noted_is(0, &card, &nvfp4_card_program, "nvfp4_products",
+                                             count * down * across, noted_cards[k].threads,
+                                             expected, 12));
+                // One product, as integers and as floats: of the first
+                // pair, which there is where the count is not zero.
+                if (count == 0) {
+                    continue;
+                }
+                const bool none = rows_a == 0 || rows_b == 0;
+
+                noted_begin(&card, answer != 0, none && answer == 0);
+                CHECK(nvfp4_card_sums(&card, out, &one_a, &one_b) == (answer != 0));
+                CHECK(none ? noted.calls == 0
+                           : noted.calls == 1 &&
+                                 noted_is(0, &card, &nvfp4_card_program, "nvfp4_sums",
+                                          down * across, noted_cards[k].threads, expected_one,
+                                          7));
+                noted_begin(&card, answer != 0, none && answer == 0);
+                CHECK(nvfp4_card_product(&card, out, &one_a, &one_b) == (answer != 0));
+                CHECK(none ? noted.calls == 0
+                           : noted.calls == 1 &&
+                                 noted_is(0, &card, &nvfp4_card_program, "nvfp4_product",
+                                          down * across, noted_cards[k].threads, expected_one,
+                                          8));
+            }
+        }
+    }
+    noted.on = false;
+}
+
+// What the exponents of matrices ask of a card: a run of the entry for
+// the largest magnitude for every level, each in a block for every piece
+// of 4096 numbers of every array. The first level reads the floats, and
+// every other what the level before it wrote: a word for each piece, in
+// the spare memory, one level after another. The last level, in which an
+// array is one piece, writes the exponents. The parameters of a run:
+// where it writes, what it reads, the numbers of an array and its pieces
+// there, and one for the last level. The function returns true if the
+// card answers so every time, and asks no more after a false. For no
+// matrices it asks nothing, and returns whether the card is good.
+static void test_card_exponents_asked(void)
+{
+    static const struct {
+        size_t count;
+        size_t floats;
+        size_t levels;
+        // The numbers of an array and its pieces, level by level.
+        size_t sizes[4];
+        size_t pieces[4];
+        size_t bytes;
+    } cases[] = {
+        {1, 1, 1, {1}, {1}, 0},
+        {5, 4095, 1, {4095}, {1}, 0},
+        {5, 4096, 1, {4096}, {1}, 0},
+        {3, 4097, 2, {4097, 2}, {2, 1}, 24},
+        {1, 8192, 2, {8192, 2}, {2, 1}, 8},
+        {2, 8193, 2, {8193, 3}, {3, 1}, 24},
+        {1, 16777216, 2, {16777216, 4096}, {4096, 1}, 16384},
+        {2, 16777217, 3, {16777217, 4097, 2}, {4097, 2, 1}, 32792},
+        {1, 68719476737, 4, {68719476737, 16777217, 4097, 2}, {16777217, 4097, 2, 1}, 67125264},
+        {0, 4097, 0, {0}, {0}, 0},
+    };
+    struct card card = {.kind = CARD_SPIRV, .threads = CARD_THREADS};
+
+    for (size_t c = 0; c < COUNT(cases); c++) {
+        const size_t count = cases[c].count;
+        const size_t floats = cases[c].floats;
+        const struct card_memory values = {UINT64_C(0x2235) << 44, count * floats * 4};
+        const struct card_memory exponents = {UINT64_C(0x2236) << 44, count * 4};
+        const struct card_memory spare = {UINT64_C(0x2237) << 44, cases[c].bytes};
+
+        CHECK(nvfp4_card_exponents_bytes(count, floats) == cases[c].bytes);
+        if (count == 0) {
+            noted_begin(&card, true, false);
+            CHECK(nvfp4_card_exponents(&card, exponents, values, count, floats, spare));
+            noted_begin(&card, true, true);
+            CHECK(!nvfp4_card_exponents(&card, exponents, values, count, floats, spare));
+            CHECK(noted.calls == 0);
+            continue;
+        }
+        // A card that answers every run, and one that fails in each of
+        // them in turn.
+        for (size_t good = 0; good <= cases[c].levels; good++) {
+            const size_t runs = good < cases[c].levels ? good + 1 : cases[c].levels;
+            uint64_t from = values.address;
+            uint64_t taken = 0;
+            bool right = true;
+
+            noted_begin(&card, true, false);
+            noted.answered = good;
+            CHECK(nvfp4_card_exponents(&card, exponents, values, count, floats, spare) ==
+                  (good == cases[c].levels));
+            CHECK(noted.calls == runs);
+            for (size_t level = 0; level < runs; level++) {
+                const bool last = level + 1 == cases[c].levels;
+                const uint64_t to = last ? exponents.address : spare.address + taken;
+                const uint64_t expected[5] = {to, from, cases[c].sizes[level],
+                                              cases[c].pieces[level], last ? 1 : 0};
+
+                right &= noted_is(level, &card, &nvfp4_card_entries, "nvfp4_largest",
+                                  count * cases[c].pieces[level], 128, expected, 5);
+                taken += count * cases[c].pieces[level] * 4;
+                from = to;
+            }
+            CHECK(right);
+        }
+    }
+    noted.on = false;
+}
+
+// What the functions for matrices of floats ask of a card: one run of the
+// entry in blocks of 128 threads, as many as have a thread for every group
+// of every vector that the matrices have records of, four records to a
+// block. The parameters: the floats and the matrices with their exponents,
+// the matrices first where they are written; the vectors and the groups of
+// a matrix; the matrices; whether the floats are those of the matrices the
+// other way round; and at random the key as four numbers of eight bytes,
+// the lowest byte first, the number of the first matrix and the step from
+// one to the next. The function returns what the card answers. For
+// matrices without records it asks nothing, and returns whether the card
+// is good.
+static void test_card_floats_asked(void)
+{
+    static const size_t shapes[][4] = {
+        // The matrices, their vectors, the length of a vector, the blocks.
+        {1, 1, 64, 1},    {3, 5, 64, 1},     {2, 32, 64, 1},    {2, 33, 128, 2},
+        {5, 33, 64, 3},   {7, 31, 64, 2},    {129, 1, 64, 33},  {1, 100, 320, 5},
+        {1, 4294967232, 64, 33554432},       {4, 64, 524288, 16384},
+        {0, 5, 64, 0},    {3, 0, 64, 0},     {3, 5, 0, 0},
+    };
+    static const char *const entries[3] = {"nvfp4_quantize", "nvfp4_values",
+                                           "nvfp4_quantize_random"};
+    struct card card = {.kind = CARD_SPIRV, .threads = CARD_THREADS};
+    uint8_t key[NVFP4_KEY_BYTES];
+
+    for (size_t i = 0; i < sizeof key; i++) {
+        key[i] = (uint8_t)i;
+    }
+    for (size_t function = 0; function < 3; function++) {
+        for (size_t s = 0; s < COUNT(shapes); s++) {
+            const size_t count = shapes[s][0];
+            const size_t rows = shapes[s][1];
+            const size_t length = shapes[s][2];
+            const size_t blocks = shapes[s][3];
+            const bool turned = (function + s) % 2 != 0;
+            const uint64_t number = UINT64_C(0xfedcba9876543210) + s;
+            const uint64_t step = s % 3 == 0 ? 0 : UINT64_C(0x100000001) * s;
+            const struct nvfp4_card_matrices on = {
+                {UINT64_C(0x3235) << 44, count * on_card_bytes(rows, length)},
+                {UINT64_C(0x3236) << 44, count * 4}, count, rows, length,
+            };
+            const struct card_memory values = {UINT64_C(0x3237) << 44,
+                                               count * rows * length * 4};
+
+            for (int answer = 0; answer < 2; answer++) {
+                const uint64_t expected[3][13] = {
+                    {on.memory.address, on.exponents.address, values.address, rows, length / 64,
+                     count, turned ? 1 : 0},
+                    {values.address, on.memory.address, on.exponents.address, rows, length / 64,
+                     count, turned ? 1 : 0},
+                    {on.memory.address, on.exponents.address, values.address, rows, length / 64,
+                     count, turned ? 1 : 0, UINT64_C(0x0706050403020100),
+                     UINT64_C(0x0f0e0d0c0b0a0908), UINT64_C(0x1716151413121110),
+                     UINT64_C(0x1f1e1d1c1b1a1918), number, step},
+                };
+                bool answered;
+
+                noted_begin(&card, answer != 0, blocks == 0 && answer == 0);
+                if (function == 0) {
+                    answered = nvfp4_card_quantize(&card, &on, values, turned);
+                } else if (function == 1) {
+                    answered = nvfp4_card_values(&card, values, &on, turned);
+                } else {
+                    answered = nvfp4_card_quantize_random(&card, &on, values, turned, key, number,
+                                                          step);
+                }
+                CHECK(answered == (answer != 0));
+                CHECK(blocks == 0 ? noted.calls == 0
+                                  : noted.calls == 1 &&
+                                        noted_is(0, &card, &nvfp4_card_entries, entries[function],
+                                                 blocks, 128, expected[function],
+                                                 function == 2 ? 13 : 7));
+            }
+        }
+    }
+    noted.on = false;
+}
+
+// What the functions for matrices both ways ask of a card: one run of the
+// entry in blocks of 128 threads, a block for every square of 64 vectors
+// by one group in every matrix. The parameters: the matrices that are
+// written; for matrices of floats their exponents and the floats, and for
+// transposes the matrices that are read; and the vectors and the groups of
+// a matrix that is made of floats or read. The function returns what the
+// card answers. For matrices without squares it asks nothing, and returns
+// whether the card is good.
+static void test_card_squares_asked(void)
+{
+    static const size_t shapes[][4] = {
+        // The matrices, their vectors, the length of a vector, the blocks.
+        {1, 64, 64, 1},      {4, 64, 64, 4},         {2, 64, 1024, 32},  {3, 192, 128, 18},
+        {5, 256, 256, 80},   {1, 524288, 524288, 67108864},              {31, 524288, 524288,
+                                                                          2080374784},
+        {0, 64, 64, 0},      {2, 0, 64, 0},          {2, 64, 0, 0},
+    };
+    struct card card = {.kind = CARD_SPIRV, .threads = CARD_THREADS};
+
+    for (int function = 0; function < 2; function++) {
+        for (size_t s = 0; s < COUNT(shapes); s++) {
+            const size_t count = shapes[s][0];
+            const size_t rows = shapes[s][1];
+            const size_t length = shapes[s][2];
+            const size_t blocks = shapes[s][3];
+            const struct nvfp4_card_matrices on = {
+                {UINT64_C(0x4235) << 44, count * on_card_bytes(rows, length)},
+                {UINT64_C(0x4236) << 44, count * 4}, count, rows, length,
+            };
+            const struct nvfp4_card_matrices across = {
+                {UINT64_C(0x4237) << 44, count * on_card_bytes(length, rows)},
+                on.exponents, count, length, rows,
+            };
+            const struct card_memory values = {UINT64_C(0x4238) << 44,
+                                               count * rows * length * 4};
+
+            for (int answer = 0; answer < 2; answer++) {
+                const uint64_t expected[2][5] = {
+                    {on.memory.address, on.exponents.address, values.address, rows, length / 64},
+                    {across.memory.address, on.memory.address, rows, length / 64},
+                };
+                bool answered;
+
+                noted_begin(&card, answer != 0, blocks == 0 && answer == 0);
+                if (function == 0) {
+                    answered = nvfp4_card_quantize_transposable(&card, &on, values);
+                } else {
+                    answered = nvfp4_card_transpose(&card, &across, &on);
+                }
+                CHECK(answered == (answer != 0));
+                CHECK(blocks == 0 ? noted.calls == 0
+                                  : noted.calls == 1 &&
+                                        noted_is(0, &card, &nvfp4_card_entries,
+                                                 function == 0 ? "nvfp4_quantize_transposable"
+                                                               : "nvfp4_transpose",
+                                                 blocks, 128, expected[function],
+                                                 function == 0 ? 5 : 4));
+            }
+        }
+    }
+    noted.on = false;
+}
+
+// What the values of chosen vectors ask of a card: one run of the entry in
+// blocks of 128 threads, as many as have a thread for every group of every
+// chosen vector. The parameters: the floats, the matrix and its exponent,
+// the groups of a vector, the number of the chosen, and where their
+// numbers lie. The function returns what the card answers. For no vectors,
+// and for vectors without groups, it asks nothing, and returns whether the
+// card is good.
+static void test_card_chosen_asked(void)
+{
+    static const size_t shapes[][4] = {
+        // The vectors of the matrix, their length, the chosen, the blocks.
+        {1, 64, 1, 1},        {33, 64, 128, 1},    {33, 64, 129, 2},  {100, 320, 77, 4},
+        {64, 1024, 5, 1},     {7, 64, 1000, 8},    {4294967232, 64, 3, 1},
+        {5, 524288, 33554431, 2147483584},         {300, 128, 0, 0},  {300, 0, 9, 0},
+    };
+    struct card card = {.kind = CARD_SPIRV, .threads = CARD_THREADS};
+
+    for (size_t s = 0; s < COUNT(shapes); s++) {
+        const size_t rows = shapes[s][0];
+        const size_t length = shapes[s][1];
+        const size_t chosen = shapes[s][2];
+        const size_t blocks = shapes[s][3];
+        const struct nvfp4_card_matrices on = {
+            {UINT64_C(0x5235) << 48, on_card_bytes(rows, length)},
+            {UINT64_C(0x5236) << 48, 4}, 1, rows, length,
+        };
+        const struct card_memory values = {UINT64_C(0x5237) << 48, chosen * length * 4};
+        const struct card_memory which = {UINT64_C(0x5238) << 48, chosen * 4};
+        const uint64_t expected[6] = {values.address, on.memory.address, on.exponents.address,
+                                      length / 64, chosen, which.address};
+
+        for (int answer = 0; answer < 2; answer++) {
+            noted_begin(&card, answer != 0, blocks == 0 && answer == 0);
+            CHECK(nvfp4_card_values_of(&card, values, &on, which, chosen) == (answer != 0));
+            CHECK(blocks == 0 ? noted.calls == 0
+                              : noted.calls == 1 &&
+                                    noted_is(0, &card, &nvfp4_card_entries, "nvfp4_values_of",
+                                             blocks, 128, expected, 6));
+        }
+    }
+    noted.on = false;
 }
 
 // The shape that a card gets is the one of 128 threads on a card of NVIDIA,
@@ -784,6 +1393,11 @@ void test_nvfp4_parts(void)
     test_card_entries();
     test_card_refused();
     test_card_shape();
+    test_card_products_asked();
+    test_card_exponents_asked();
+    test_card_floats_asked();
+    test_card_squares_asked();
+    test_card_chosen_asked();
     // Whether a card that is to be there opens is for the tests of the
     // cards to say.
     const size_t cards = check_cards();

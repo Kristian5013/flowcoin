@@ -309,13 +309,18 @@ static uint32_t nvfp4_code_nearest(struct card_code *code, uint32_t sum, uint32_
     return nvfp4_code_select(code, CARD_WORD, nothing, zero, bits);
 }
 
-// Builds an entry: the sums of a product, as integers or as floats.
+// Builds an entry: the sums of a product, as integers or as floats, or
+// with `many` the floats of many products.
 //
 // Its parameters are those of the entries in PTX: the addresses of the two
 // matrices and of the results, the vectors of each matrix, the groups of a
 // vector, the blocks along the second matrix, and for the floats the
-// exponent field as nvfp4_code_nearest() takes it.
-static void nvfp4_code_entry(struct card_code *code, struct nvfp4_code_shape shape, bool floats)
+// exponent field as nvfp4_code_nearest() takes it. For many products the
+// last is not given: then follow the blocks of one product, the bytes from
+// one matrix to the next of either kind, and where the exponents of the
+// matrices of either kind lie in the memory of the card, a word for each.
+static void nvfp4_code_entry(struct card_code *code, struct nvfp4_code_shape shape, bool floats,
+                             bool many)
 {
     const uint32_t threads = shape.along_a * shape.along_b;
     const uint32_t vectors_a = shape.along_a * shape.tile_a;
@@ -336,16 +341,52 @@ static void nvfp4_code_entry(struct card_code *code, struct nvfp4_code_shape sha
     const uint32_t bytes = card_code_shared(code, vectors * NVFP4_CODE_BYTES);
     const uint32_t factors = card_code_shared(code, vectors * NVFP4_CODE_BLOCKS);
     const uint32_t zero = nvfp4_code_word(code, 0);
-    const uint32_t at_a = card_code_parameter(code, 0);
-    const uint32_t at_b = card_code_parameter(code, 1);
-    const uint32_t at_out = card_code_parameter(code, 2);
+    uint32_t at_a = card_code_parameter(code, 0);
+    uint32_t at_b = card_code_parameter(code, 1);
+    uint32_t at_out = card_code_parameter(code, 2);
     const uint32_t rows_a = nvfp4_code_low(code, card_code_parameter(code, 3));
     const uint32_t rows_b = nvfp4_code_low(code, card_code_parameter(code, 4));
     const uint32_t groups = nvfp4_code_low(code, card_code_parameter(code, 5));
     const uint32_t across = nvfp4_code_low(code, card_code_parameter(code, 6));
-    const uint32_t exponent = floats ? nvfp4_code_low(code, card_code_parameter(code, 7)) : 0;
+    uint32_t exponent = floats && !many ? nvfp4_code_low(code, card_code_parameter(code, 7)) : 0;
     const uint32_t thread = card_code_thread(code);
-    const uint32_t block = card_code_block(code);
+    uint32_t block = card_code_block(code);
+
+    if (many) {
+        // The blocks of a product follow each other: the number of a block
+        // says which product it is of, and which block of that. The
+        // matrices of a kind lie one after another, and so do the products,
+        // each of all its floats.
+        const uint32_t per = nvfp4_code_low(code, card_code_parameter(code, 7));
+        const uint32_t pair = nvfp4_code_two(code, CARD_OP_U_DIV, CARD_WORD, block, per);
+        const uint32_t which = nvfp4_code_wide(code, pair);
+        const uint32_t before_a = nvfp4_code_two(code, CARD_OP_I_MUL, CARD_WIDE, which,
+                                                 card_code_parameter(code, 8));
+        const uint32_t before_b = nvfp4_code_two(code, CARD_OP_I_MUL, CARD_WIDE, which,
+                                                 card_code_parameter(code, 9));
+        const uint32_t down = nvfp4_code_wide(code, rows_a);
+        const uint32_t floats_of = nvfp4_code_two(code, CARD_OP_I_MUL, CARD_WIDE, down,
+                                                  nvfp4_code_wide(code, rows_b));
+        const uint32_t floats_before = nvfp4_code_two(code, CARD_OP_I_MUL, CARD_WIDE, which,
+                                                      floats_of);
+        const uint32_t before_out = nvfp4_code_two(code, CARD_OP_SHIFT_LEFT_LOGICAL, CARD_WIDE,
+                                                   floats_before, nvfp4_code_word(code, 2));
+        // The field of a sum whose highest bit is bit 63, less one, from
+        // the exponents of the two matrices, as the entry for one product
+        // is given it.
+        const uint32_t of_a = card_code_load(code, CARD_WORD, card_code_parameter(code, 10),
+                                             pair);
+        const uint32_t of_b = card_code_load(code, CARD_WORD, card_code_parameter(code, 11),
+                                             pair);
+        const uint32_t both = nvfp4_code_add(code, of_a, of_b);
+
+        block = nvfp4_code_two(code, CARD_OP_U_MOD, CARD_WORD, block, per);
+        at_a = nvfp4_code_two(code, CARD_OP_I_ADD, CARD_WIDE, at_a, before_a);
+        at_b = nvfp4_code_two(code, CARD_OP_I_ADD, CARD_WIDE, at_b, before_b);
+        at_out = nvfp4_code_two(code, CARD_OP_I_ADD, CARD_WIDE, at_out, before_out);
+        exponent = nvfp4_code_add(
+            code, both, nvfp4_code_word(code, (uint32_t)(NVFP4_SUM_EXPONENT + 127 + 63 - 1)));
+    }
     // The first vectors of the block. The blocks are numbered along the
     // second matrix first. The number of a vector is a word, which
     // NVFP4_CARD_ROWS_MAX leaves room for up to the last one of a block.
@@ -678,7 +719,8 @@ struct nvfp4_card_block nvfp4_card_spirv_block(const struct card *card)
 
 void nvfp4_card_spirv(struct card_code *code, const char *entry, size_t threads)
 {
-    const bool floats = strcmp(entry, "nvfp4_product") == 0;
+    const bool many = strcmp(entry, "nvfp4_products") == 0;
+    const bool floats = many || strcmp(entry, "nvfp4_product") == 0;
     const struct nvfp4_code_shape *shape = &nvfp4_code_shapes[0];
 
     if (threads != shape->along_a * shape->along_b) {
@@ -686,5 +728,5 @@ void nvfp4_card_spirv(struct card_code *code, const char *entry, size_t threads)
     }
     assert(floats || strcmp(entry, "nvfp4_sums") == 0);
     assert(threads == shape->along_a * shape->along_b);
-    nvfp4_code_entry(code, *shape, floats);
+    nvfp4_code_entry(code, *shape, floats, many);
 }

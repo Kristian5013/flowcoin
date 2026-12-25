@@ -169,6 +169,15 @@ static struct card *card;
 static struct nvfp4_card on_left;
 static struct nvfp4_card on_right;
 static struct card_memory results;
+// The floats of the layer on the card, the matrix that the card makes of
+// them and its transpose, the same floats as the matrices of 256 heads of
+// 256 places, and what the programs work in.
+static struct card_memory on_floats;
+static struct card_memory on_values;
+static struct card_memory spare;
+static struct nvfp4_card_matrices made = {.count = 1, .rows = LAYER, .length = LENGTH};
+static struct nvfp4_card_matrices across = {.count = 1, .rows = LENGTH, .length = LAYER};
+static struct nvfp4_card_matrices heads = {.count = HEADS, .rows = HEADS, .length = SHORT};
 
 // The layer eight times over, with its vectors in their order or from the
 // last to the first.
@@ -234,6 +243,116 @@ static void run_card_get(void)
     }
 }
 
+// What a card makes of floats is timed from its start until the card has
+// it, as a product is.
+static void run_card_exponents(void)
+{
+    if (!nvfp4_card_exponents(card, made.exponents, on_floats, 1, LAYER * LENGTH, spare) ||
+        !card_wait(card)) {
+        abort();
+    }
+}
+
+static void run_card_quantize(void)
+{
+    if (!nvfp4_card_quantize(card, &made, on_floats, false) || !card_wait(card)) {
+        abort();
+    }
+}
+
+static void run_card_quantize_random(void)
+{
+    static const uint8_t key[NVFP4_KEY_BYTES] = {1};
+
+    if (!nvfp4_card_quantize_random(card, &made, on_floats, false, key, 1, 0) ||
+        !card_wait(card)) {
+        abort();
+    }
+}
+
+static void run_card_quantize_transposable(void)
+{
+    if (!nvfp4_card_quantize_transposable(card, &made, on_floats) || !card_wait(card)) {
+        abort();
+    }
+}
+
+static void run_card_transpose(void)
+{
+    if (!nvfp4_card_transpose(card, &across, &made) || !card_wait(card)) {
+        abort();
+    }
+}
+
+static void run_card_values(void)
+{
+    if (!nvfp4_card_values(card, on_values, &made, false) || !card_wait(card)) {
+        abort();
+    }
+}
+
+// The matrices of the heads, with their exponents, and each multiplied
+// with itself.
+static void run_card_heads(void)
+{
+    if (!nvfp4_card_exponents(card, heads.exponents, on_floats, HEADS, HEADS * SHORT, spare) ||
+        !nvfp4_card_quantize_transposable(card, &heads, on_floats) || !card_wait(card)) {
+        abort();
+    }
+}
+
+static void run_card_products(void)
+{
+    if (!nvfp4_card_products(card, results, &heads, &heads) || !card_wait(card)) {
+        abort();
+    }
+}
+
+// The floats of a layer on a card, as a matrix and back, and as the
+// matrices of many heads, by the float; and the products of those heads
+// by one program, by the multiplication.
+static void bench_made(void)
+{
+    const size_t bytes = LAYER * LENGTH * sizeof(float);
+    bool placed = card_allocate(card, &on_floats, bytes) &&
+                  card_allocate(card, &on_values, bytes) &&
+                  card_allocate(card, &spare,
+                                nvfp4_card_exponents_bytes(1, LAYER * LENGTH) + 4) &&
+                  card_allocate(card, &made.memory, nvfp4_card_bytes(LAYER, LENGTH)) &&
+                  card_allocate(card, &made.exponents, sizeof(int32_t)) &&
+                  card_allocate(card, &across.memory, nvfp4_card_bytes(LENGTH, LAYER)) &&
+                  card_allocate(card, &heads.memory, HEADS * nvfp4_card_bytes(HEADS, SHORT)) &&
+                  card_allocate(card, &heads.exponents, HEADS * sizeof(int32_t)) &&
+                  card_write(card, on_floats, floats, bytes);
+
+    static_assert(HEADS * HEADS * SHORT == LAYER * LENGTH);
+    across.exponents = made.exponents;
+    if (!placed) {
+        printf("  skip: the card has no memory for these floats\n");
+    } else {
+        bench("nvfp4_card_exponents, 1024 of 4096", run_card_exponents, LAYER * LENGTH, bytes);
+        bench("nvfp4_card_quantize, 1024 of 4096", run_card_quantize, LAYER * LENGTH, bytes);
+        bench("nvfp4_card_quantize_random, 1024 of 4096", run_card_quantize_random,
+              LAYER * LENGTH, bytes);
+        bench("nvfp4_card_quantize_transposable, 1024 of 4096", run_card_quantize_transposable,
+              LAYER * LENGTH, bytes);
+        bench("nvfp4_card_transpose, 1024 of 4096", run_card_transpose, LAYER * LENGTH, 0);
+        bench("nvfp4_card_values, 1024 of 4096", run_card_values, LAYER * LENGTH, bytes);
+        bench("nvfp4_card_quantize_transposable, 256 of 256 x 64", run_card_heads,
+              LAYER * LENGTH, bytes);
+        bench("nvfp4_card_products, 256 of 256 x 256 of 64", run_card_products,
+              HEADS * HEADS * HEADS * SHORT, 0);
+    }
+    card_free(card, heads.exponents);
+    card_free(card, heads.memory);
+    card_free(card, across.memory);
+    card_free(card, made.exponents);
+    card_free(card, made.memory);
+    card_free(card, spare);
+    card_free(card, on_values);
+    card_free(card, on_floats);
+}
+
 void bench_nvfp4_card(struct card *with)
 {
     const size_t layer_bytes = nvfp4_elements_bytes(LAYER, LENGTH) +
@@ -263,6 +382,7 @@ void bench_nvfp4_card(struct card *with)
         if (placed(quantized(&batch, HEADS, SHORT), quantized(&layer, HEADS, SHORT))) {
             bench("nvfp4_card_sums, 256 x 256 of 64", run_card_sums, HEADS * HEADS * SHORT, 0);
         }
+        bench_made();
     }
     card_free(card, on_left.memory);
     card_free(card, on_right.memory);

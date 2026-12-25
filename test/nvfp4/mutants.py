@@ -268,6 +268,8 @@ NAME_ONLY = ("the name of a parameter where a function is declared, or a pointer
 
 # In nvfp4_backend.h.
 EQUIVALENT_SHARED = [
+    # The magnitudes of an element, which random rounding and a card take.
+    ("static const uint8_t nvfp4_quarters[8] = {0, 2, 4, 6, 8, 12, 16, 24};", "8 -> 9 #1", LARGER),
     # The exponent of a scale.
     ("return scale >> 3 != 0 ? scale >> 3 : 1;", "3 -> 4 #1",
      "the answer could change for the bytes 8 to 15 alone, whose exponent is one either way"),
@@ -347,7 +349,6 @@ EQUIVALENT_PORTABLE = [
      NO_BIT_SHARED),
     # Random rounding: what it keeps on the stack, the lines at which two
     # ways through the code meet, and the pieces of the key stream.
-    ("static const uint8_t nvfp4_quarters[8] = {0, 2, 4, 6, 8, 12, 16, 24};", "8 -> 9 #1", LARGER),
     ("uint8_t stream[4 * NVFP4_STREAM];", "4 -> 5", LARGER),
     ("uint8_t pair[2] = {0, 0};", "2 -> 3", LARGER),
     ("const uint32_t mantissa = field != 0 ? (magnitude & 0x7fffff) | 0x800000 : magnitude;",
