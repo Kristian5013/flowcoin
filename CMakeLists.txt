@@ -95,6 +95,7 @@ set(core_sources
   net/transport.c
   sqisign/curve.c
   sqisign/field.c
+  sqisign/sqisign.c
   sqisign/theta.c
 )
 

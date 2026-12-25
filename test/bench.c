@@ -92,6 +92,7 @@ int main(int argc, char **argv)
         {"sqisign_field", bench_sqisign_field},
         {"sqisign_curve", bench_sqisign_curve},
         {"sqisign_theta", bench_sqisign_theta},
+        {"sqisign", bench_sqisign},
         {"transaction", bench_transaction},
         {"transport", bench_transport},
         {"block", bench_block},

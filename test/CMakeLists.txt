@@ -32,6 +32,8 @@ set(test_sources
   script/tests.c
   slhdsa/parts.c
   slhdsa/tests.c
+  sqisign/parts.c
+  sqisign/tests.c
   sqisign_curve/tests.c
   sqisign_field/tests.c
   sqisign_theta/parts.c
@@ -108,6 +110,7 @@ add_executable(bench_flowcoin
   nvfp4/bench.c
   script/bench.c
   slhdsa/bench.c
+  sqisign/bench.c
   sqisign_curve/bench.c
   sqisign_field/bench.c
   sqisign_theta/bench.c
