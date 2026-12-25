@@ -16,7 +16,7 @@
 #include <threads.h>
 
 // The numbers of the module.
-static_assert(CARD_NAME_BYTES == 64 && CARD_ENTRIES == 16 && CARD_PARAMETERS == 16);
+static_assert(CARD_NAME_BYTES == 64 && CARD_ENTRIES == 32 && CARD_PARAMETERS == 16);
 static_assert(CARD_THREADS == 1024 && CARD_BLOCKS == 2147483647);
 static_assert(CARD_PIECES == 256 && CARD_RUNS == 8 && CARD_SHARED == 16384);
 static_assert(CARD_CODE_STEPS == 8192 && CARD_CODE_NEST == 8);
@@ -141,10 +141,15 @@ static const char other_ptx[] =
     "ret;\n"
     "}\n"
     EMPTY("e0") EMPTY("e1") EMPTY("e2") EMPTY("e3") EMPTY("e4") EMPTY("e5") EMPTY("e6")
-    EMPTY("e7") EMPTY("e8") EMPTY("e9");
+    EMPTY("e7") EMPTY("e8") EMPTY("e9") EMPTY("e10") EMPTY("e11") EMPTY("e12") EMPTY("e13")
+    EMPTY("e14") EMPTY("e15") EMPTY("e16") EMPTY("e17") EMPTY("e18") EMPTY("e19") EMPTY("e20")
+    EMPTY("e21") EMPTY("e22") EMPTY("e23") EMPTY("e24") EMPTY("e25");
 
 // The entries of the second program that do nothing.
-static const char *const empty[] = {"e0", "e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8", "e9"};
+static const char *const empty[] = {
+    "e0", "e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8", "e9", "e10", "e11", "e12", "e13", "e14",
+    "e15", "e16", "e17", "e18", "e19", "e20", "e21", "e22", "e23", "e24", "e25",
+};
 
 // The same programs as functions describe them, and what those are written
 // with: a number of either width, and an operation on one value, on two
@@ -1600,9 +1605,11 @@ static void run_read(void *argument)
 
 // A card with some entries, the first of the names below, each kept for
 // blocks of `kept` threads, and a run of the one that is named.
-static const char *const names[CARD_ENTRIES + 1] = {"n0", "n1", "n2",  "n3",  "n4",  "n5",
-                                                    "n6", "n7", "n8",  "n9",  "n10", "n11",
-                                                    "n12", "n13", "n14", "n15", "n16"};
+static const char *const names[CARD_ENTRIES + 1] = {
+    "n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9", "n10", "n11", "n12", "n13", "n14",
+    "n15", "n16", "n17", "n18", "n19", "n20", "n21", "n22", "n23", "n24", "n25", "n26", "n27",
+    "n28", "n29", "n30", "n31", "n32",
+};
 
 static void run_run(void *argument)
 {

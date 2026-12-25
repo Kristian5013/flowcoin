@@ -62,7 +62,7 @@ enum : size_t {
     CARD_NAME_BYTES = 64,
     // The entries that a card keeps ready to run, those of all programs
     // together. An entry in blocks of another size counts as another.
-    CARD_ENTRIES = 16,
+    CARD_ENTRIES = 32,
     // The most parameters that an entry takes.
     CARD_PARAMETERS = 16,
     // The most threads in a block, and the most blocks in a run.

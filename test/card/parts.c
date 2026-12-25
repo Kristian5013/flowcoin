@@ -95,7 +95,7 @@ enum : size_t {
     DEVICES = 70,
     CONTEXTS = 4,
     MODULES = 4,
-    FUNCTIONS = 20,
+    FUNCTIONS = 40,
     // Of the driver of the SPIR-V kind: the devices that it has and those
     // that it opens, the buffers and their memories, the bytes of a buffer
     // that it keeps, the commands of a list, the pipelines, the runs and
@@ -105,7 +105,7 @@ enum : size_t {
     BUFFERS = 300,
     STORE = 4096,
     COMMANDS = 64,
-    PIPELINES = 24,
+    PIPELINES = 40,
     RAN = 16,
     COPIED = 32,
     DIGEST_LEN = 32,
@@ -5006,8 +5006,9 @@ static void run_read(void *argument)
 static void test_refused(void)
 {
     static const char *const names[CARD_ENTRIES + 1] = {
-        "n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8",
-        "n9", "n10", "n11", "n12", "n13", "n14", "n15", "n16",
+        "n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9", "n10", "n11", "n12", "n13",
+        "n14", "n15", "n16", "n17", "n18", "n19", "n20", "n21", "n22", "n23", "n24", "n25", "n26",
+        "n27", "n28", "n29", "n30", "n31", "n32",
     };
     static const struct card_program no_text = {.build = build};
     static const struct card_program no_function = {.ptx = text};
