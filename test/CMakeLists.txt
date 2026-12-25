@@ -32,6 +32,7 @@ set(test_sources
   script/tests.c
   slhdsa/parts.c
   slhdsa/tests.c
+  sqisign_curve/tests.c
   sqisign_field/tests.c
   transaction/tests.c
   transport/parts.c
@@ -68,7 +69,7 @@ include(CheckIncludeFile)
 find_program(VALGRIND valgrind)
 check_include_file(valgrind/memcheck.h HAVE_VALGRIND_MEMCHECK)
 if(VALGRIND AND HAVE_VALGRIND_MEMCHECK AND NOT CMAKE_C_FLAGS MATCHES "-fsanitize")
-  foreach(module chachapoly mlkem sqisign_field transport)
+  foreach(module chachapoly mlkem sqisign_curve sqisign_field transport)
     add_executable(${module}_secrets ${module}/secrets.c)
     target_link_libraries(${module}_secrets PRIVATE flowcoin_core)
     add_test(NAME ${module}_secrets
@@ -105,6 +106,7 @@ add_executable(bench_flowcoin
   nvfp4/bench.c
   script/bench.c
   slhdsa/bench.c
+  sqisign_curve/bench.c
   sqisign_field/bench.c
   transaction/bench.c
   transport/bench.c

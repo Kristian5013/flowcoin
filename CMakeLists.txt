@@ -93,6 +93,7 @@ set(core_sources
   engine/vulkan/nvfp4.c
   engine/vulkan/spirv.c
   net/transport.c
+  sqisign/curve.c
   sqisign/field.c
 )
 

@@ -27,6 +27,7 @@ void test_nvfp4_parts(void);
 void test_script(void);
 void test_slhdsa(void);
 void test_slhdsa_parts(void);
+void test_sqisign_curve(void);
 void test_sqisign_field(void);
 void test_transaction(void);
 void test_transport(void);
