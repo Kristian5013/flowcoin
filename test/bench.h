@@ -24,6 +24,7 @@ void bench_model(void);
 void bench_nvfp4(void);
 void bench_script(void);
 void bench_slhdsa(void);
+void bench_transaction(void);
 void bench_transport(void);
 
 // And one for what a file measures on a graphics card, which is open and

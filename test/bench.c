@@ -89,6 +89,7 @@ int main(int argc, char **argv)
         {"nvfp4", bench_nvfp4},
         {"script", bench_script},
         {"slhdsa", bench_slhdsa},
+        {"transaction", bench_transaction},
         {"transport", bench_transport},
     };
     static const struct {

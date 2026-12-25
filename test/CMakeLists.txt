@@ -31,6 +31,7 @@ set(test_sources
   script/tests.c
   slhdsa/parts.c
   slhdsa/tests.c
+  transaction/tests.c
   transport/parts.c
   transport/tests.c
 )
@@ -100,6 +101,7 @@ add_executable(bench_flowcoin
   nvfp4/bench.c
   script/bench.c
   slhdsa/bench.c
+  transaction/bench.c
   transport/bench.c
 )
 target_link_libraries(bench_flowcoin PRIVATE flowcoin_core)

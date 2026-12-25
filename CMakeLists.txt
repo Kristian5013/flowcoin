@@ -70,6 +70,7 @@ endif()
 set(core_sources
   base/cpu.c
   chain/script.c
+  chain/transaction.c
   crypto/chachapoly.c
   crypto/keccak.c
   crypto/mlkem.c
