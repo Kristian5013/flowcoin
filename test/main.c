@@ -37,6 +37,7 @@ static const struct suite suites[] = {
     {"transport", test_transport},
     {"transport_parts", test_transport_parts},
     {"work", test_work},
+    {"block", test_block},
 };
 
 // The suites run once per level: with the portable code alone, then with

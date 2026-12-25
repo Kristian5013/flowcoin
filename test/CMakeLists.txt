@@ -13,6 +13,7 @@
 set(test_sources
   main.c
   check.c
+  block/tests.c
   bytes/tests.c
   card/parts.c
   card/tests.c
@@ -94,6 +95,7 @@ endforeach()
 
 add_executable(bench_flowcoin
   bench.c
+  block/bench.c
   chachapoly/bench.c
   float32/bench.c
   keccak/bench.c

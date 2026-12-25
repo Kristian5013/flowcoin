@@ -91,6 +91,7 @@ int main(int argc, char **argv)
         {"slhdsa", bench_slhdsa},
         {"transaction", bench_transaction},
         {"transport", bench_transport},
+        {"block", bench_block},
     };
     static const struct {
         const char *name;

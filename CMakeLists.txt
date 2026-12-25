@@ -69,6 +69,7 @@ endif()
 # which is opened while the program runs where there is one.
 set(core_sources
   base/cpu.c
+  chain/block.c
   chain/script.c
   chain/transaction.c
   chain/work.c

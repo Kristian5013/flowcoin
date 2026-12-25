@@ -8,6 +8,7 @@
 // One function per test file. main.c lists them all, so a suite that is
 // not in that list does not run.
 
+void test_block(void);
 void test_bytes(void);
 void test_card(void);
 void test_card_parts(void);

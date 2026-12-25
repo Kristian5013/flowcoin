@@ -1063,7 +1063,7 @@ static void make_terms(struct nvfp4 *terms, size_t count, size_t rows, size_t le
 // whole way back writes, and nothing after any of the arrays. With the
 // sanitizer, which knows where each of them ends, it reads nothing there
 // either.
-static void test_block(void)
+static void test_block_arrays(void)
 {
     enum : size_t {
         TOKENS_COUNT = 64,
@@ -2212,7 +2212,11 @@ static void card_own(struct card *card, const struct model_shape *shape, size_t 
     struct card_listed back_list[CARD_MATRICES_MAX];
     struct own_listed list[CARD_MATRICES_MAX];
     struct card_field fields[CARD_FIELDS_MAX];
-    struct own_model made = {.model = {.shape = *shape}, .sequences = sequences, .context = context};
+    struct own_model made = {
+        .model = {.shape = *shape},
+        .sequences = sequences,
+        .context = context,
+    };
     struct card_laid on = {.model = {.shape = *shape}};
     struct card_laid slopes = {.model = {.shape = *shape}};
     struct model_card_space space;
@@ -2422,7 +2426,7 @@ void test_model_parts(void)
     test_laid();
     test_quantize();
     test_multiply();
-    test_block();
+    test_block_arrays();
     test_turn();
     test_random();
     test_vector();
