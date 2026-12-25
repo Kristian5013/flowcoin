@@ -93,6 +93,7 @@ set(core_sources
   engine/vulkan/nvfp4.c
   engine/vulkan/spirv.c
   net/transport.c
+  sqisign/field.c
 )
 
 # A file is included by its path from this directory, wherever the file
