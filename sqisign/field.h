@@ -82,12 +82,20 @@ void fp2_half(struct fp2 *half, const struct fp2 *a);
 void fp2_mul(struct fp2 *product, const struct fp2 *a, const struct fp2 *b);
 void fp2_sqr(struct fp2 *square, const struct fp2 *a);
 
+// i times an element, or -i times it; an element times a number of 64
+// bits; and x - iy for x + iy.
+void fp2_times_i(struct fp2 *product, const struct fp2 *a, bool positive);
+void fp2_scale(struct fp2 *product, const struct fp2 *a, uint64_t n);
+void fp2_conj(struct fp2 *conjugate, const struct fp2 *a);
+
 // The inverse, and zero for zero.
 void fp2_inv(struct fp2 *inverse, const struct fp2 *a);
 
-// The inverses of `count` elements, in place, for one inversion and three
-// products an element. None of them is zero: with a zero among them,
-// all come out zero.
+// The inverses of up to FP2_INV_MANY elements, in place, for one
+// inversion and three products an element. With a zero among them, all
+// come out zero. To ask for the inverses of none, or of more, is a
+// mistake of the caller, which an assertion stops.
+enum : size_t { FP2_INV_MANY = 4 };
 void fp2_inv_many(struct fp2 *a, size_t count);
 
 // Whether a is a square, which zero is, and a root of a square: the one

@@ -611,6 +611,118 @@ static void test_fp2_parts(void)
     CHECK(fp2_less(&one, &other) && fp2_less(&two, &other) && !fp2_less(&other, &one));
 }
 
+static void run_inv_many(void *argument)
+{
+    struct fp2 a[FP2_INV_MANY + 1];
+
+    for (size_t i = 0; i < COUNT(a); i++) {
+        a[i] = drawn2(8000 + (uint32_t)i);
+    }
+    fp2_inv_many(a, *(const size_t *)argument);
+}
+
+// What the curves need beside the operations of a field: products by i
+// and by a number of 64 bits, the conjugate, and several inverses at
+// once.
+static void test_fp2_more(void)
+{
+    static const uint64_t numbers[] = {0, 1, 2, 3, 127, 128, 255, UINT64_C(1) << 32, UINT64_MAX};
+    struct fp2 zero;
+    struct fp2 one;
+    struct fp2 i;
+    size_t count;
+
+    fp2_set(&zero, 0);
+    fp2_set(&one, 1);
+    i = (struct fp2){.re = zero.re, .im = one.re};
+    for (uint32_t n = 0; n < 40; n++) {
+        const struct fp2 x = drawn2(7000 + 8 * n);
+        struct fp2 product;
+        struct fp2 other;
+        struct fp2 a[FP2_INV_MANY + 1];
+        struct fp2 before[FP2_INV_MANY + 1];
+
+        // i times the element, and -i times it, also in place.
+        fp2_mul(&product, &i, &x);
+        fp2_times_i(&other, &x, true);
+        CHECK(fp2_equal(&other, &product));
+        other = x;
+        fp2_times_i(&other, &other, true);
+        CHECK(fp2_equal(&other, &product));
+        fp2_neg(&product, &product);
+        fp2_times_i(&other, &x, false);
+        CHECK(fp2_equal(&other, &product));
+        other = x;
+        fp2_times_i(&other, &other, false);
+        CHECK(fp2_equal(&other, &product));
+
+        for (size_t k = 0; k < COUNT(numbers); k++) {
+            fp2_set(&other, numbers[k]);
+            fp2_mul(&product, &x, &other);
+            fp2_scale(&other, &x, numbers[k]);
+            CHECK(fp2_equal(&other, &product));
+            other = x;
+            fp2_scale(&other, &other, numbers[k]);
+            CHECK(fp2_equal(&other, &product));
+        }
+        fp2_add(&product, &x, &x);
+        fp2_add(&product, &product, &x);
+        fp2_scale(&other, &x, 3);
+        CHECK(fp2_equal(&other, &product));
+
+        // The conjugate has the same part without i and minus the other;
+        // the element times it is the sum of the squares of the two.
+        fp2_conj(&other, &x);
+        CHECK(fp_equal(&other.re, &x.re));
+        fp_add(&product.re, &other.im, &x.im);
+        CHECK(fp_is_zero(&product.re) && !fp_is_zero(&x.im));
+        fp2_mul(&product, &x, &other);
+        CHECK(fp_is_zero(&product.im));
+        fp_sqr(&other.re, &x.re);
+        fp_sqr(&other.im, &x.im);
+        fp_add(&other.re, &other.re, &other.im);
+        CHECK(fp_equal(&product.re, &other.re));
+        other = x;
+        fp2_conj(&other, &other);
+        fp2_conj(&other, &other);
+        CHECK(fp2_equal(&other, &x));
+
+        // The inverses of one to four elements are those that each has
+        // alone, and what follows them stays as it was.
+        for (count = 1; count <= FP2_INV_MANY; count++) {
+            for (size_t j = 0; j < COUNT(a); j++) {
+                a[j] = drawn2(7000 + 8 * n + 1 + (uint32_t)j);
+                before[j] = a[j];
+            }
+            fp2_inv_many(a, count);
+            for (size_t j = 0; j < COUNT(a); j++) {
+                fp2_inv(&other, &before[j]);
+                CHECK(fp2_equal(&a[j], j < count ? &other : &before[j]));
+            }
+            // With a zero in any place, all of them come out zero.
+            for (size_t nothing = 0; nothing < count; nothing++) {
+                memcpy(a, before, sizeof a);
+                a[nothing] = zero;
+                fp2_inv_many(a, count);
+                for (size_t j = 0; j < COUNT(a); j++) {
+                    CHECK(j < count ? fp2_is_zero(&a[j]) : fp2_equal(&a[j], &before[j]));
+                }
+            }
+        }
+    }
+    // To ask for the inverses of none, or of more than there is room
+    // for, is a mistake of the caller.
+    count = 1;
+    CHECK(!check_aborts(run_inv_many, &count));
+    count = FP2_INV_MANY;
+    CHECK(!check_aborts(run_inv_many, &count));
+    count = 0;
+    CHECK(check_aborts(run_inv_many, &count));
+    count = FP2_INV_MANY + 1;
+    CHECK(check_aborts(run_inv_many, &count));
+    CHECK(FP2_INV_MANY == 4);
+}
+
 static void run_inv(void *argument)
 {
     struct fp2 a = *(const struct fp2 *)argument;
@@ -649,5 +761,6 @@ void test_sqisign_field(void)
     test_fp2_vectors();
     test_fp2_laws();
     test_fp2_parts();
+    test_fp2_more();
     test_stack();
 }

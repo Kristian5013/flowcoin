@@ -6,6 +6,7 @@
 
 #include "base/bytes.h"
 
+#include <assert.h>
 #include <string.h>
 
 // The prime is FP_FOLD * 2^640 - 1: ten limbs of all ones under one that
@@ -445,6 +446,59 @@ void fp2_inv(struct fp2 *inverse, const struct fp2 *a)
     fp_mul(&inverse->re, &a->re, &norm);
     fp_mul(&inverse->im, &a->im, &norm);
     fp_neg(&inverse->im, &inverse->im);
+}
+
+void fp2_inv_many(struct fp2 *a, size_t count)
+{
+    struct fp2 before[FP2_INV_MANY];
+    struct fp2 inverse;
+    struct fp2 one;
+
+    assert(count != 0 && count <= FP2_INV_MANY);
+    // before[i] is the product of the elements up to a[i]. The inverse
+    // of the last of these, times the product before it, is the inverse
+    // of the last element; times that element, the inverse of the
+    // product before it; and so on down.
+    before[0] = a[0];
+    for (size_t i = 1; i < count; i++) {
+        fp2_mul(&before[i], &before[i - 1], &a[i]);
+    }
+    fp2_inv(&inverse, &before[count - 1]);
+    for (size_t i = count; i-- > 1;) {
+        fp2_mul(&one, &inverse, &before[i - 1]);
+        fp2_mul(&inverse, &inverse, &a[i]);
+        a[i] = one;
+    }
+    a[0] = inverse;
+}
+
+void fp2_times_i(struct fp2 *product, const struct fp2 *a, bool positive)
+{
+    struct fp minus_re;
+    struct fp minus_im;
+    struct fp re;
+
+    // i (x + iy) is -y + ix.
+    fp_neg(&minus_re, &a->re);
+    fp_neg(&minus_im, &a->im);
+    fp_select(&re, &a->im, &minus_im, positive);
+    fp_select(&product->im, &minus_re, &a->re, positive);
+    product->re = re;
+}
+
+void fp2_scale(struct fp2 *product, const struct fp2 *a, uint64_t n)
+{
+    struct fp number;
+
+    fp_set(&number, n);
+    fp_mul(&product->re, &a->re, &number);
+    fp_mul(&product->im, &a->im, &number);
+}
+
+void fp2_conj(struct fp2 *conjugate, const struct fp2 *a)
+{
+    conjugate->re = a->re;
+    fp_neg(&conjugate->im, &a->im);
 }
 
 bool fp2_is_square(const struct fp2 *a)

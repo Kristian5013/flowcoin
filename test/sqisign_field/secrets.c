@@ -23,9 +23,9 @@
 #include <valgrind/memcheck.h>
 
 enum : size_t {
-    // The bytes that a run leaves: nine elements of F_p, eleven of F_p^2
-    // and nine answers.
-    LEFT = 9 * FP_BYTES + 11 * FP2_BYTES + 9,
+    // The bytes that a run leaves: nine elements of F_p, eighteen of
+    // F_p^2 and nine answers.
+    LEFT = 9 * FP_BYTES + 18 * FP2_BYTES + 9,
 };
 
 // Runs every function of field.h on three elements and writes what they
@@ -35,7 +35,7 @@ static void run(uint8_t left[static LEFT], bool marked)
     uint8_t bytes[3 * FP2_BYTES];
     struct fp2 a[3];
     struct fp r[9];
-    struct fp2 r2[11];
+    struct fp2 r2[18];
     bool answers[9];
     bool condition[2] = {false, true};
     uint8_t *at = left;
@@ -86,6 +86,14 @@ static void run(uint8_t left[static LEFT], bool marked)
     fp2_select(&r2[9], &a[0], &a[2], condition[0]);
     r2[10] = a[2];
     fp2_swap(&r2[9], &r2[10], condition[1]);
+    fp2_times_i(&r2[11], &a[0], condition[0]);
+    fp2_times_i(&r2[12], &a[0], condition[1]);
+    fp2_scale(&r2[13], &a[2], 127);
+    fp2_conj(&r2[14], &a[0]);
+    r2[15] = a[0];
+    r2[16] = a[2];
+    r2[17] = r2[5];
+    fp2_inv_many(&r2[15], 3);
     answers[3] = fp2_is_square(&a[0]);
     answers[4] = fp2_is_square(&r2[5]);
     answers[5] = fp2_is_zero(&a[1]);
@@ -96,7 +104,7 @@ static void run(uint8_t left[static LEFT], bool marked)
     for (size_t i = 0; i < 9; i++, at += FP_BYTES) {
         fp_encode(at, &r[i]);
     }
-    for (size_t i = 0; i < 11; i++, at += FP2_BYTES) {
+    for (size_t i = 0; i < 18; i++, at += FP2_BYTES) {
         fp2_encode(at, &r2[i]);
     }
     memcpy(at, answers, sizeof answers);
