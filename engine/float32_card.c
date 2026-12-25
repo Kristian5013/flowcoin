@@ -491,6 +491,63 @@ static void float32_code_adam(struct card_code *code, uint32_t index)
                     float32_code_sum(code, weight, float32_code_minus(code, change)));
 }
 
+// float32_add() of one float of every row with a number: the floats, where
+// that float stands in its row, a word for each row, the length of a row,
+// and the number. The thread has the row.
+static void float32_code_add_at(struct card_code *code, uint32_t index)
+{
+    const uint32_t floats = card_code_parameter(code, 1);
+    const uint32_t at = card_code_parameter(code, 2);
+    const uint32_t length = card_code_parameter(code, 3);
+    const struct float32_code_parts other = float32_code_given(code, 4);
+    const uint32_t within = float32_code_widen(code, card_code_load(code, CARD_WORD, at, index));
+    const uint32_t before = card_code_two(code, CARD_OP_I_MUL, CARD_WIDE, index, length);
+    const uint32_t place = card_code_two(code, CARD_OP_I_ADD, CARD_WIDE, before, within);
+    const struct float32_code_parts value = float32_code_at(code, floats, place);
+
+    card_code_store(code, CARD_WORD, floats, place, float32_code_sum(code, value, other));
+}
+
+// Sums of rows, each added to the sum of those before it by float32_add(),
+// from nothing on: the sums, the rows, the numbers of the rows in the
+// order in which they are added, a word for each, where the numbers of
+// each sum begin among those, a word for each sum and one more at the end,
+// and the length of a row. The thread has one float of one sum.
+static void float32_code_add_rows(struct card_code *code, uint32_t index)
+{
+    const uint32_t sums = card_code_parameter(code, 1);
+    const uint32_t values = card_code_parameter(code, 2);
+    const uint32_t order = card_code_parameter(code, 3);
+    const uint32_t starts = card_code_parameter(code, 4);
+    const uint32_t length = card_code_parameter(code, 5);
+    const uint32_t one = float32_code_word(code, 1);
+    const uint32_t row = card_code_two(code, CARD_OP_U_DIV, CARD_WIDE, index, length);
+    const uint32_t column = card_code_two(code, CARD_OP_U_MOD, CARD_WIDE, index, length);
+    const uint32_t next = card_code_two(code, CARD_OP_I_ADD, CARD_WIDE, row,
+                                        float32_code_wide(code, 1));
+    const uint32_t end = card_code_load(code, CARD_WORD, starts, next);
+    const uint32_t at = card_code_variable(code, CARD_WORD);
+    const uint32_t sum = card_code_variable(code, CARD_WORD);
+
+    card_code_set(code, at, card_code_load(code, CARD_WORD, starts, row));
+    card_code_set(code, sum, float32_code_word(code, 0));
+    card_code_loop(code);
+    const uint32_t now = card_code_get(code, CARD_WORD, at);
+
+    card_code_while(code, card_code_two(code, CARD_OP_U_LESS_THAN, CARD_BOOL, now, end));
+    const uint32_t which = float32_code_widen(code, card_code_load(code, CARD_WORD, order, now));
+    const uint32_t before = card_code_two(code, CARD_OP_I_MUL, CARD_WIDE, which, length);
+    const struct float32_code_parts value = float32_code_at(
+        code, values, card_code_two(code, CARD_OP_I_ADD, CARD_WIDE, before, column));
+    const struct float32_code_parts so_far =
+        float32_code_take(code, card_code_get(code, CARD_WORD, sum));
+
+    card_code_set(code, sum, float32_code_sum(code, so_far, value));
+    card_code_set(code, at, card_code_two(code, CARD_OP_I_ADD, CARD_WORD, now, one));
+    card_code_end(code);
+    card_code_store(code, CARD_WORD, sums, index, card_code_get(code, CARD_WORD, sum));
+}
+
 // The rows. The functions of float32.h that take rows of floats compute
 // something of a row as a whole before they write a float of it: a largest
 // exponent, a sum. No such sum depends on the order in which it is added
@@ -1478,6 +1535,10 @@ static void float32_code_floats(struct card_code *code, const char *entry)
         float32_code_square(code, index);
     } else if (strcmp(entry, "float32_square_back") == 0) {
         float32_code_square_back(code, index);
+    } else if (strcmp(entry, "float32_add_at") == 0) {
+        float32_code_add_at(code, index);
+    } else if (strcmp(entry, "float32_add_rows") == 0) {
+        float32_code_add_rows(code, index);
     } else {
         assert(strcmp(entry, "float32_adam") == 0);
         float32_code_adam(code, index);
@@ -1628,6 +1689,37 @@ static bool float32_card_holds_rows(struct card_memory memory, size_t rows, size
 {
     return memory.address % sizeof(float) == 0 &&
            rows <= memory.bytes / sizeof(float) / length;
+}
+
+bool float32_card_add_at(struct card *card, struct card_memory floats, struct card_memory at,
+                         size_t rows, size_t length, float value)
+{
+    uint32_t bits;
+
+    memcpy(&bits, &value, sizeof bits);
+    const uint64_t given[] = {rows, floats.address, at.address, length, bits};
+
+    assert(length >= 1 && float32_card_holds_rows(floats, rows, length));
+    assert(at.address % sizeof(uint32_t) == 0 && rows <= at.bytes / sizeof(uint32_t));
+    assert(float32_card_apart_from(floats, rows * length, at, rows));
+    return float32_card_start(card, "float32_add_at", given, 5);
+}
+
+bool float32_card_add_rows(struct card *card, struct card_memory sums, struct card_memory values,
+                           struct card_memory order, struct card_memory starts, size_t rows,
+                           size_t length, size_t added)
+{
+    const uint64_t given[] = {rows * length, sums.address, values.address, order.address,
+                              starts.address, length};
+
+    assert(length >= 1 && float32_card_holds_rows(sums, rows, length) &&
+           float32_card_holds_rows(values, added, length));
+    assert(order.address % sizeof(uint32_t) == 0 && added <= order.bytes / sizeof(uint32_t));
+    assert(starts.address % sizeof(uint32_t) == 0 && rows < starts.bytes / sizeof(uint32_t));
+    assert(float32_card_apart_from(sums, rows * length, values, added * length) &&
+           float32_card_apart_from(sums, rows * length, order, added) &&
+           float32_card_apart_from(sums, rows * length, starts, rows + 1));
+    return float32_card_start(card, "float32_add_rows", given, 6);
 }
 
 bool float32_card_norm(struct card *card, struct card_memory normed, struct card_memory scales,

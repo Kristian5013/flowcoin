@@ -81,6 +81,9 @@ NAMES = pairs(
     ("told_low", "told_high"),
     ("shares", "scores"),
     ("float32_card_shift", "float32_card_turn_shift"),
+    ("order", "starts"),
+    ("row", "column"),
+    ("now", "end"),
 )
 NAMES.update({
     "CARD_BOOL": ["CARD_WORD"],
@@ -131,6 +134,11 @@ NAMES.update({
     "near": ["some"],
     "CARD_OP_U_MOD": ["CARD_OP_U_DIV"],
     "CARD_OP_BITWISE_XOR": ["CARD_OP_BITWISE_OR"],
+    "added": ["rows"],
+    "within": ["index"],
+    "place": ["index"],
+    "which": ["now"],
+    "next": ["row"],
 })
 
 EQUIVALENT = [

@@ -269,6 +269,48 @@ void check_unfenced(uint8_t *memory, size_t len)
     assert(unmapped == 0);
 }
 
+struct check_piece check_piece(size_t bytes, bool before)
+{
+    struct check_piece piece = {0};
+
+    if (bytes != 0) {
+        piece.memory = check_fenced(bytes, &piece.len);
+        piece.at = before ? piece.memory : piece.memory + piece.len - bytes;
+    }
+    return piece;
+}
+
+void check_piece_free(struct check_piece *piece)
+{
+    if (piece->memory != nullptr) {
+        check_unfenced(piece->memory, piece->len);
+    }
+    *piece = (struct check_piece){0};
+}
+
+bool check_card_here(struct card *card)
+{
+    struct card_memory memory;
+    uint8_t written[64];
+    uint8_t found[64];
+
+    if (card->kind != CARD_SPIRV || !card_allocate(card, &memory, sizeof written)) {
+        return false;
+    }
+    bool here = true;
+
+    for (size_t round = 0; round < 2 && here; round++) {
+        for (size_t i = 0; i < sizeof written; i++) {
+            written[i] = (uint8_t)(151 * i + 89 * round + 7);
+        }
+        here = card_write(card, memory, written, sizeof written) && card_wait(card) &&
+               check_peek(found, (uintptr_t)memory.address, sizeof found) &&
+               memcmp(found, written, sizeof written) == 0;
+    }
+    card_free(card, memory);
+    return here;
+}
+
 bool check_peek(uint8_t *to, uintptr_t address, size_t len)
 {
     int ends[2];

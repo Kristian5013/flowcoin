@@ -74,6 +74,26 @@ void check_unfenced(uint8_t *memory, size_t len);
 // for the bytes, and it refuses.
 bool check_peek(uint8_t *to, uintptr_t address, size_t len);
 
+// A piece of `bytes` bytes in memory that check_fenced() gave: up against
+// the pages behind it that may not be touched, or with `before` against
+// those before it. A piece of no bytes is no memory, and lies nowhere.
+struct check_piece {
+    uint8_t *at;
+    uint8_t *memory;
+    size_t len;
+};
+
+struct check_piece check_piece(size_t bytes, bool before);
+void check_piece_free(struct check_piece *piece);
+
+// Whether the memory of a card is memory of this process: a piece lies
+// here at its address, with its bytes, whatever is written to it. It does
+// where the programs are computed on the processor, and there a program
+// that reads or writes beside a piece of the tests between such pages ends
+// them.
+struct card;
+bool check_card_here(struct card *card);
+
 // The number of graphics cards that the tests work with, which are the
 // first so many of card.h. It is the number that the machine has, unless
 // FLOWCOIN_CARDS in the environment gives one. That says how many the

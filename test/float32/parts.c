@@ -42,6 +42,8 @@
 #define float32_card_turn float32_parts_card_turn
 #define float32_card_softmax float32_parts_card_softmax
 #define float32_card_softmax_back float32_parts_card_softmax_back
+#define float32_card_add_at float32_parts_card_add_at
+#define float32_card_add_rows float32_parts_card_add_rows
 #define card_run float32_parts_card_run
 
 #include "engine/float32.c"
@@ -1087,6 +1089,12 @@ static void test_card_entries(void)
         {"float32_softmax_back", 458, 8, 2885,
          "7ac196454019ae369b4362fd52d0d04c07a2cdef641206666af676e975cdd757", 14163,
          "da1bdaf9076b7be4b15e6a911dc2bc81be37e83b2f5a05e35a802fa66e92f04e"},
+        {"float32_add_at", 125, 5, 1022,
+         "237641d08a101d1a2a5ed24682b56bd8ab121aa12fac7786af46eb80dc7fcc98", 3979,
+         "842f12150f474d96c78e9d6430686c966207215dded3bc80a28557840205865e"},
+        {"float32_add_rows", 145, 6, 1175,
+         "3f35bf6660d363e3bdec1c8f515b3c4d2c18fc5477197a89d5534989d96853a0", 4513,
+         "bc5d6f7622d966144a576b0073e033cf7de99847290fcfbf38ed29034bea5047"},
     };
     static uint32_t words[CARD_SPIRV_WORDS];
     static char text[CARD_PTX_BYTES];
@@ -1146,7 +1154,10 @@ static void test_card_built(void)
         {{"float32_square_back", 128}, false},  {{"float32_adam", 128}, false},
         {{"float32_norm", 128}, false},         {{"float32_norm_back", 128}, false},
         {{"float32_turn", 128}, false},         {{"float32_softmax", 128}, false},
-        {{"float32_softmax_back", 128}, false}, {{"float32_add", 127}, true},
+        {{"float32_softmax_back", 128}, false}, {{"float32_add_at", 128}, false},
+        {{"float32_add_rows", 128}, false},     {{"float32_add_at", 64}, true},
+        {{"float32_add_rows", 129}, true},      {{"float32_add_a", 128}, true},
+        {{"float32_add_row", 128}, true},       {{"float32_add", 127}, true},
         {{"float32_add", 129}, true},           {{"float32_adam", 64}, true},
         {{"float32_adam", 256}, true},          {{"float32_norm", 64}, true},
         {{"float32_norm_back", 129}, true},     {{"float32_turn", 64}, true},
@@ -1414,6 +1425,70 @@ static void test_card_shares_asked(void)
     }
 }
 
+// What the functions for one float of every row and for sums of rows ask
+// of a card: one run of the entry in blocks of 128 threads, as many as
+// have a thread for every row, or for every float of every sum, with that
+// number first, the addresses of the arrays in the order in which the
+// function takes them, the length of a row, and for the first of the two
+// the bits of the number last, after the length. The function returns
+// what the card answers. For no rows it asks nothing, and returns whether
+// the card is good.
+static void test_card_places_asked(void)
+{
+    static const size_t shapes[][2] = {{1, 1},   {127, 1}, {128, 1}, {129, 1}, {3, 64},
+                                       {2, 65},  {1000, 77}, {0, 5},   {7, 1000}};
+    struct card card = {.kind = CARD_SPIRV, .threads = CARD_THREADS};
+
+    for (int function = 0; function < 2; function++) {
+        for (size_t s = 0; s < COUNT(shapes); s++) {
+            const size_t rows = shapes[s][0];
+            const size_t length = shapes[s][1];
+            const size_t added = 3 * s + 1;
+            const struct card_memory of[4] = {
+                {UINT64_C(0x1235) << 40, rows * length * sizeof(float)},
+                {UINT64_C(0x1236) << 40, function == 0 ? rows * 4 : added * length * 4},
+                {UINT64_C(0x1237) << 40, added * 4},
+                {UINT64_C(0x1238) << 40, (rows + 1) * 4},
+            };
+            const size_t threads = function == 0 ? rows : rows * length;
+
+            for (int answer = 0; answer < 2; answer++) {
+                const uint64_t expected[2][6] = {
+                    {rows, of[0].address, of[1].address, length, 0xc0490fdb},
+                    {rows * length, of[0].address, of[1].address, of[2].address, of[3].address,
+                     length},
+                };
+                const size_t parameters = function == 0 ? 5 : 6;
+                bool answered;
+
+                memset(&asked, 0, sizeof asked);
+                asked.answer = answer != 0;
+                card.failure = rows == 0 && answer == 0 ? 7 : 0;
+                if (function == 0) {
+                    answered = float32_card_add_at(&card, of[0], of[1], rows, length,
+                                                   float_of(0xc0490fdb));
+                } else {
+                    answered = float32_card_add_rows(&card, of[0], of[1], of[2], of[3], rows,
+                                                     length, added);
+                }
+                CHECK(answered == (answer != 0));
+                if (rows == 0) {
+                    CHECK(asked.calls == 0);
+                    continue;
+                }
+                CHECK(asked.calls == 1 && asked.card == &card &&
+                      asked.program == &float32_card_program &&
+                      strcmp(asked.entry, function == 0 ? "float32_add_at"
+                                                        : "float32_add_rows") == 0);
+                CHECK(asked.blocks == (threads + 127) / 128 && asked.threads == 128);
+                CHECK(asked.count == parameters &&
+                      memcmp(asked.parameters, expected[function],
+                             parameters * sizeof expected[0][0]) == 0);
+            }
+        }
+    }
+}
+
 void test_float32_parts(void)
 {
     test_tables();
@@ -1436,4 +1511,5 @@ void test_float32_parts(void)
     test_card_asked();
     test_card_rows_asked();
     test_card_shares_asked();
+    test_card_places_asked();
 }

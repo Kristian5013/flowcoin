@@ -39,6 +39,28 @@
                                             struct card_memory values,
                                             struct card_memory gradients, size_t count);
 
+// float32_add() of one float of every row with a number, where the float
+// lies: of each of `rows` rows of `length` floats the one whose place in
+// the row `at` has, a number of 32 bits below `length` for each row, the
+// lowest byte first, at an address that is a multiple of four. So what a
+// model said of the token that follows becomes the gradient of that.
+[[nodiscard]] bool float32_card_add_at(struct card *card, struct card_memory floats,
+                                       struct card_memory at, size_t rows, size_t length,
+                                       float value);
+
+// Writes `rows` sums of rows of `length` floats: each begins as nothing,
+// and the rows of `values` that are its own are added to it one after
+// another by float32_add(), the row to the sum. `values` has `added` rows,
+// and `order` the numbers of the rows that are added, `added` numbers of
+// 32 bits below that, those of one sum after those of another; `starts`
+// has for each sum where its numbers begin there, and one number more at
+// the end, which is `added`. So the gradients of the places of a text come
+// to those of its tokens. The sums overlap none of the other arrays.
+[[nodiscard]] bool float32_card_add_rows(struct card *card, struct card_memory sums,
+                                         struct card_memory values, struct card_memory order,
+                                         struct card_memory starts, size_t rows, size_t length,
+                                         size_t added);
+
 // float32_norm() for `rows` vectors of `length` floats, one after
 // another: `normed` and `values` are pieces for the floats of all of them,
 // and `scales` is one for a float of every vector, or a piece of no bytes

@@ -2870,6 +2870,139 @@ static void test_card_shared(struct card *card)
     }
 }
 
+// Numbers of 32 bits on a card, as a function takes the places of floats
+// and the order of rows: `count` of them, the lowest byte of each first.
+static bool put_numbers(struct card *card, struct card_memory *on, const uint32_t *numbers,
+                        size_t count)
+{
+    static uint8_t bytes[4 * FLOATS_MAX];
+
+    assert(count <= FLOATS_MAX);
+    for (size_t i = 0; i < count; i++) {
+        store32_le(bytes + 4 * i, numbers[i]);
+    }
+    // A piece of no bytes is no place for a function to read from.
+    return card_allocate(card, on, 4 * count + 4) && card_write(card, *on, bytes, 4 * count);
+}
+
+static uint32_t places[FLOATS_MAX];
+static uint32_t order[FLOATS_MAX];
+static uint32_t starts[FLOATS_MAX + 1];
+
+// A number added to one float of every row on a card: what float32_add()
+// makes of that float and the number, and every other float as it was.
+static void test_card_added_at(struct card *card)
+{
+    static const size_t shapes[][2] = {
+        {1, 1},   {2, 1},     {127, 3},  {128, 64},  {129, 64}, {65, 1000},
+        {1000, 65}, {3, 20000}, {65536, 1}, {0, 64},
+    };
+    static const uint32_t numbers[] = {0xbf800000, ONE, 0, 0x3eaaaaab, SIGN | LARGEST, 0x7fc00000};
+
+    for (size_t s = 0; s < COUNT(shapes); s++) {
+        const size_t rows = shapes[s][0];
+        const size_t length = shapes[s][1];
+        const size_t count = rows * length;
+        const float number = float_of(numbers[s % COUNT(numbers)]);
+        struct on_card on_floats;
+        struct card_memory on_places;
+
+        // Floats around one, where one less changes every bit of a float,
+        // and anywhere.
+        draw_floats(inputs, count, (uint8_t)(40 + s), s % 2 == 0 ? 120 : 1, s % 2 == 0 ? 14 : 254,
+                    s % 3 == 0 ? 16 : 0);
+        draw_floats(others, rows, (uint8_t)(140 + s), 1, 254, 0);
+        memcpy(outputs, inputs, count * sizeof(float));
+        for (size_t row = 0; row < rows; row++) {
+            // The first float of a row, the last, and any between them.
+            places[row] = row % 3 == 0   ? 0
+                          : row % 3 == 1 ? (uint32_t)(length - 1)
+                                         : (uint32_t)(bits_of(others[row]) % length);
+            float32_add(&outputs[row * length + places[row]],
+                        &outputs[row * length + places[row]], &number, 1);
+        }
+        if (!put(card, &on_floats, inputs, count) || !put_numbers(card, &on_places, places, rows)) {
+            CHECK(false);
+            return;
+        }
+        CHECK(float32_card_add_at(card, on_floats.floats, on_places, rows, length, number));
+        CHECK(fetch(card, again, &on_floats) && same(again, outputs, count));
+        card_free(card, on_places);
+        card_free(card, on_floats.all);
+        CHECK(card->failure == 0);
+    }
+}
+
+// Sums of rows on a card: each is what float32_add() makes of nothing and
+// its rows, added one after another in the order that is given, which no
+// other order gives where the floats lie far apart.
+static void test_card_rows_added(struct card *card)
+{
+    static const size_t shapes[][3] = {
+        // The sums, the length of a row, and the rows that are added.
+        {1, 1, 0},   {1, 64, 1},   {5, 64, 40},  {300, 7, 1000}, {64, 256, 200},
+        {1000, 3, 0}, {2, 128, 500}, {129, 127, 300}, {1, 1, 4000},  {3, 1024, 60},
+    };
+
+    for (size_t s = 0; s < COUNT(shapes); s++) {
+        const size_t rows = shapes[s][0];
+        const size_t length = shapes[s][1];
+        const size_t added = shapes[s][2];
+        struct on_card on_values;
+        struct on_card on_sums;
+        struct card_memory on_order;
+        struct card_memory on_starts;
+
+        // Floats whose exponents lie up to 40 apart: the sum of three of
+        // them is another float for another order.
+        draw_floats(inputs, added * length, (uint8_t)(70 + s), s % 2 == 0 ? 100 : 1,
+                    s % 2 == 0 ? 40 : 254, s % 3 == 0 ? 16 : 0);
+        draw_floats(others, added, (uint8_t)(170 + s), 1, 254, 0);
+        // Each row is one of some sum; the rows of a sum keep their order
+        // among all rows, turned round for every second sum.
+        memset(starts, 0, (rows + 1) * sizeof starts[0]);
+        for (size_t row = 0; row < added; row++) {
+            starts[1 + bits_of(others[row]) % rows]++;
+        }
+        for (size_t sum = 0; sum < rows; sum++) {
+            starts[sum + 1] += starts[sum];
+        }
+        for (size_t row = 0; row < added; row++) {
+            const size_t sum = bits_of(others[row]) % rows;
+
+            order[starts[sum]++] = (uint32_t)(sum % 2 == 0 ? row : added - 1 - row);
+        }
+        for (size_t sum = rows; sum > 0; sum--) {
+            starts[sum] = starts[sum - 1];
+        }
+        starts[0] = 0;
+        for (size_t sum = 0; sum < rows; sum++) {
+            float *const to = outputs + sum * length;
+
+            memset(to, 0, length * sizeof(float));
+            for (size_t at = starts[sum]; at < starts[sum + 1]; at++) {
+                float32_add(to, to, inputs + order[at] * length, length);
+            }
+        }
+        if (!put(card, &on_values, inputs, added * length) ||
+            !put(card, &on_sums, nullptr, rows * length) ||
+            !put_numbers(card, &on_order, order, added) ||
+            !put_numbers(card, &on_starts, starts, rows + 1)) {
+            CHECK(false);
+            return;
+        }
+        CHECK(float32_card_add_rows(card, on_sums.floats, on_values.floats, on_order, on_starts,
+                                    rows, length, added));
+        CHECK(fetch(card, again, &on_sums) && same(again, outputs, rows * length));
+        CHECK(fetch(card, again, &on_values) && same(again, inputs, added * length));
+        card_free(card, on_starts);
+        card_free(card, on_order);
+        card_free(card, on_sums.all);
+        card_free(card, on_values.all);
+        CHECK(card->failure == 0);
+    }
+}
+
 // The longest row on a card, as on the processor above: scores that are
 // all the same share alike, 2^-24 each, and the way back with the largest
 // sum of products that a row has room for. Only a card that gives a piece
@@ -2917,14 +3050,148 @@ static void test_card_longest(struct card *card)
     CHECK(card->failure == 0);
 }
 
+// The same array as rows of 1024 floats, for the functions that are given
+// numbers of 32 bits: a number added to one float of every row, of which
+// the first rows are read back and the last; sums of rows, of which the
+// first and the last have rows of a few that are added, and those between
+// them none; and with `turned`, where a second piece is as large, each sum
+// the one row that stands as far from the end as the sum does from the
+// start, so that the first sums are of the rows that lie farthest and the
+// last sums are written farthest.
+static void card_far_added(struct card *card, struct card_memory all, size_t rows, bool turned)
+{
+    enum : size_t { SOME = 4096, LENGTH = 1024, VECTORS = SOME / LENGTH, FEW = 2 * VECTORS };
+    // The rows that the first four sums and the last four are of, one
+    // after another, and how many each of them has.
+    static const uint32_t few[FEW] = {3, 0, 5, 1, 7, 2, 6, 4};
+    static const uint32_t counts[FEW] = {3, 1, 0, 1, 1, 0, 2, 0};
+    const float number = float_of(0xbf800000);
+    const struct card_memory start = card_part(all, 0, SOME * sizeof(float));
+    const struct card_memory end = card_part(all, (rows - VECTORS) * LENGTH * sizeof(float),
+                                             SOME * sizeof(float));
+    const size_t bytes = (rows + 1) * sizeof(uint32_t);
+    uint8_t *const numbers = malloc(bytes);
+    struct card_memory on_numbers = {0};
+    struct card_memory on_order = {0};
+    struct card_memory on_few = {0};
+    struct card_memory other = {0};
+    uint8_t order_bytes[4 * FEW];
+
+    if (numbers == nullptr || !card_allocate(card, &on_numbers, bytes) ||
+        !card_allocate(card, &on_order, bytes) ||
+        !card_allocate(card, &on_few, FEW * LENGTH * sizeof(float))) {
+        CHECK(false);
+        free(numbers);
+        return;
+    }
+    // The place of the float in each row.
+    for (size_t row = 0; row < rows; row++) {
+        store32_le(numbers + 4 * row, (uint32_t)((row * 7919 + 5) % LENGTH));
+    }
+    memcpy(others, inputs, 2 * SOME * sizeof(float));
+    for (size_t i = 0; i < VECTORS; i++) {
+        float *const first = &others[i * LENGTH + (i * 7919 + 5) % LENGTH];
+        float *const last = &others[SOME + i * LENGTH +
+                                    ((rows - VECTORS + i) * 7919 + 5) % LENGTH];
+
+        float32_add(first, first, &number, 1);
+        float32_add(last, last, &number, 1);
+    }
+    CHECK(card_write(card, start, inputs, SOME * sizeof(float)));
+    CHECK(card_write(card, end, inputs + SOME, SOME * sizeof(float)));
+    CHECK(card_write(card, on_numbers, numbers, rows * sizeof(uint32_t)));
+    CHECK(float32_card_add_at(card, all, on_numbers, rows, LENGTH, number));
+    CHECK(card_read(card, again, start, SOME * sizeof(float)));
+    CHECK(same(again, others, SOME));
+    CHECK(card_read(card, again, end, SOME * sizeof(float)));
+    CHECK(same(again, others + SOME, SOME));
+
+    // The sums of a few rows, which are the floats that were drawn: where
+    // the rows of each sum begin among the eight that are added.
+    uint32_t begins = 0;
+
+    for (size_t row = 0; row <= rows; row++) {
+        store32_le(numbers + 4 * row, begins);
+        if (row < VECTORS) {
+            begins += counts[row];
+        } else if (row >= rows - VECTORS && row < rows) {
+            begins += counts[row + FEW - rows];
+        }
+    }
+    CHECK(begins == FEW);
+    for (size_t i = 0; i < FEW; i++) {
+        store32_le(order_bytes + 4 * i, few[i]);
+    }
+    memset(others, 0, 2 * SOME * sizeof(float));
+    for (size_t sum = 0, at = 0; sum < FEW; sum++) {
+        for (size_t i = 0; i < counts[sum]; i++, at++) {
+            float32_add(others + sum * LENGTH, others + sum * LENGTH, inputs + few[at] * LENGTH,
+                        LENGTH);
+        }
+    }
+    CHECK(card_write(card, on_few, inputs, FEW * LENGTH * sizeof(float)));
+    CHECK(card_write(card, on_numbers, numbers, bytes));
+    CHECK(card_write(card, on_order, order_bytes, sizeof order_bytes));
+    CHECK(float32_card_add_rows(card, all, on_few, on_order, on_numbers, rows, LENGTH, FEW));
+    CHECK(card_read(card, again, start, SOME * sizeof(float)));
+    CHECK(same(again, others, SOME));
+    CHECK(card_read(card, again, end, SOME * sizeof(float)));
+    CHECK(same(again, others + SOME, SOME));
+    // A sum between them is of no rows.
+    CHECK(card_read(card, again, card_part(all, rows / 2 * LENGTH * sizeof(float),
+                                           LENGTH * sizeof(float)),
+                    LENGTH * sizeof(float)));
+    CHECK(all_bytes((const uint8_t *)(const void *)again, LENGTH * sizeof(float), 0));
+
+    // Each sum of the one row that mirrors it.
+    if (turned && card_allocate(card, &other, rows * LENGTH * sizeof(float))) {
+        for (size_t row = 0; row <= rows; row++) {
+            store32_le(numbers + 4 * row, (uint32_t)row);
+        }
+        CHECK(card_write(card, on_numbers, numbers, bytes));
+        for (size_t row = 0; row < rows; row++) {
+            store32_le(numbers + 4 * row, (uint32_t)(rows - 1 - row));
+        }
+        CHECK(card_write(card, on_order, numbers, rows * sizeof(uint32_t)));
+        // What nothing and a row add up to: the row, but for its zeros
+        // below nothing.
+        memset(others, 0, 2 * SOME * sizeof(float));
+        for (size_t i = 0; i < VECTORS; i++) {
+            float32_add(others + i * LENGTH, others + i * LENGTH,
+                        inputs + SOME + (VECTORS - 1 - i) * LENGTH, LENGTH);
+            float32_add(others + SOME + i * LENGTH, others + SOME + i * LENGTH,
+                        inputs + (VECTORS - 1 - i) * LENGTH, LENGTH);
+        }
+        CHECK(card_write(card, start, inputs, SOME * sizeof(float)));
+        CHECK(card_write(card, end, inputs + SOME, SOME * sizeof(float)));
+        CHECK(float32_card_add_rows(card, other, all, on_order, on_numbers, rows, LENGTH, rows));
+        CHECK(card_read(card, again, card_part(other, 0, SOME * sizeof(float)),
+                        SOME * sizeof(float)));
+        CHECK(same(again, others, SOME));
+        CHECK(card_read(card, again,
+                        card_part(other, (rows - VECTORS) * LENGTH * sizeof(float),
+                                  SOME * sizeof(float)),
+                        SOME * sizeof(float)));
+        CHECK(same(again, others + SOME, SOME));
+        card_free(card, other);
+    }
+    card_free(card, on_few);
+    card_free(card, on_order);
+    card_free(card, on_numbers);
+    free(numbers);
+    CHECK(card->failure == 0);
+}
+
 // Floats that lie more than 4 GiB after the first of their array, and
 // more than 2^32 floats after it: squared where they lie, they and the
 // first floats of the array are what the processor makes of them, and so
 // they are as vectors of 1024 floats that are normed where they lie, and
 // with what comes back to them written there; and so again as vectors
 // that are turned where they lie, as rows of scores whose shares are
-// written there, and with what comes back to those. Only a card that gives
-// a piece that large shows it.
+// written there, and with what comes back to those; as rows of which one
+// float each has a number added; and as sums of rows, of a few rows and of
+// rows that lie as far themselves. Only a card that gives a piece that
+// large shows it.
 static void test_card_far(struct card *card)
 {
     enum : size_t { SOME = 4096, LENGTH = 1024, VECTORS = SOME / LENGTH };
@@ -3020,8 +3287,160 @@ static void test_card_far(struct card *card)
         CHECK(same(again, others, SOME));
         CHECK(card_read(card, again, end, SOME * sizeof(float)));
         CHECK(same(again, others + SOME, SOME));
+        card_far_added(card, all, rows, c == 0);
         card_free(card, all);
         CHECK(card->failure == 0);
+    }
+}
+
+// A piece for floats, or for numbers of 32 bits, between pages that may
+// not be touched, as a piece of a card whose memory is memory of this
+// process; and whether such a piece holds these floats.
+static struct card_memory fenced_floats(struct check_piece *piece, size_t count, bool before)
+{
+    *piece = check_piece(count * sizeof(float), before);
+    return (struct card_memory){(uintptr_t)piece->at, count * sizeof(float)};
+}
+
+static bool fenced_holds(const struct check_piece *piece, const float *values, size_t count)
+{
+    return memcmp(piece->at, values, count * sizeof(float)) == 0;
+}
+
+// Every function for a card, with each of its arrays between pages that
+// may not be touched, up against those behind it or with `before` against
+// those before it: what it writes is what the processor writes, and it
+// touches nothing else.
+static void card_fenced(struct card *card, size_t rows, size_t length, bool before)
+{
+    enum : size_t { A, B, OUT, MORE, SCALES, NUMBERS, STARTS, PIECES };
+    const size_t count = rows * length;
+    const size_t bytes = count * sizeof(float);
+    const float number = float_of(0xbf800000);
+    struct check_piece pieces[PIECES];
+    const struct card_memory a = fenced_floats(&pieces[A], count, before);
+    const struct card_memory b = fenced_floats(&pieces[B], count, before);
+    const struct card_memory out = fenced_floats(&pieces[OUT], count, before);
+    const struct card_memory more = fenced_floats(&pieces[MORE], count, before);
+    const struct card_memory of_scales = fenced_floats(&pieces[SCALES], rows, before);
+    const struct card_memory numbers = fenced_floats(&pieces[NUMBERS], rows, before);
+    const struct card_memory of_starts = fenced_floats(&pieces[STARTS], rows + 1, before);
+
+    assert(count >= 1 && count <= FLOATS_MAX);
+    draw_floats(inputs, count, (uint8_t)(200 + rows % 50), 118, 12, 16);
+    draw_floats(others, count, (uint8_t)(201 + length % 50), 118, 12, 16);
+    memcpy(pieces[A].at, inputs, bytes);
+    memcpy(pieces[B].at, others, bytes);
+
+    // The floats of a layer.
+    float32_add(outputs, inputs, others, count);
+    CHECK(float32_card_add(card, out, a, b, count) && card_wait(card));
+    CHECK(fenced_holds(&pieces[OUT], outputs, count));
+    float32_square(outputs, inputs, count);
+    CHECK(float32_card_square(card, out, a, count) && card_wait(card));
+    CHECK(fenced_holds(&pieces[OUT], outputs, count));
+    float32_square_back(outputs, inputs, others, count);
+    CHECK(float32_card_square_back(card, out, a, b, count) && card_wait(card));
+    CHECK(fenced_holds(&pieces[OUT], outputs, count));
+
+    // Its vectors: the norm with scales and without, and its way back.
+    float32_norm(outputs, scales, inputs, rows, length);
+    CHECK(float32_card_norm(card, out, of_scales, a, rows, length) && card_wait(card));
+    CHECK(fenced_holds(&pieces[OUT], outputs, count) &&
+          fenced_holds(&pieces[SCALES], scales, rows));
+    CHECK(float32_card_norm(card, more, (struct card_memory){0}, a, rows, length) &&
+          card_wait(card));
+    CHECK(fenced_holds(&pieces[MORE], outputs, count));
+    float32_norm_back(backs, outputs, scales, others, rows, length);
+    CHECK(float32_card_norm_back(card, more, out, of_scales, b, rows, length) &&
+          card_wait(card));
+    CHECK(fenced_holds(&pieces[MORE], backs, count));
+    if (length % FLOAT32_HEAD == 0) {
+        for (size_t back = 0; back < 2; back++) {
+            float32_turn(outputs, inputs, rows, length, 5, 3, back != 0);
+            CHECK(float32_card_turn(card, out, a, rows, length, 5, 3, back != 0) &&
+                  card_wait(card));
+            CHECK(fenced_holds(&pieces[OUT], outputs, count));
+        }
+    }
+
+    // Rows of scores, all of each and its first alone, and their way back.
+    for (size_t causal = 0; causal < 2; causal++) {
+        float32_softmax(outputs, inputs, rows, length, -3, causal != 0);
+        CHECK(float32_card_softmax(card, out, a, rows, length, -3, causal != 0) &&
+              card_wait(card));
+        CHECK(fenced_holds(&pieces[OUT], outputs, count));
+        float32_softmax_back(backs, outputs, others, rows, length, -3, causal != 0);
+        CHECK(float32_card_softmax_back(card, more, out, b, rows, length, -3, causal != 0) &&
+              card_wait(card));
+        CHECK(fenced_holds(&pieces[MORE], backs, count));
+    }
+
+    // A number added to one float of every row, where the floats lie.
+    memcpy(outputs, inputs, bytes);
+    memcpy(pieces[OUT].at, inputs, bytes);
+    for (size_t row = 0; row < rows; row++) {
+        const size_t at = row * length + (row * 7919 + 5) % length;
+
+        store32_le(pieces[NUMBERS].at + 4 * row, (uint32_t)((row * 7919 + 5) % length));
+        float32_add(&outputs[at], &outputs[at], &number, 1);
+    }
+    CHECK(float32_card_add_at(card, out, numbers, rows, length, number) && card_wait(card));
+    CHECK(fenced_holds(&pieces[OUT], outputs, count));
+
+    // Sums of rows: each of the one row that mirrors it.
+    memset(outputs, 0, bytes);
+    for (size_t row = 0; row < rows; row++) {
+        store32_le(pieces[NUMBERS].at + 4 * row, (uint32_t)(rows - 1 - row));
+        store32_le(pieces[STARTS].at + 4 * row, (uint32_t)row);
+        float32_add(outputs + row * length, outputs + row * length,
+                    inputs + (rows - 1 - row) * length, length);
+    }
+    store32_le(pieces[STARTS].at + 4 * rows, (uint32_t)rows);
+    CHECK(float32_card_add_rows(card, out, a, numbers, of_starts, rows, length, rows) &&
+          card_wait(card));
+    CHECK(fenced_holds(&pieces[OUT], outputs, count));
+
+    // The step: the weights and the two means are written where they lie.
+    float32_square(backs, others, count);
+    memcpy(outputs, inputs, bytes);
+    memcpy(again, others, bytes);
+    memcpy(pieces[OUT].at, inputs, bytes);
+    memcpy(pieces[MORE].at, others, bytes);
+    memcpy(pieces[B].at, backs, bytes);
+    float32_adam(outputs, again, backs, inputs, count, float_of(0x3a83126f), float_of(0x3dcccccd),
+                 float_of(0x3a83126f), float_of(0x322bcc77));
+    CHECK(float32_card_adam(card, out, more, b, a, count, float_of(0x3a83126f),
+                            float_of(0x3dcccccd), float_of(0x3a83126f), float_of(0x322bcc77)) &&
+          card_wait(card));
+    CHECK(fenced_holds(&pieces[OUT], outputs, count) && fenced_holds(&pieces[MORE], again, count) &&
+          fenced_holds(&pieces[B], backs, count));
+    // What was only read is as it was.
+    CHECK(fenced_holds(&pieces[A], inputs, count));
+    for (size_t i = 0; i < PIECES; i++) {
+        check_piece_free(&pieces[i]);
+    }
+    CHECK(card->failure == 0);
+}
+
+// The functions for a card read nothing but their arrays and write nothing
+// but what they are to. No result tells whether they do, and a card need
+// not fail over a read behind a piece (card.h). But where the memory of
+// the card is memory of this process, a program that touches memory that
+// the process may not touch ends it. So there the arrays of every function
+// lie between such pages: in fewer floats than a block has threads and in
+// more, in rows of the lengths around which the threads of a block are
+// shared out another way, and in vectors that are turned.
+static void test_card_fenced(struct card *card)
+{
+    static const size_t shapes[][2] = {
+        {1, 1},    {127, 1},  {130, 3},  {3, 64},   {5, 100},  {9, 192},
+        {17, 320}, {4, 512},  {2, 1025}, {1, 4097}, {3, 4160},
+    };
+
+    for (size_t s = 0; s < COUNT(shapes); s++) {
+        card_fenced(card, shapes[s][0], shapes[s][1], false);
+        card_fenced(card, shapes[s][0], shapes[s][1], true);
     }
 }
 
@@ -3434,6 +3853,120 @@ static void test_card_shares_refused(void)
     }
 }
 
+// The calls for a number added to one float of every row, and for sums of
+// rows, made as those above: the floats, where the float of a row stands
+// or the rows in their order, where those of a sum begin, and the rows
+// that are added.
+struct card_places_call {
+    int function;
+    struct card_memory arrays[4];
+    size_t rows;
+    size_t length;
+    size_t added;
+};
+
+static void run_card_places(void *argument)
+{
+    const struct card_places_call *const call = argument;
+    const struct card_memory *const of = call->arrays;
+    struct card card = {.kind = CARD_PTX, .threads = CARD_THREADS, .failure = 1};
+    bool started;
+
+    if (call->function == 0) {
+        started = float32_card_add_at(&card, of[0], of[1], call->rows, call->length, 1);
+    } else {
+        started = float32_card_add_rows(&card, of[0], of[1], of[2], of[3], call->rows,
+                                        call->length, call->added);
+    }
+    if (started) {
+        abort();
+    }
+}
+
+// A row has a float at least. Every array has room for what it holds, at
+// a multiple of four: the floats of all rows, a place for every row, the
+// rows that are added and a number for each, and a start for every sum
+// with one more. What is written overlaps nothing that is read with it.
+static void test_card_places_refused(void)
+{
+    enum : size_t { ROWS = 5, LENGTH = 20, ADDED = 7 };
+    // What each array of each function holds, in bytes.
+    static const size_t bytes[2][4] = {
+        {ROWS * LENGTH * 4, ROWS * 4, 0, 0},
+        {ROWS * LENGTH * 4, ADDED * LENGTH * 4, ADDED * 4, (ROWS + 1) * 4},
+    };
+    static const size_t arrays[2] = {2, 4};
+
+    for (int function = 0; function < 2; function++) {
+        struct card_places_call good = {.function = function, .rows = ROWS, .length = LENGTH,
+                                        .added = ADDED};
+
+        for (size_t i = 0; i < arrays[function]; i++) {
+            good.arrays[i] = (struct card_memory){4096 + 4000 * i, bytes[function][i]};
+        }
+        struct card_places_call call = good;
+
+        CHECK(!check_aborts(run_card_places, &call));
+        call.rows = 0;
+        CHECK(!check_aborts(run_card_places, &call));
+        call = good;
+        call.length = 0;
+        CHECK(check_aborts(run_card_places, &call));
+        for (size_t i = 0; i < arrays[function]; i++) {
+            // An array one byte short, and one that is not at a multiple
+            // of four.
+            call = good;
+            call.arrays[i].bytes += 3;
+            CHECK(!check_aborts(run_card_places, &call));
+            call.arrays[i].bytes = bytes[function][i] - 1;
+            CHECK(check_aborts(run_card_places, &call));
+            for (uint64_t off = 1; off < 4; off++) {
+                call = good;
+                call.arrays[i].address += off;
+                CHECK(check_aborts(run_card_places, &call));
+            }
+            // What is written by a number within another array at either
+            // end, and against it.
+            if (i == 0) {
+                continue;
+            }
+            call = good;
+            call.arrays[i].address = good.arrays[0].address + bytes[function][0] - 4;
+            CHECK(check_aborts(run_card_places, &call));
+            call.arrays[i].address = good.arrays[0].address - bytes[function][i] + 4;
+            CHECK(check_aborts(run_card_places, &call));
+            call.arrays[i].address = good.arrays[0].address + bytes[function][0];
+            CHECK(!check_aborts(run_card_places, &call));
+            call.arrays[i].address = good.arrays[0].address - bytes[function][i];
+            CHECK(!check_aborts(run_card_places, &call));
+        }
+    }
+    // One row more than its places, or than the starts of the sums; one
+    // more row that is added than the rows or than their numbers.
+    struct card_places_call call = {.function = 0, .rows = ROWS + 1, .length = LENGTH};
+
+    call.arrays[0] = (struct card_memory){4096, (ROWS + 1) * LENGTH * 4};
+    call.arrays[1] = (struct card_memory){16384, ROWS * 4};
+    CHECK(check_aborts(run_card_places, &call));
+    call.arrays[1].bytes += 4;
+    CHECK(!check_aborts(run_card_places, &call));
+    call = (struct card_places_call){.function = 1, .rows = ROWS + 1, .length = LENGTH,
+                                     .added = ADDED};
+    call.arrays[0] = (struct card_memory){4096, (ROWS + 1) * LENGTH * 4};
+    call.arrays[1] = (struct card_memory){16384, ADDED * LENGTH * 4};
+    call.arrays[2] = (struct card_memory){32768, ADDED * 4};
+    call.arrays[3] = (struct card_memory){65536, (ROWS + 1) * 4};
+    CHECK(check_aborts(run_card_places, &call));
+    call.arrays[3].bytes += 4;
+    CHECK(!check_aborts(run_card_places, &call));
+    call.added = ADDED + 1;
+    CHECK(check_aborts(run_card_places, &call));
+    call.arrays[1].bytes += LENGTH * 4;
+    CHECK(check_aborts(run_card_places, &call));
+    call.arrays[2].bytes += 4;
+    CHECK(!check_aborts(run_card_places, &call));
+}
+
 static void test_cards(void)
 {
     const size_t count = check_cards();
@@ -3441,6 +3974,7 @@ static void test_cards(void)
     test_card_refused();
     test_card_rows_refused();
     test_card_shares_refused();
+    test_card_places_refused();
     if (count == 0) {
         printf("skip float32 on a card: there is none to test with\n");
     }
@@ -3458,8 +3992,13 @@ static void test_cards(void)
         test_card_normed(&card);
         test_card_turned(&card);
         test_card_shared(&card);
+        test_card_added_at(&card);
+        test_card_rows_added(&card);
         test_card_longest(&card);
         test_card_far(&card);
+        if (check_card_here(&card)) {
+            test_card_fenced(&card);
+        }
         CHECK(card.failure == 0);
         card_close(&card);
     }
