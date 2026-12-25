@@ -150,7 +150,7 @@ static void test_headers(void)
     }
     // The numbers of block.h, written here once more.
     CHECK(BLOCK_VERSION == 1 && BLOCK_ID_BYTES == 64 && BLOCK_NONCE_BYTES == 16 &&
-          BLOCK_HEADER_BYTES == 228 && BLOCK_BYTES_MAX == 128000000);
+          BLOCK_HEADER_BYTES == 228 && BLOCK_BYTES_MAX == 4194304);
     CHECK(BLOCK_HALVING == 210000 && BLOCK_COINS == UINT64_C(5000000000));
 }
 
@@ -618,26 +618,28 @@ static void test_coins(void)
 // no bytes for.
 enum : size_t {
     // The most bytes of a block, and those of the transactions that the
-    // largest one is made of: one that creates coins with an output, a
-    // transfer from one key to two, and one whose witness is of any
-    // length.
-    MOST = 128000000,
+    // largest one is made of: one that creates coins with an output, and
+    // transactions of one input and no output, whose witness is a
+    // program and items of 4096 bytes each, but for the last, whose
+    // witness takes the bytes that are left.
+    MOST = 4194304,
     CREATED = TRANSACTION_HEAD_BYTES + TRANSACTION_OUTPUT_BYTES + TRANSACTION_WITNESSED_BYTES,
-    TRANSFER_WITNESS = TRANSACTION_WITNESS_BYTES + SCRIPT_KEY_PROGRAM,
-    TRANSFER = TRANSACTION_HEAD_BYTES + TRANSACTION_INPUT_BYTES + 2 * TRANSACTION_OUTPUT_BYTES +
-               TRANSACTION_WITNESSED_BYTES + TRANSFER_WITNESS + TRANSACTION_SIGNATURE_BYTES,
-    FILLER = TRANSACTION_HEAD_BYTES + TRANSACTION_INPUT_BYTES + TRANSACTION_WITNESSED_BYTES +
-             TRANSACTION_WITNESS_BYTES + SCRIPT_PROGRAM_MAX,
+    SPENT = TRANSACTION_HEAD_BYTES + TRANSACTION_INPUT_BYTES + TRANSACTION_WITNESSED_BYTES +
+            TRANSACTION_WITNESS_BYTES,
+    FILLED = SPENT + 2 * 4096,
+    FILLERS = (MOST - FIRST_AT - CREATED - SPENT) / FILLED,
+    LAST = MOST - FIRST_AT - CREATED - SPENT - FILLERS * FILLED,
+    MOST_COUNT = FILLERS + 2,
 };
 
-static_assert(TRANSFER == 30172 && CREATED == 97);
+static_assert(CREATED == 97 && SPENT == 104 && FILLERS == 505 && LAST == 4391);
 
-// Writes transaction `n` of such a block, of height 9, and returns its
-// length. The last has `given` bytes of items in its witness; the bytes
-// of a program, of items and of a signature are whatever the memory
-// holds.
-static size_t most_write(uint8_t *to, size_t n, size_t transfers, size_t given)
+// Writes transaction `n` of such a block, of height 9, with `witness`
+// bytes of a program and of items, and returns its length. The bytes of
+// a program and of items are whatever the memory holds.
+static size_t most_write(uint8_t *to, size_t n, size_t witness)
 {
+    const size_t program = witness < SCRIPT_PROGRAM_MAX ? witness : SCRIPT_PROGRAM_MAX;
     uint8_t id[TRANSACTION_ID_BYTES];
     uint8_t digest[TRANSACTION_DIGEST_BYTES];
 
@@ -649,21 +651,11 @@ static size_t most_write(uint8_t *to, size_t n, size_t transfers, size_t given)
         transaction_write_output(to, 0, UINT64_C(500000000), digest);
         return CREATED;
     }
-    if (n <= transfers) {
-        transaction_write_head(to, 0, 1, 2, TRANSFER_WITNESS, 1);
-        transaction_write_input(to, 0, id, 0, 0);
-        transaction_write_output(to, 0, 3, digest);
-        transaction_write_output(to, 1, 4, digest);
-        store32_le(transaction_write_witnesses(to), SCRIPT_KEY_PROGRAM);
-        store32_le(transaction_write_witnesses(to) + 4, 0);
-        return TRANSFER;
-    }
-    transaction_write_head(to, 9, 1, 0, (uint32_t)(TRANSACTION_WITNESS_BYTES +
-                                                    SCRIPT_PROGRAM_MAX + given), 0);
+    transaction_write_head(to, 9, 1, 0, (uint32_t)(TRANSACTION_WITNESS_BYTES + witness), 0);
     transaction_write_input(to, 0, id, 7, 0);
-    store32_le(transaction_write_witnesses(to), SCRIPT_PROGRAM_MAX);
-    store32_le(transaction_write_witnesses(to) + 4, (uint32_t)given);
-    return FILLER + given;
+    store32_le(transaction_write_witnesses(to), (uint32_t)program);
+    store32_le(transaction_write_witnesses(to) + 4, (uint32_t)(witness - program));
+    return SPENT + witness;
 }
 
 // Writes the header of a block of height 9 over transactions whose
@@ -693,20 +685,15 @@ static void most_head(uint8_t *bytes, const uint8_t *ids, const uint8_t *wholes,
 // The most bytes that a block has, and a byte more.
 static void test_most(void)
 {
-    const size_t transfers = (MOST - FIRST_AT - CREATED - FILLER) / TRANSFER;
-    const size_t given = MOST - FIRST_AT - CREATED - FILLER - transfers * TRANSFER;
-    const size_t count = transfers + 2;
     struct check_piece piece = check_piece(MOST + 1, false);
-    uint8_t *ids = malloc(count * DIGEST);
-    uint8_t *wholes = malloc(count * DIGEST);
+    uint8_t *ids = malloc(MOST_COUNT * DIGEST);
+    uint8_t *wholes = malloc(MOST_COUNT * DIGEST);
     uint8_t *bytes = piece.at;
     uint8_t *at = bytes + FIRST_AT;
     uint8_t *last = nullptr;
     struct transaction transaction;
     struct block block;
 
-    // The block that a chain is meant to fill: 4242 transfers.
-    CHECK(transfers == 4242 && given + 1 <= SCRIPT_GIVEN_MAX);
     if (ids == nullptr || wholes == nullptr) {
         CHECK(false);
         return;
@@ -714,8 +701,8 @@ static void test_most(void)
     // A block of a byte too many first: the last transaction has a byte
     // more in its witness than fills the block.
     memset(bytes, UNWRITTEN, MOST + 1);
-    for (size_t n = 0; n < count; n++) {
-        const size_t len = most_write(at, n, transfers, given + 1);
+    for (size_t n = 0; n < MOST_COUNT; n++) {
+        const size_t len = most_write(at, n, n + 1 < MOST_COUNT ? 2 * 4096 : LAST + 1);
 
         CHECK(transaction_next(at, len) == len && transaction_read(&transaction, at, len));
         transaction_id(ids + n * DIGEST, &transaction);
@@ -724,21 +711,21 @@ static void test_most(void)
         at += len;
     }
     CHECK(at == bytes + MOST + 1);
-    most_head(bytes, ids, wholes, count);
+    most_head(bytes, ids, wholes, MOST_COUNT);
     CHECK(!reads_at(&block, bytes, MOST + 1));
 
     // The same block with that byte taken away, moved up against the
     // memory that may not be touched: it is one, and nothing else of it
     // was in the way.
-    CHECK(most_write(last, count - 1, transfers, given) == FILLER + given);
+    CHECK(most_write(last, MOST_COUNT - 1, LAST) == SPENT + LAST);
     memmove(bytes + 1, bytes, MOST);
     bytes++;
     last++;
-    CHECK(transaction_read(&transaction, last, FILLER + given));
-    transaction_whole(wholes + (count - 1) * DIGEST, &transaction);
-    most_head(bytes, ids, wholes, count);
+    CHECK(transaction_read(&transaction, last, SPENT + LAST));
+    transaction_whole(wholes + (MOST_COUNT - 1) * DIGEST, &transaction);
+    most_head(bytes, ids, wholes, MOST_COUNT);
     CHECK(reads_at(&block, bytes, MOST));
-    CHECK(block.count == count && block.len == MOST && block.first == bytes + FIRST_AT);
+    CHECK(block.count == MOST_COUNT && block.len == MOST && block.first == bytes + FIRST_AT);
     CHECK(block.header.height == 9);
 
     free(ids);

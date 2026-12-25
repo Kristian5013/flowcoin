@@ -12,21 +12,27 @@
 
 // What a node does with a block before it looks at the chain: the
 // identifier of a header and the proof of its work, the root of a tree,
-// and the reading of a block that is as large as one may be, made of the
-// transfers from one key to two that such a block has room for.
+// and the reading of a block that is as large as one may be. It is made
+// of the transfers from one key to two that such a block has room for,
+// and of transactions whose witnesses take the bytes that are left.
 
 enum : size_t {
-    MOST = 128000000,
+    MOST = 4194304,
     FIRST_AT = BLOCK_HEADER_BYTES + 4,
     CREATED = TRANSACTION_HEAD_BYTES + TRANSACTION_OUTPUT_BYTES + TRANSACTION_WITNESSED_BYTES,
     TRANSFER_WITNESS = TRANSACTION_WITNESS_BYTES + SCRIPT_KEY_PROGRAM,
     TRANSFER = TRANSACTION_HEAD_BYTES + TRANSACTION_INPUT_BYTES + 2 * TRANSACTION_OUTPUT_BYTES +
                TRANSACTION_WITNESSED_BYTES + TRANSFER_WITNESS + TRANSACTION_SIGNATURE_BYTES,
-    FILLER = TRANSACTION_HEAD_BYTES + TRANSACTION_INPUT_BYTES + TRANSACTION_WITNESSED_BYTES +
-             TRANSACTION_WITNESS_BYTES + SCRIPT_PROGRAM_MAX,
-    TRANSFERS = (MOST - FIRST_AT - CREATED - FILLER) / TRANSFER,
-    GIVEN = MOST - FIRST_AT - CREATED - FILLER - TRANSFERS * TRANSFER,
-    COUNT = TRANSFERS + 2,
+    // A transaction of one input and no output without its witness, and
+    // one with a program and items of 4096 bytes each.
+    SPENT = TRANSACTION_HEAD_BYTES + TRANSACTION_INPUT_BYTES + TRANSACTION_WITNESSED_BYTES +
+            TRANSACTION_WITNESS_BYTES,
+    FILLED = SPENT + 2 * 4096,
+    TRANSFERS = (MOST - FIRST_AT - CREATED - SPENT) / TRANSFER,
+    REST = MOST - FIRST_AT - CREATED - TRANSFERS * TRANSFER,
+    FILLERS = (REST - SPENT) / FILLED,
+    LAST = REST - SPENT - FILLERS * FILLED,
+    COUNT = 1 + TRANSFERS + FILLERS + 1,
 };
 
 static uint8_t *bytes;
@@ -74,10 +80,12 @@ static void read(void)
 }
 
 // Writes transaction `n` of the block and returns its length: one that
-// creates coins, the transfers, and one with a witness that fills the
+// creates coins, the transfers, and those with witnesses that fill the
 // block. A program, items and a signature are the bytes that are there.
 static size_t write(uint8_t *to, size_t n)
 {
+    const size_t witness = n + 1 < COUNT ? 2 * 4096 : LAST;
+    const size_t program = witness < SCRIPT_PROGRAM_MAX ? witness : SCRIPT_PROGRAM_MAX;
     uint8_t id[TRANSACTION_ID_BYTES] = {0};
     uint8_t digest[TRANSACTION_DIGEST_BYTES] = {0};
 
@@ -96,12 +104,11 @@ static size_t write(uint8_t *to, size_t n)
         store32_le(transaction_write_witnesses(to) + 4, 0);
         return TRANSFER;
     }
-    transaction_write_head(to, 9, 1, 0, TRANSACTION_WITNESS_BYTES + SCRIPT_PROGRAM_MAX + GIVEN,
-                           0);
+    transaction_write_head(to, 9, 1, 0, (uint32_t)(TRANSACTION_WITNESS_BYTES + witness), 0);
     transaction_write_input(to, 0, id, 0, 0);
-    store32_le(transaction_write_witnesses(to), SCRIPT_PROGRAM_MAX);
-    store32_le(transaction_write_witnesses(to) + 4, GIVEN);
-    return FILLER + GIVEN;
+    store32_le(transaction_write_witnesses(to), (uint32_t)program);
+    store32_le(transaction_write_witnesses(to) + 4, (uint32_t)(witness - program));
+    return SPENT + witness;
 }
 
 void bench_block(void)
