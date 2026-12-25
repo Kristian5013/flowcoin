@@ -16,7 +16,9 @@ language.
 
 A signature is 29792 bytes, so a case holds the SHAKE256 of each of its
 signatures in place of them. They are the deterministic signatures, which
-are the same wherever they are made.
+are the same wherever they are made. The digest of a whole transaction is
+that of a transaction in which nothing is signed yet: every byte of a
+signature is 0x5c there, which is what the tests fill the place with.
 
 Usage: vectors.py > vectors.h
 """
@@ -36,6 +38,9 @@ from slhdsa import vectors as slhdsa  # noqa: E402
 
 VERSION = 1
 FORM_SCRIPT = 1
+SIGNATURE_BYTES = 29792
+# What stands in the place of a signature that is not made.
+UNSIGNED = bytes([0x5c]) * SIGNATURE_BYTES
 
 
 def digest(name, data):
@@ -117,6 +122,21 @@ class Transaction:
         self.held = sum(spend.amount for spend in self.spends)
         self.id = digest(b"FlowCoin transaction", self.body)
         self.covered = digest(b"FlowCoin signature", CHAIN + self.id + self.spent)
+
+    def written(self, signatures=None):
+        """All the bytes of the transaction, with the signatures that are
+        given, one for each key that signs, or with none of them made."""
+        if signatures is None:
+            signatures = [UNSIGNED] * len(self.signers)
+        assert len(signatures) == len(self.signers)
+        assert all(len(signature) == SIGNATURE_BYTES for signature in signatures)
+        return (self.body + number(len(self.witnesses), 4) + number(len(self.signers), 4) +
+                self.witnesses + b"".join(public(n) + signature for n, signature
+                                          in zip(self.signers, signatures)))
+
+    def whole(self, signatures=None):
+        """The digest of all its bytes."""
+        return digest(b"FlowCoin witness", self.written(signatures))
 
     def may_spend(self):
         """Whether the transaction may spend what it names, if its
@@ -303,10 +323,11 @@ enum : size_t {
 // witnesses of its inputs, `spent` the outputs that its inputs name and
 // `keys` the numbers of the keys that it is signed under, in the order of
 // the keys. `id` is its identifier and `covered` what its signatures
-// cover. `paid` is what its outputs hold together, `spends` whether it
-// may spend what it names if its signatures hold, and `fee` what the
-// outputs that it spends hold beyond what it pays. Where a case is
-// signed, `signatures` holds SHAKE256 with 64 bytes of output of each
+// cover. `whole` is the digest of all its bytes while every byte of its
+// signatures is 0x5c. `paid` is what its outputs hold together, `spends`
+// whether it may spend what it names if its signatures hold, and `fee`
+// what the outputs that it spends hold beyond what it pays. Where a case
+// is signed, `signatures` holds SHAKE256 with 64 bytes of output of each
 // signature, made without randomness.
 struct transaction_case {
     const char *name;
@@ -320,6 +341,7 @@ struct transaction_case {
     uint64_t fee;
     const char *id;
     const char *covered;
+    const char *whole;
     bool is_signed;
     const char *signatures[TRANSACTION_CASE_KEYS];
 };
@@ -340,7 +362,7 @@ static const struct transaction_case transaction_cases[] = {""" % (c_hex(CHAIN, 
                   "%d, {%s}, UINT64_C(%d), %s, UINT64_C(%d)" % (
                       len(case.signers), ", ".join(map(str, case.signers)), case.paid,
                       "true" if spends else "false", case.held - case.paid if spends else 0),
-                  c_hex(case.id, 5), c_hex(case.covered, 5),
+                  c_hex(case.id, 5), c_hex(case.covered, 5), c_hex(case.whole(), 5),
                   "true" if signed else "false",
                   "{" + ",\n      ".join(c_hex(shake_256(signature).digest(64), 6)
                                          for signature in signatures) + "}"]

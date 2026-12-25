@@ -67,10 +67,11 @@ enum : size_t {
 // witnesses of its inputs, `spent` the outputs that its inputs name and
 // `keys` the numbers of the keys that it is signed under, in the order of
 // the keys. `id` is its identifier and `covered` what its signatures
-// cover. `paid` is what its outputs hold together, `spends` whether it
-// may spend what it names if its signatures hold, and `fee` what the
-// outputs that it spends hold beyond what it pays. Where a case is
-// signed, `signatures` holds SHAKE256 with 64 bytes of output of each
+// cover. `whole` is the digest of all its bytes while every byte of its
+// signatures is 0x5c. `paid` is what its outputs hold together, `spends`
+// whether it may spend what it names if its signatures hold, and `fee`
+// what the outputs that it spends hold beyond what it pays. Where a case
+// is signed, `signatures` holds SHAKE256 with 64 bytes of output of each
 // signature, made without randomness.
 struct transaction_case {
     const char *name;
@@ -84,6 +85,7 @@ struct transaction_case {
     uint64_t fee;
     const char *id;
     const char *covered;
+    const char *whole;
     bool is_signed;
     const char *signatures[TRANSACTION_CASE_KEYS];
 };
@@ -103,6 +105,8 @@ static const struct transaction_case transaction_cases[] = {
      "e2cfde912724c666677462ba8e91a5f8ed5a",
      "d839cb662b8fbf26f54c37aeaacd8eff356012d5c83de489ee6775e21617d6fd4951ae999c3c4871ba35234975bb"
      "875391d6abd38c9c83159b30f48b389252b0",
+     "4c4e281fdc14f53e605d2293ab4fef206a36997a9f8f91eeee91e2d84ef32dc7429fd77bd65afa36768b1e538be4"
+     "d6609ebabc7cd616ec764527c42880c409e7",
      true,
      {"0c62e4f400b2a8a46852f9994894ee4fd13d12501c10cab10055487af1ae781d5baf496d149a8933bc11b6c75a9a"
       "fae31bb3f4e562ca1381228a7f4b495c3dcb"}},
@@ -131,6 +135,8 @@ static const struct transaction_case transaction_cases[] = {
      "ef3481f127096f314bb555c639ba4c6b4ba1",
      "abdcd83a6c4f1161b08d313f2059779093485be9a4890b6adec47f4fa2275d6bedc3004b9a9548042b3cc6e62846"
      "c052c6dd22d8fad961056aaca8e9ce1f0337",
+     "7c7d13fe75571fd8cdc7251dfc1ead03245bc4008fd69593bfc05f6ee064fb813906a9f0b4a4c5fa2e3c4fe2f54e"
+     "23332380b63b4cce665ef54f6d68d02876f2",
      true,
      {"4ea7e4b915402ec4edf8d727891f0454e9635f2257d48dec43ae0d3773cb680372d1c484f08a4c633326b80f85ad"
       "01190254798f17b21af750d578f6fdd940fc",
@@ -168,6 +174,8 @@ static const struct transaction_case transaction_cases[] = {
      "f8347690e8d57ef00e01b9acdaca55790d46",
      "4c644829367a701e39526bec16633b6846704d6233062410fe6d6114c04d19ffd2a32a7e3012203c0de8cd8888c3"
      "e3743979523d7ea4f047f83f50875ad9abe1",
+     "165df97e41768dd46c2352549aa66bd0b4bde88b58a5e50b0922bcc944071c0f025495399f316bc29472dfe36b17"
+     "dce0c40710bb6fbe70b5b139e5bb57cbee01",
      false,
      {}},
     {"two of three",
@@ -187,6 +195,8 @@ static const struct transaction_case transaction_cases[] = {
      "0f856859731ef26c60ebfb3371d3e7de99aa",
      "9cfe84c5a029234ca501a43359e6f237f1dc2c581001e71d8e782fef2822fe2e6f09fe4a9e63626b16394b7002b0"
      "db12ad74e0c487881d1e1d168cf80838a7a6",
+     "633d8b435b8ba74f782249088d14f9535322085e937ba0bf8d77e3ca6bd34ba7ded52addc242e709e4213a629e21"
+     "1a3506302e975a830c0458a22382840cc454",
      false,
      {}},
     {"one of three",
@@ -206,6 +216,8 @@ static const struct transaction_case transaction_cases[] = {
      "0f856859731ef26c60ebfb3371d3e7de99aa",
      "9cfe84c5a029234ca501a43359e6f237f1dc2c581001e71d8e782fef2822fe2e6f09fe4a9e63626b16394b7002b0"
      "db12ad74e0c487881d1e1d168cf80838a7a6",
+     "6c32bccf95b3f10c3d885e5350e459784040f0c5df48610f1b1186007d692a9f2d4033148421a3135c99f96d207a"
+     "86020c2357e09219f399beee3687a34b0120",
      false,
      {}},
     {"three of three",
@@ -225,6 +237,8 @@ static const struct transaction_case transaction_cases[] = {
      "0f856859731ef26c60ebfb3371d3e7de99aa",
      "9cfe84c5a029234ca501a43359e6f237f1dc2c581001e71d8e782fef2822fe2e6f09fe4a9e63626b16394b7002b0"
      "db12ad74e0c487881d1e1d168cf80838a7a6",
+     "fd4e49df6f1a518534d910616996dadb4a38bc3028f2b073eb928add26702099de64c715e2b7c4b1a10424320df7"
+     "ec57072b0c7a290a285743708a5e1b5c8f3e",
      false,
      {}},
     {"a secret",
@@ -245,6 +259,8 @@ static const struct transaction_case transaction_cases[] = {
      "93ccf795d7a7d0115fcc33c13bf2614465a0",
      "eb59755cc3500d1231e4281c323c36557aa86dab4f0fd71d795cf5ccd27dc216cc1d43f440e332ca518d002868cb"
      "61773aacdb059264cf2ca6eaeaa2eb4d038c",
+     "003bdf319ad1e80f943af00225bd2905d5d51355a1ee6c2041f23b2f64ea605f7f6f16b15ac517f20725cd286020"
+     "1976a7b7835fd7d82eeaeb9fca8506c4fc2f",
      false,
      {}},
     {"a secret without its key",
@@ -265,6 +281,8 @@ static const struct transaction_case transaction_cases[] = {
      "93ccf795d7a7d0115fcc33c13bf2614465a0",
      "eb59755cc3500d1231e4281c323c36557aa86dab4f0fd71d795cf5ccd27dc216cc1d43f440e332ca518d002868cb"
      "61773aacdb059264cf2ca6eaeaa2eb4d038c",
+     "96413001108d5ba4d72b969e7c1245e466f9515b2784aceed9fe53df51319083f8c3e9dbd8727d28060c59a31a28"
+     "8b813448c4bd4e8e936041121ecacdb81a3d",
      false,
      {}},
     {"after the height",
@@ -284,6 +302,8 @@ static const struct transaction_case transaction_cases[] = {
      "ab1d5899d2b9465e1a4ea815e00afbe6516f",
      "f039d20eaf8ffe413e0773d020346e8652c506cffbeeaccc5408de5aa047492a5b7c787c00bd31cbf579f91b1b14"
      "a9aa8ae63216564f75f2dab896cc1de507ac",
+     "6a20560247a32b180c4b313140fbac0b9ebdf1690dc5b821fe776fcd6a81e45db340abd5f46b9f2d8ec733efcee3"
+     "337d9504f69cf2d4e6fcf977162de9471ec7",
      false,
      {}},
     {"before the height",
@@ -303,6 +323,8 @@ static const struct transaction_case transaction_cases[] = {
      "3cf5d7e30123f43e74bf726456f9b4f5f2dc",
      "7a14505a4502a2f3c656f355f73f1c2e980e37bef777607d1ac06652b6fedbf38972aa8827979499ac2df285a1d8"
      "cfc96faa21ee9cecea43c930159ea3244781",
+     "63c92e8968c2da693e2edc2ba841d4a9e6000d61e21f761cc340a653ee3a07f20ffa1b076d4dee0e4f404a06fd71"
+     "c76de5930b12fdd5ba4877887a22b107ef83",
      false,
      {}},
     {"old enough",
@@ -328,6 +350,8 @@ static const struct transaction_case transaction_cases[] = {
      "2e1962a593764e0619051b5b8991288ace3d",
      "3eed3464544b75740946068ee16854e5abb84e8ad4bd24e4b829c7aeead34363ec9f7130a92e137f213e47e52024"
      "63d4e97337ed41371bbf8d790ca5925e2e60",
+     "21aedf20bfc7045c78362efaf3b4e7f0cfc7ecc1d85d767a2c407d53cfb5a38cfac637f441790a61d32829ca0418"
+     "dddf9aaf438d30f93b38da5de2bf3d516b4a",
      false,
      {}},
     {"not old enough",
@@ -353,6 +377,8 @@ static const struct transaction_case transaction_cases[] = {
      "68801d80ca724880d6faf71782509a1f37b0",
      "c47d7000928593c26690fce6ede7e2d0a98e5173c8b36f71b900353d7b8d28d61db5166641749c08d456fefd896d"
      "f303e0d2c1e37f9569ca44919ec7cd6f6fb1",
+     "396add98e6e880dc62c36829344468459a913740f1507ed1598c9b08333bafc1954379523127b91a884ff91bc3a1"
+     "2d5feb2a1c41ee08284e3d32b983d55c57aa",
      false,
      {}},
     {"anyone",
@@ -368,6 +394,8 @@ static const struct transaction_case transaction_cases[] = {
      "7d9f024c98cf071ec79d89bbcca370a2d8f0",
      "ad31d2e5ae10f6255e68116578ae54040133fab7d32ea8a7fc5a6db8c0cb62c50754b603502659ebf384b25164c4"
      "a4ca5e62b8133ec726cdaf623eb2125494db",
+     "b29d4da98e26e44933468efa8152fef72f309647c985f1f408820511c4b5aadc70dc12084fd7a538789519a711dd"
+     "5baf96360492b76e5680c6287b5181d31977",
      false,
      {}},
     {"a signature too many",
@@ -383,6 +411,8 @@ static const struct transaction_case transaction_cases[] = {
      "7d9f024c98cf071ec79d89bbcca370a2d8f0",
      "ad31d2e5ae10f6255e68116578ae54040133fab7d32ea8a7fc5a6db8c0cb62c50754b603502659ebf384b25164c4"
      "a4ca5e62b8133ec726cdaf623eb2125494db",
+     "0d6fea123c1ee536e0349abb5bb12905071e643c77236ed9d4e363b427bbf646ece00522acc2047d8bf00faaf687"
+     "ea72c89bdc52f10723f898cd968c75d15a27",
      false,
      {}},
     {"a signature of another too many",
@@ -403,6 +433,8 @@ static const struct transaction_case transaction_cases[] = {
      "06415afeba294ef8d4f4bedbba27e4c61126",
      "7be0a35a6e3d62653ff5404b207384631f6a4f45341676a489baeda466f8609329e09d68773fcf21948e4c5e6a5b"
      "4287ceb6bbb6f4f592e9536bdf56aef61645",
+     "2fc357d2d2cb408dd4ffa6009276000a4a7964b76acab781a85e8adb99e85b777d5aa5384a4c56c6f68b40f971a7"
+     "be09ff250f2e1b28b26acd4d5c654cfe8f79",
      false,
      {}},
     {"another program",
@@ -419,6 +451,8 @@ static const struct transaction_case transaction_cases[] = {
      "41967f2528eef42b4503d417411a04c5e5dc",
      "988fe4627e1c7deab07fc16fa2c578d11e6721a23e4ae1ced9941cc4f025421ebd73f27f75fbcbdcbb08c7cdc20c"
      "47ddcf47fc008938bd3e05ea816e328649c7",
+     "ce97f6a7f5694e287631fa1053973a5fe385931dddd76794299e88a1e153be8ea27911147e92f42466c63d94d90a"
+     "9c07d27b18464974d5e42288546da89754c2",
      false,
      {}},
     {"another program that spends by itself",
@@ -434,6 +468,8 @@ static const struct transaction_case transaction_cases[] = {
      "41967f2528eef42b4503d417411a04c5e5dc",
      "988fe4627e1c7deab07fc16fa2c578d11e6721a23e4ae1ced9941cc4f025421ebd73f27f75fbcbdcbb08c7cdc20c"
      "47ddcf47fc008938bd3e05ea816e328649c7",
+     "09d1623f372c0cd0f290b4c6d1b859f1193a332c61879be35fe951a20f490fa60ea5227ad44377c8c94da4db4249"
+     "b846422b0d128c25de38371d7215005f54ab",
      false,
      {}},
     {"the last program refuses",
@@ -453,6 +489,8 @@ static const struct transaction_case transaction_cases[] = {
      "d9199cf2d2dd6cd533b3c43b381039d1bf95",
      "607140997257875ae889027842652468db00f7bec2da4f81aa90ecce60dbeba2b0ac270b0895241b897863261761"
      "e000aec9d0196add0422c293ef1ad7f32370",
+     "578f9fae6e9e4c344c183df268efb7ca92b68db4cc99787be44a76b15c5b8dea14341d56e214a58aa403e0711a3e"
+     "b1e6501782b061f608069723fce885a02ab2",
      false,
      {}},
     {"created",
@@ -467,6 +505,8 @@ static const struct transaction_case transaction_cases[] = {
      "70ac512f2891db6c67869d274cff63f0abe3",
      "ce0c22d1ed1c5730228cb6ef08d13db3438b77d07d17f9f476ddce08707fd1e90aa07eb27fd775d6ad1180f757ae"
      "f51e3b850f2c9eda262b45fdc45b55dcb053",
+     "edf4234d35b8b04598e0f10122a980acfe2200ec2e0772cc18957ada3d7959c143df915069da947a0fe8ade63ae1"
+     "771503ca15e057536bdc917a3bb110517ddd",
      false,
      {}},
     {"created and none paid",
@@ -478,6 +518,8 @@ static const struct transaction_case transaction_cases[] = {
      "4be90ea2298ff70f28403984122463101c18",
      "fd42ca2d5b559405a9d6c59324e8c0450c794284113ec5ab5dc603b8650a9e3e7bc798816a1c24e199dcbdb17a0e"
      "01fb7df4e8c21a491d44382ac2371b9f4331",
+     "3f0850fcfca8def79eaabae09bbc1e8ab263917648783005bd0a07314c3e0cd5063b201355fc7d6bec0cd8756bb7"
+     "292f8597c5860acf4f4f4df3da3c7e7d8c42",
      false,
      {}},
     {"no outputs",
@@ -492,6 +534,8 @@ static const struct transaction_case transaction_cases[] = {
      "7cde16604f6f085fbb656357c8e640d4ed62",
      "435d3eaaf8e0520f6ffb5bf500532899bc88e6eb5509eb40162ece9591e42f61912416aaabe89b7a19bcba38eaab"
      "7a059528c0ee35aa4f700d94995b19932e99",
+     "cbc00269fa8876e416725a9158f1599e74c63cd6e333f7f97402bdd893daa7cab19e078e3b588bc363a9a64a7b74"
+     "7ae52c0c2fa5aab51d7cfc964b7057ac17e9",
      false,
      {}},
     {"a coin too few",
@@ -513,6 +557,8 @@ static const struct transaction_case transaction_cases[] = {
      "782ece1612040f39e2c12ed5ec5fa6ac119b",
      "94741d793d23b10f6ef07cbd5f534af5fe924bf424c7038b01e251a7e9fce2816c14e10740e36ef41f39b913b0f1"
      "d82a4ae7ac8577fa0bd74c8361fd83d47bd4",
+     "32f45154a0809430c4429e9828a8012e4e333db4de807117ee681cad9dfa40a3c1a4c51bf2f3298d24c92bed4653"
+     "2302f39a03055b66cd726d64075b8a3ac2fb",
      false,
      {}},
     {"to the coin",
@@ -534,6 +580,8 @@ static const struct transaction_case transaction_cases[] = {
      "c53a0bd3ea021920ac19573a5a7b21f70cb6",
      "96ca7cd81a189c16251b7a4f88f969a1cec950b8d11c09292fb740923f8bf30377df11ab444ae80ba6dc85c1ed37"
      "2e4be7e3b0090b0b335e45fb8f8ed1075360",
+     "cf894f0543fc25282b714b9b1590be43527578518e8e316f5261eff7be1dabde413f10957456d81a35caa8547a40"
+     "1be5c11796f6228d1b05e8b6ed5eeab72496",
      false,
      {}},
     {"wide",
@@ -630,6 +678,8 @@ static const struct transaction_case transaction_cases[] = {
      "7ebb60448d2891f09e773734edee0c536309",
      "08fe6c112b73bbe2cb60f9181b29e68f91027aa68e181779e38e379bc1b0a99e3ae7d0ec1524205007a39ee7ee63"
      "a2b4ff1553af63b7482934c7dca59d2517b4",
+     "e12493281ed0f67f96edc4633010e3b39052be5838faeeb23420d903ccc342a40efa3cfd130cf9ed3bbd476fae88"
+     "183ccd0a8e3f33f16347d5ff365ce910ecde",
      false,
      {}},
 };

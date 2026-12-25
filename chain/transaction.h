@@ -186,6 +186,13 @@ const uint8_t *transaction_signature(const struct transaction *transaction, uint
 void transaction_id(uint8_t id[static TRANSACTION_ID_BYTES],
                     const struct transaction *transaction);
 
+// The digest of all the bytes of a transaction, the witnesses and the
+// signatures among them, which the identifier leaves out: what a block
+// holds of them, so that the bytes of a block are those that its
+// identifier stands for.
+void transaction_whole(uint8_t digest[static TRANSACTION_DIGEST_BYTES],
+                       const struct transaction *transaction);
+
 // Whether the transaction may spend the outputs `spent`, if its signatures
 // hold. They are the outputs that its inputs name, in the order of the
 // inputs, each as its TRANSACTION_OUTPUT_BYTES bytes: where they come

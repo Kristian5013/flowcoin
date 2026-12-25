@@ -27,13 +27,14 @@ enum : size_t {
     TRANSACTION_LEAST_BYTES = TRANSACTION_HEAD_BYTES + TRANSACTION_WITNESSED_BYTES,
 };
 
-// The names of the two digests. Each is computed by cSHAKE256 under its
+// The names of the three digests. Each is computed by cSHAKE256 under its
 // name, so the identifier of a transaction is never what a signature
 // covers, nor the digest of a program, whatever bytes they are computed
 // from. The first name is also what a signature says it is for, to
 // SLH-DSA: a key that signs anything else signs it for something else.
 static const uint8_t transaction_named[] = "FlowCoin transaction";
 static const uint8_t transaction_signed_named[] = "FlowCoin signature";
+static const uint8_t transaction_whole_named[] = "FlowCoin witness";
 
 // The numbers of a transaction have 32 bits, and what they count comes to
 // less than 2^47 bytes together.
@@ -262,6 +263,18 @@ void transaction_id(uint8_t id[static TRANSACTION_ID_BYTES],
     transaction_digest(id, transaction_named, sizeof transaction_named - 1, transaction->bytes,
                        (size_t)transaction_identified(transaction->inputs, transaction->outputs),
                        nullptr, 0, nullptr, 0);
+}
+
+void transaction_whole(uint8_t digest[static TRANSACTION_DIGEST_BYTES],
+                       const struct transaction *transaction)
+{
+    // The transaction ends with its last signature.
+    const uint8_t *end = transaction->signed_by +
+                         (size_t)transaction->signatures * TRANSACTION_SIGNATURE_BYTES;
+
+    transaction_digest(digest, transaction_whole_named, sizeof transaction_whole_named - 1,
+                       transaction->bytes, (size_t)(end - transaction->bytes), nullptr, 0,
+                       nullptr, 0);
 }
 
 bool transaction_spends(const struct transaction *transaction, const uint8_t *spent,

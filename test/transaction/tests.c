@@ -127,6 +127,7 @@ static void test_cases(void)
         const uint8_t *body;
         uint8_t expected[TRANSACTION_DIGEST_BYTES];
         uint8_t id[TRANSACTION_ID_BYTES + GUARD];
+        uint8_t whole[TRANSACTION_DIGEST_BYTES + GUARD];
         uint8_t covered[TRANSACTION_DIGEST_BYTES + GUARD];
         uint64_t fee = 0x5c5c;
 
@@ -195,6 +196,14 @@ static void test_cases(void)
         CHECK(unwritten(id + TRANSACTION_ID_BYTES, GUARD));
         CHECK(unhex(expected, sizeof expected, vector->id) == sizeof expected);
         CHECK_BYTES(id, expected, sizeof expected);
+
+        // The digest of all its bytes, while those of its signatures are
+        // what the case was made with.
+        memset(whole, UNWRITTEN, sizeof whole);
+        transaction_whole(whole, t);
+        CHECK(unwritten(whole + TRANSACTION_DIGEST_BYTES, GUARD));
+        CHECK(unhex(expected, sizeof expected, vector->whole) == sizeof expected);
+        CHECK_BYTES(whole, expected, sizeof expected);
 
         CHECK(transaction_spends(t, m->spent, &fee) == vector->spends);
         CHECK(fee == (vector->spends ? vector->fee : 0x5c5c));
@@ -1150,29 +1159,45 @@ static void test_covered(void)
     const size_t spent_len = t->inputs * TRANSACTION_OUTPUT_BYTES;
     uint8_t id[TRANSACTION_ID_BYTES];
     uint8_t changed[TRANSACTION_ID_BYTES];
+    uint8_t whole[TRANSACTION_DIGEST_BYTES];
     uint8_t covered[TRANSACTION_DIGEST_BYTES];
     uint8_t other[TRANSACTION_ID_BYTES];
 
     transaction_id(id, t);
-    // Every byte up to the witnesses is part of the identifier and of
-    // what a signature covers.
+    transaction_whole(whole, t);
+    // Every byte up to the witnesses is part of the identifier, of what a
+    // signature covers and of the digest of the whole.
     for (size_t at = 0; at < m->body_len; at++) {
         m->bytes[at] ^= 0x04;
         transaction_id(changed, t);
         CHECK(memcmp(changed, id, sizeof id) != 0);
         transaction_signed(covered, t, m->spent, chain);
         CHECK(memcmp(covered, m->covered, sizeof covered) != 0);
+        transaction_whole(changed, t);
+        CHECK(memcmp(changed, whole, sizeof whole) != 0);
         m->bytes[at] ^= 0x04;
     }
-    // No byte after them is.
-    for (size_t at = m->body_len; at < m->len; at += at < m->body_len + 200 ? 1 : 997) {
+    // No byte after them is part of the first two, and every one of the
+    // digest of the whole: so the last byte, and not the byte after that.
+    // The first two hundred are tried, then one in a thousand, then those
+    // two.
+    size_t tried = 0;
+
+    for (size_t at = m->body_len; at <= m->len; tried++) {
         m->bytes[at] ^= 0x04;
         transaction_id(changed, t);
         CHECK_BYTES(changed, id, sizeof id);
         transaction_signed(covered, t, m->spent, chain);
         CHECK_BYTES(covered, m->covered, sizeof covered);
+        transaction_whole(changed, t);
+        CHECK((memcmp(changed, whole, sizeof whole) != 0) == (at < m->len));
         m->bytes[at] ^= 0x04;
+        at = at < m->body_len + 200 || at >= m->len - 1 ? at + 1
+             : at + 997 < m->len - 1 ? at + 997 : m->len - 1;
     }
+    CHECK(tried == 200 + (m->len - 1 - m->body_len - 200 + 996) / 997 + 2);
+    // The digest of the whole is neither of the other two.
+    CHECK(memcmp(whole, id, sizeof id) != 0 && memcmp(whole, m->covered, sizeof whole) != 0);
     // Every byte of the outputs that are spent is covered, and every byte
     // of the chain.
     for (size_t at = 0; at < spent_len; at++) {
@@ -1307,6 +1332,17 @@ static void run_covered(void *argument)
     CHECK_BYTES(covered, m->covered, sizeof covered);
 }
 
+static void run_whole(void *argument)
+{
+    struct made *m = argument;
+    uint8_t whole[TRANSACTION_DIGEST_BYTES];
+    uint8_t id[TRANSACTION_ID_BYTES];
+
+    transaction_whole(whole, &m->transaction);
+    transaction_id(id, &m->transaction);
+    CHECK(memcmp(whole, id, sizeof whole) != 0);
+}
+
 // The stack that the functions take stays below 32 KiB, as that of every
 // function of the product does on the processor.
 static void test_stack(void)
@@ -1317,6 +1353,7 @@ static void test_stack(void)
     CHECK(check_stack(run_read, m).len < MOST);
     CHECK(check_stack(run_spends, m).len < MOST);
     CHECK(check_stack(run_covered, m).len < MOST);
+    CHECK(check_stack(run_whole, m).len < MOST);
 }
 
 void test_transaction(void)

@@ -63,6 +63,13 @@ static void spend(void)
     }
 }
 
+static void whole(void)
+{
+    uint8_t all[TRANSACTION_DIGEST_BYTES];
+
+    transaction_whole(all, &transaction);
+}
+
 static void cover(void)
 {
     transaction_signed(digest, &transaction, spent, chain);
@@ -138,6 +145,7 @@ void bench_transaction(void)
     }
     bench("transaction_read, a transfer", read, 1, 0);
     bench("transaction_id", identify, 1, 0);
+    bench("transaction_whole", whole, 1, len);
     bench("transaction_spends", spend, 1, 0);
     bench("transaction_signed", cover, 1, 0);
     bench("transaction_verify", verify, 1, 0);

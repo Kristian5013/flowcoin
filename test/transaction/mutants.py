@@ -37,7 +37,8 @@ NAMES = {
     "other": ["one"],
     "held": ["amount"],
     "transaction_named": ["transaction_signed_named"],
-    "transaction_signed_named": ["transaction_named"],
+    "transaction_signed_named": ["transaction_whole_named"],
+    "transaction_whole_named": ["transaction_named"],
     "store32_le": ["store32_be"],
     "store64_le": ["store64_be"],
 }
