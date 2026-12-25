@@ -95,6 +95,7 @@ set(core_sources
   net/transport.c
   sqisign/curve.c
   sqisign/field.c
+  sqisign/theta.c
 )
 
 # A file is included by its path from this directory, wherever the file

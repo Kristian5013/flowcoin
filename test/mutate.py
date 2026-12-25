@@ -23,7 +23,8 @@ Usage: mutate.py MODULE [--sde SDE64] [--work DIRECTORY] [--jobs N]
 
   MODULE  keccak, cpu, card, slhdsa, mlkem, chachapoly, transport, float32,
           float32/card, model, model/card, nvfp4, nvfp4/card, script,
-          transaction, work, block, sqisign_field or sqisign_curve
+          transaction, work, block, sqisign_field, sqisign_curve or
+          sqisign_theta
   --sde   the sde64 program of Intel SDE; without it the stages on emulated
           processors are left out, and the mutants that only they catch pass
   --work  where the mutants are built (default: build/mutants/MODULE)

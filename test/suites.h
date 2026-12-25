@@ -29,6 +29,8 @@ void test_slhdsa(void);
 void test_slhdsa_parts(void);
 void test_sqisign_curve(void);
 void test_sqisign_field(void);
+void test_sqisign_theta(void);
+void test_sqisign_theta_parts(void);
 void test_transaction(void);
 void test_transport(void);
 void test_transport_parts(void);

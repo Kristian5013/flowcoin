@@ -91,6 +91,7 @@ int main(int argc, char **argv)
         {"slhdsa", bench_slhdsa},
         {"sqisign_field", bench_sqisign_field},
         {"sqisign_curve", bench_sqisign_curve},
+        {"sqisign_theta", bench_sqisign_theta},
         {"transaction", bench_transaction},
         {"transport", bench_transport},
         {"block", bench_block},
