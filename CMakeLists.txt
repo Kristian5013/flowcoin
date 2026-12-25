@@ -53,9 +53,10 @@ if(FLOWCOIN_GENERIC)
 endif()
 
 # The code lies in a directory for each part of the system: base, which
-# every other part stands on, crypto, net, and engine, which trains the
-# model and runs it. The engine has a back end for each kind of processor,
-# and each of these a directory of its own there: cpu, cuda and vulkan.
+# every other part stands on, crypto, net, chain, which holds the rules of
+# the ledger, and engine, which trains the model and runs it. The engine
+# has a back end for each kind of processor, and each of these a directory
+# of its own there: cpu, cuda and vulkan.
 # Sources are listed one by one, so a file is never built by accident or
 # left out without notice.
 #
@@ -68,6 +69,7 @@ endif()
 # which is opened while the program runs where there is one.
 set(core_sources
   base/cpu.c
+  chain/script.c
   crypto/chachapoly.c
   crypto/keccak.c
   crypto/mlkem.c

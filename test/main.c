@@ -30,6 +30,7 @@ static const struct suite suites[] = {
     {"model_parts", test_model_parts},
     {"nvfp4", test_nvfp4},
     {"nvfp4_parts", test_nvfp4_parts},
+    {"script", test_script},
     {"slhdsa", test_slhdsa},
     {"slhdsa_parts", test_slhdsa_parts},
     {"transport", test_transport},

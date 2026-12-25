@@ -23,6 +23,7 @@ void test_model(void);
 void test_model_parts(void);
 void test_nvfp4(void);
 void test_nvfp4_parts(void);
+void test_script(void);
 void test_slhdsa(void);
 void test_slhdsa_parts(void);
 void test_transport(void);

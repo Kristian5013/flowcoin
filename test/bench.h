@@ -22,6 +22,7 @@ void bench_keccak(void);
 void bench_mlkem(void);
 void bench_model(void);
 void bench_nvfp4(void);
+void bench_script(void);
 void bench_slhdsa(void);
 void bench_transport(void);
 

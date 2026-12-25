@@ -87,6 +87,7 @@ int main(int argc, char **argv)
         {"mlkem", bench_mlkem},
         {"model", bench_model},
         {"nvfp4", bench_nvfp4},
+        {"script", bench_script},
         {"slhdsa", bench_slhdsa},
         {"transport", bench_transport},
     };
