@@ -456,8 +456,113 @@ static void test_batch_of_nothing(const struct batch *batch)
     }
 }
 
-// The longest key, customization string and output of KMAC256 in a test.
+// The longest key, customization string and output of cSHAKE256 and of
+// KMAC256 in a test.
 enum : size_t { KMAC_MAX = 8192 };
+
+// cSHAKE256 of a message that is absorbed in two calls, the first with
+// `first` bytes of it, into an output that is squeezed in two, the first
+// with a third of it. Checks that the output was written and nothing after
+// it.
+static void cshake_checked(uint8_t out[static KMAC_MAX + 1], size_t out_len,
+                           const uint8_t *custom, size_t custom_len, const uint8_t *message,
+                           size_t message_len, size_t first)
+{
+    struct keccak sponge;
+
+    assert(first <= message_len);
+    memset(out, UNWRITTEN, KMAC_MAX + 1);
+    cshake256_init(&sponge, custom, custom_len);
+    keccak_absorb(&sponge, message, first);
+    keccak_absorb(&sponge, message + first, message_len - first);
+    keccak_squeeze(&sponge, out, out_len / 3);
+    keccak_squeeze(&sponge, out + out_len / 3, out_len - out_len / 3);
+    CHECK(unwritten(out + out_len, KMAC_MAX + 1 - out_len));
+}
+
+static void test_cshake(void)
+{
+    static uint8_t source[KMAC_MAX];
+    static uint8_t out[KMAC_MAX + 1];
+    static uint8_t again[KMAC_MAX + 1];
+    uint8_t custom[32];
+    uint8_t message[200];
+    uint8_t expected[64];
+    uint8_t digest[64];
+    struct keccak outputs;
+
+    // The samples of NIST.
+    for (size_t v = 0; v < COUNT(cshake256_vectors); v++) {
+        const size_t custom_len = unhex(custom, sizeof custom, cshake256_vectors[v].custom);
+        const size_t message_len = unhex(message, sizeof message, cshake256_vectors[v].message);
+        const size_t out_len = unhex(expected, sizeof expected, cshake256_vectors[v].output);
+
+        cshake_checked(out, out_len, custom, custom_len, message, message_len, 0);
+        CHECK_BYTES(out, expected, out_len);
+    }
+
+    // Customization strings, messages and outputs of many lengths, through
+    // one digest of the outputs. A message gives the same output however
+    // it is split between calls.
+    shake256_init(&outputs);
+    for (size_t n = 0; n < CSHAKE256_SWEEP; n++) {
+        const size_t custom_len = 11 * n % 277;
+        const size_t message_len = 13 * n % 280;
+        const size_t out_len = 17 * n % 300;
+
+        cshake_checked(out, out_len, pattern, custom_len, pattern + CSHAKE256_MESSAGE_AT,
+                       message_len, message_len);
+        keccak_absorb(&outputs, out, out_len);
+        cshake_checked(again, out_len, pattern, custom_len, pattern + CSHAKE256_MESSAGE_AT,
+                       message_len, message_len / 3);
+        CHECK_BYTES(again, out, out_len);
+    }
+    keccak_squeeze(&outputs, digest, sizeof digest);
+    CHECK(unhex(expected, sizeof expected, cshake256_sweep) == sizeof expected);
+    CHECK_BYTES(digest, expected, sizeof digest);
+
+    // A string whose length takes a byte more to encode than that of the
+    // string before.
+    fill_pattern(source, sizeof source);
+    for (size_t v = 0; v < COUNT(cshake256_long); v++) {
+        const struct cshake256_long *vector = &cshake256_long[v];
+
+        cshake_checked(out, vector->out_len, source, vector->custom_len, source,
+                       vector->message_len, 0);
+        shake256(digest, sizeof digest, out, vector->out_len);
+        CHECK(unhex(expected, sizeof expected, vector->digest) == sizeof expected);
+        CHECK_BYTES(digest, expected, sizeof digest);
+    }
+
+    // Without a string the function is SHAKE256, whether the string is
+    // null or has no bytes.
+    cshake_checked(out, 100, nullptr, 0, pattern, 200, 0);
+    shake256(again, 100, pattern, 200);
+    CHECK_BYTES(out, again, 100);
+    cshake_checked(out, 100, pattern, 0, pattern, 200, 0);
+    CHECK_BYTES(out, again, 100);
+
+    // With one it is another function, and another for each string, also
+    // for one that is the start of the other.
+    cshake_checked(out, 64, pattern, 5, pattern, 200, 0);
+    CHECK(memcmp(out, again, 64) != 0);
+    cshake_checked(again, 64, pattern, 6, pattern, 200, 0);
+    CHECK(memcmp(out, again, 64) != 0);
+
+    // The length of the output is not hashed: a shorter output is the
+    // start of a longer one.
+    cshake_checked(again, 32, pattern, 5, pattern, 200, 0);
+    CHECK_BYTES(again, out, 32);
+
+    // cshake256_init starts a sponge over, whatever it has been through.
+    shake128_init(&outputs);
+    keccak_absorb(&outputs, pattern, 300);
+    keccak_squeeze(&outputs, digest, 10);
+    cshake256_init(&outputs, pattern, 5);
+    keccak_absorb(&outputs, pattern, 200);
+    keccak_squeeze(&outputs, again, 64);
+    CHECK_BYTES(again, out, 64);
+}
 
 // KMAC256 of a message that is absorbed in two calls, the first with
 // `first` bytes of it. Checks that the output was written and nothing
@@ -593,6 +698,7 @@ void test_keccak(void)
     test_restart(shake128_init, shake256_init, shake256);
     test_misuse(shake128_init);
     test_misuse(shake256_init);
+    test_cshake();
     test_kmac();
     for (size_t b = 0; b < COUNT(batches); b++) {
         const unsigned long failures = check_failures;

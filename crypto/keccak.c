@@ -1076,16 +1076,35 @@ static void keccak_bytepad_end(struct keccak *sponge)
     }
 }
 
+// Starts a sponge of cSHAKE256 with its first block, or blocks: the name
+// of a function and a customization string.
+static void keccak_cshake256(struct keccak *sponge, const uint8_t *name, size_t name_len,
+                             const uint8_t *custom, size_t custom_len)
+{
+    *sponge = (struct keccak){.rate = SHAKE256_RATE, .suffix = CSHAKE_SUFFIX};
+    keccak_bytepad_begin(sponge);
+    keccak_absorb_string(sponge, name, name_len);
+    keccak_absorb_string(sponge, custom, custom_len);
+    keccak_bytepad_end(sponge);
+}
+
+void cshake256_init(struct keccak *sponge, const uint8_t *custom, size_t custom_len)
+{
+    // Without a name and without a string the function is SHAKE256
+    // (section 3.3).
+    if (custom_len == 0) {
+        shake256_init(sponge);
+        return;
+    }
+    keccak_cshake256(sponge, nullptr, 0, custom, custom_len);
+}
+
 void kmac256_init(struct keccak *sponge, const uint8_t *key, size_t key_len,
                   const uint8_t *custom, size_t custom_len)
 {
     static const uint8_t name[4] = {'K', 'M', 'A', 'C'};
 
-    *sponge = (struct keccak){.rate = SHAKE256_RATE, .suffix = CSHAKE_SUFFIX};
-    keccak_bytepad_begin(sponge);
-    keccak_absorb_string(sponge, name, sizeof name);
-    keccak_absorb_string(sponge, custom, custom_len);
-    keccak_bytepad_end(sponge);
+    keccak_cshake256(sponge, name, sizeof name, custom, custom_len);
     // The key is a block of its own, or several, before the message.
     keccak_bytepad_begin(sponge);
     keccak_absorb_string(sponge, key, key_len);

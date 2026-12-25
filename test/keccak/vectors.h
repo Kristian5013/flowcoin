@@ -3,8 +3,8 @@
 // file LICENSE or https://opensource.org/license/mit.
 
 // Known answers for tests.c, written by vectors.py from Python's hashlib,
-// the samples of NIST for KMAC256 and transcriptions of FIPS 202 and SP
-// 800-185. Do not edit; run the script again.
+// the samples of NIST for cSHAKE256 and KMAC256 and transcriptions of FIPS
+// 202 and SP 800-185. Do not edit; run the script again.
 
 #ifndef TEST_KECCAK_VECTORS_H
 #define TEST_KECCAK_VECTORS_H
@@ -146,6 +146,60 @@ static const char sha3_256_sweep[] =
 static const char sha3_512_sweep[] =
     "20b85d88620520a5ea8c56fba34ddc5f97b14c22192a8710e782c22c2634bddf1daba6084ca1d004"
     "cd624489ed3713d45c848ca2f2177f3053571ffd0257cdfc";
+
+// The samples of cSHAKE256 that NIST publishes with SP 800-185, in hex.
+struct cshake256_vector {
+    const char *message;
+    const char *custom;
+    const char *output;
+};
+
+static const struct cshake256_vector cshake256_vectors[] = {
+    {"00010203",
+     "456d61696c205369676e6174757265",
+     "d008828e2b80ac9d2218ffee1d070c48b8e4c87bff32c9699d5b6896eee0edd164020e2be0560858"
+     "d9c00c037e34a96937c561a74c412bb4c746469527281c8c"},
+    {"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324252627"
+     "28292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f"
+     "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f7071727374757677"
+     "78797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
+     "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7",
+     "456d61696c205369676e6174757265",
+     "07dc27b11e51fbac75bc7b3c1d983e8b4b85fb1defaf218912ac86430273091727f42b17ed1df63e"
+     "8ec118f04b23633c1dfb1574c8fb55cb45da8e25afb092bb"},
+};
+
+// The sweep of cSHAKE256: SHAKE256 with 64 bytes of output over the outputs
+// of CSHAKE256_SWEEP cases. Case n has a customization string of 11n % 277
+// bytes, a message of 13n % 280 and an output of 17n % 300: the first bytes
+// of the pattern, and its bytes from CSHAKE256_MESSAGE_AT on.
+enum : size_t {
+    CSHAKE256_SWEEP = 600,
+    CSHAKE256_MESSAGE_AT = 300,
+};
+
+static const char cshake256_sweep[] =
+    "a8b10262de61b742b1c67ef56c5e32c8c0dc9e5d7f56cf6e1cf14d4bdfca92a4ab64db2636b1d5f7"
+    "b9f68b98e640ccfbd2d949205450d968bc380bcce90c0a3b";
+
+// cSHAKE256 with a customization string of a length on either side of 2^16
+// bits. The string and the message are the first bytes of the pattern, and
+// `digest` is SHAKE256 with 64 bytes of output of the output.
+struct cshake256_long {
+    size_t custom_len;
+    size_t message_len;
+    size_t out_len;
+    const char *digest;
+};
+
+static const struct cshake256_long cshake256_long[] = {
+    {8191, 3, 64,
+     "93c4bf4c57a99deaa6d6c0cc65055a039711dca2122bf601c65c4d278a505f88a856a77b46e35ff6"
+     "1f485a4ccd76a7dad48616ba0b8b959950577ea146862281"},
+    {8192, 3, 64,
+     "1eeed41aa4d510ea03be9d1f14fd4195ed78459b85bdc29ac1e3381268b40d0697da0d68b4fa3524"
+     "de5f19dd662016b72aad24531dfd4c47452c2ef6baed4570"},
+};
 
 // The samples of KMAC256 that NIST publishes with SP 800-185, in hex.
 struct kmac256_vector {

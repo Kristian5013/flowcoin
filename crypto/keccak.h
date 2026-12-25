@@ -11,9 +11,10 @@
 // Keccak as standardized in FIPS 202: the Keccak-f[1600] permutation, the
 // sponge built on it, and the four functions FlowCoin uses. SHAKE256 is
 // the hash of the chain and of SLH-DSA; SHAKE128, SHA3-256 and SHA3-512
-// are here because ML-KEM prescribes them. With them is KMAC256 of
-// SP 800-185, the keyed function that the keys of a connection are derived
-// with.
+// are here because ML-KEM prescribes them. With them are two functions of
+// SP 800-185 that are built on SHAKE256: cSHAKE256, which computes the
+// digests of the ledger, each kind under a name of its own, and KMAC256,
+// the keyed function that the keys of a connection are derived with.
 //
 // Every function runs the fastest code the processor features in use allow
 // (see cpu.h) and returns the same bytes whichever code that is.
@@ -51,6 +52,19 @@ void keccak_absorb(struct keccak *sponge, const uint8_t *data, size_t len);
 // Squeezes the next len bytes of output. The first call ends the input;
 // the bytes produced do not depend on how they are split between calls.
 void keccak_squeeze(struct keccak *sponge, uint8_t *out, size_t len);
+
+// cSHAKE256 (SP 800-185, section 3): SHAKE256 under a name. cshake256_init
+// starts a sponge with a customization string, which says what is hashed;
+// bytes are then absorbed and squeezed as those of SHAKE256 are. Two
+// strings make two functions that have nothing to do with each other, and
+// neither of them with SHAKE256: so a digest of one kind is never the
+// digest of another kind for other bytes.
+//
+// The name of a function, which the standard keeps for functions that NIST
+// defines, is empty. Without a customization string as well, cSHAKE256 is
+// SHAKE256, as the standard has it. custom may be null if its length is
+// zero.
+void cshake256_init(struct keccak *sponge, const uint8_t *custom, size_t custom_len);
 
 // KMAC256 (SP 800-185, section 4): a hash under a key. kmac256_init starts
 // a sponge with the key and with a customization string, which names what

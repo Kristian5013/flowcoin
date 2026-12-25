@@ -11,9 +11,10 @@ a transcription of FIPS 202 that derives the rotation offsets and round
 constants from their definitions instead of tabulating them. The
 transcription is itself checked against hashlib before it is used.
 
-hashlib has no KMAC256. Its answers are from a transcription of SP 800-185
-over the sponge of the first transcription, which is checked against the
-samples that NIST publishes for the function.
+hashlib has neither cSHAKE256 nor KMAC256. Their answers are from a
+transcription of SP 800-185 over the sponge of the first transcription,
+which is checked against the samples that NIST publishes for each of the
+two functions.
 
 Usage: vectors.py > vectors.h
 """
@@ -129,6 +130,38 @@ def kmac256(k, x, out_len, s):
     return cshake256(new_x, out_len, b"KMAC", s)
 
 
+def cshake256_named(x, out_len, s):
+    """cSHAKE256 without the name of a function, which is SHAKE256 where
+    there is no customization string either (SP 800-185, section 3.3)."""
+    return cshake256(x, out_len, b"", s) if s else hashlib.shake_256(x).digest(out_len)
+
+
+# The samples of cSHAKE256 that NIST publishes with SP 800-185 (samples 3
+# and 4 of cSHAKE_samples.pdf): the message, the customization string and
+# the output. Neither has the name of a function.
+NIST_CSHAKE256 = [
+    (bytes(range(4)), b"Email Signature",
+     "d008828e2b80ac9d2218ffee1d070c48b8e4c87bff32c9699d5b6896eee0edd1"
+     "64020e2be0560858d9c00c037e34a96937c561a74c412bb4c746469527281c8c"),
+    (bytes(range(200)), b"Email Signature",
+     "07dc27b11e51fbac75bc7b3c1d983e8b4b85fb1defaf218912ac864302730917"
+     "27f42b17ed1df63e8ec118f04b23633c1dfb1574c8fb55cb45da8e25afb092bb"),
+]
+
+# How many cases the sweep of cSHAKE256 has, and where in the pattern the
+# message of a case begins. The customization string is the first bytes of
+# the pattern.
+CSHAKE_SWEEP = 600
+CSHAKE_MESSAGE_AT = 300
+
+# Customization strings with a length on either side of 2^16 bits: the
+# lengths of the string, the message and the output. Both inputs are the
+# first bytes of the pattern.
+CSHAKE_LONG = [
+    (8191, 3, 64),
+    (8192, 3, 64),
+]
+
 # The samples of KMAC256 that NIST publishes with SP 800-185 (samples 4, 5
 # and 6 of KMAC_samples.pdf): the key, the message, the customization string
 # and the output.
@@ -168,6 +201,25 @@ KMAC_LONG = [
 def pattern(length):
     """The message every test hashes a prefix of."""
     return bytes((167 * i + 13) & 0xff for i in range(length))
+
+
+def cshake_sweep_lengths(n):
+    """The lengths of the customization string, the message and the output
+    in case n of the sweep: a string up to where it and the lengths before
+    it fill two blocks, and none in every 277th case; a message and an
+    output up to past two blocks."""
+    return 11 * n % 277, 13 * n % 280, 17 * n % 300
+
+
+def cshake_sweep():
+    """One digest over the outputs of every case of the sweep."""
+    source = pattern(CSHAKE_MESSAGE_AT + 280)
+    outputs = hashlib.shake_256()
+    for n in range(CSHAKE_SWEEP):
+        custom_len, message_len, out_len = cshake_sweep_lengths(n)
+        outputs.update(cshake256_named(source[CSHAKE_MESSAGE_AT:CSHAKE_MESSAGE_AT + message_len],
+                                       out_len, source[:custom_len]))
+    return outputs.digest(64)
 
 
 def kmac_sweep_lengths(n):
@@ -242,6 +294,8 @@ def main():
         for length in (0, 1, rate - 1, rate, rate + 1, 500):
             expected = reference(pattern(length)).digest(400)
             assert sponge(rate, suffix, pattern(length), 400) == expected
+    for message, custom, output in NIST_CSHAKE256:
+        assert cshake256_named(message, len(output) // 2, custom).hex() == output
     for key, message, custom, output in NIST_KMAC256:
         assert kmac256(key, message, len(output) // 2, custom).hex() == output
 
@@ -250,8 +304,8 @@ def main():
     print("// file LICENSE or https://opensource.org/license/mit.")
     print()
     print("// Known answers for tests.c, written by vectors.py from Python's hashlib,")
-    print("// the samples of NIST for KMAC256 and transcriptions of FIPS 202 and SP")
-    print("// 800-185. Do not edit; run the script again.")
+    print("// the samples of NIST for cSHAKE256 and KMAC256 and transcriptions of FIPS")
+    print("// 202 and SP 800-185. Do not edit; run the script again.")
     print()
     print("#ifndef TEST_KECCAK_VECTORS_H")
     print("#define TEST_KECCAK_VECTORS_H")
@@ -289,6 +343,47 @@ def main():
     print("// length n is n % (2 * rate + 5) bytes long.")
     for name in FUNCTIONS:
         print(c_string(f"{name}_sweep", sweep(name)))
+    print("// The samples of cSHAKE256 that NIST publishes with SP 800-185, in hex.")
+    print("struct cshake256_vector {")
+    print("    const char *message;")
+    print("    const char *custom;")
+    print("    const char *output;")
+    print("};")
+    print()
+    print("static const struct cshake256_vector cshake256_vectors[] = {")
+    for message, custom, output in NIST_CSHAKE256:
+        print(c_fields([message.hex(), custom.hex(), output]))
+    print("};")
+    print()
+    print("// The sweep of cSHAKE256: SHAKE256 with 64 bytes of output over the outputs")
+    print("// of CSHAKE256_SWEEP cases. Case n has a customization string of 11n % 277")
+    print("// bytes, a message of 13n % 280 and an output of 17n % 300: the first bytes")
+    print("// of the pattern, and its bytes from CSHAKE256_MESSAGE_AT on.")
+    print("enum : size_t {")
+    print(f"    CSHAKE256_SWEEP = {CSHAKE_SWEEP},")
+    print(f"    CSHAKE256_MESSAGE_AT = {CSHAKE_MESSAGE_AT},")
+    print("};")
+    print()
+    print(c_string("cshake256_sweep", cshake_sweep()))
+    print("// cSHAKE256 with a customization string of a length on either side of 2^16")
+    print("// bits. The string and the message are the first bytes of the pattern, and")
+    print("// `digest` is SHAKE256 with 64 bytes of output of the output.")
+    print("struct cshake256_long {")
+    print("    size_t custom_len;")
+    print("    size_t message_len;")
+    print("    size_t out_len;")
+    print("    const char *digest;")
+    print("};")
+    print()
+    print("static const struct cshake256_long cshake256_long[] = {")
+    source = pattern(8192)
+    for custom_len, message_len, out_len in CSHAKE_LONG:
+        output = cshake256_named(source[:message_len], out_len, source[:custom_len])
+        lengths = f"{custom_len}, {message_len}, {out_len}"
+        print(c_fields([hashlib.shake_256(output).hexdigest(64)]).replace("{", "{" + lengths +
+                                                                           ",\n     "))
+    print("};")
+    print()
     print("// The samples of KMAC256 that NIST publishes with SP 800-185, in hex.")
     print("struct kmac256_vector {")
     print("    const char *key;")

@@ -1426,7 +1426,7 @@ add("string: its length not asserted", KC,
     STRING.drop("assert((uint64_t)len <= UINT64_MAX / 8);"),
     "a string of 2^61 bytes, whose length in bits has no 64 of them, cannot be had in a test")
 
-PAD = Region(KC, "static void keccak_bytepad_begin(", "void kmac256_init(")
+PAD = Region(KC, "static void keccak_bytepad_begin(", "static void keccak_cshake256(")
 WIDTH = "keccak_absorb(sponge, encoded, keccak_encode(encoded, sponge->rate, false));"
 add("bytepad: the length of a block in bits", KC,
     PAD.sub(WIDTH, WIDTH.replace("sponge->rate", "sponge->rate * 8")))
@@ -1449,34 +1449,62 @@ add("bytepad: zeros that are not", KC,
     "the block that the zeros fill has at least the two bytes of its length and the two of an "
     "empty string before them, so the last of 136 zeros is never among those taken")
 
-INIT = Region(KC, "void kmac256_init(", "\n}\n")
+# The first block of cSHAKE256, which KMAC256 starts with as well.
+FIRST = Region(KC, "static void keccak_cshake256(", "\n}\n")
 START = "*sponge = (struct keccak){.rate = SHAKE256_RATE, .suffix = CSHAKE_SUFFIX};"
-NAME = "keccak_absorb_string(sponge, name, sizeof name);"
+NAME = "keccak_absorb_string(sponge, name, name_len);"
 CUSTOM = "keccak_absorb_string(sponge, custom, custom_len);"
+add("cSHAKE: the bits of SHAKE at the end", KC,
+    FIRST.sub(START, START.replace("CSHAKE_SUFFIX", "SHAKE_SUFFIX")))
+add("cSHAKE: the bits of SHA-3 at the end", KC,
+    FIRST.sub(START, START.replace("CSHAKE_SUFFIX", "SHA3_SUFFIX")))
+add("cSHAKE: the blocks of SHAKE128", KC,
+    FIRST.sub(START, START.replace("SHAKE256_RATE", "SHAKE128_RATE")))
+add("cSHAKE: a letter less of the name", KC,
+    FIRST.sub(NAME, NAME.replace("name_len", "name_len - (name_len != 0)")))
+add("cSHAKE: no name", KC, FIRST.sub(NAME, NAME.replace("name_len", "0")))
+add("cSHAKE: the name left out", KC, FIRST.drop(NAME))
+add("cSHAKE: the customization string left out", KC, FIRST.drop(CUSTOM))
+add("cSHAKE: an empty customization string", KC,
+    FIRST.sub(CUSTOM, CUSTOM.replace("custom_len", "0")))
+add("cSHAKE: a byte less of the customization string", KC,
+    FIRST.sub(CUSTOM, CUSTOM.replace("custom_len", "custom_len - (custom_len != 0)")))
+add("cSHAKE: the customization string before the name", KC, FIRST.all(exchanged(NAME, CUSTOM)))
+add("cSHAKE: the first block not begun", KC, FIRST.drop("keccak_bytepad_begin(sponge);"))
+add("cSHAKE: the first block not filled", KC, FIRST.drop("keccak_bytepad_end(sponge);"))
+add("cSHAKE: the sponge not started", KC, FIRST.drop(START))
+
+NAMED = Region(KC, "void cshake256_init(", "\n}\n")
+PLAIN = "if (custom_len == 0) {"
+BEGIN = "keccak_cshake256(sponge, nullptr, 0, custom, custom_len);"
+add("cshake: SHAKE256 whatever the string", KC, NAMED.sub(PLAIN, "if (true) {"))
+add("cshake: never SHAKE256", KC, NAMED.sub(PLAIN, "if (false) {"))
+add("cshake: SHAKE256 with a string and not without", KC,
+    NAMED.sub(PLAIN, "if (custom_len != 0) {"))
+add("cshake: SHAKE256 with a string of one byte too", KC,
+    NAMED.sub(PLAIN, "if (custom_len <= 1) {"))
+add("cshake: the first block also without a string", KC, NAMED.drop("return;"))
+add("cshake: SHAKE256 not started", KC, NAMED.drop("shake256_init(sponge);"))
+add("cshake: the string as the name", KC,
+    NAMED.sub(BEGIN, "keccak_cshake256(sponge, custom, custom_len, nullptr, 0);"))
+add("cshake: the first block left out", KC, NAMED.drop(BEGIN))
+
+INIT = Region(KC, "void kmac256_init(", "\n}\n")
+BEGUN = "keccak_cshake256(sponge, name, sizeof name, custom, custom_len);"
 KEY = "keccak_absorb_string(sponge, key, key_len);"
-add("kmac: the bits of SHAKE at the end", KC,
-    INIT.sub(START, START.replace("CSHAKE_SUFFIX", "SHAKE_SUFFIX")))
-add("kmac: the bits of SHA-3 at the end", KC,
-    INIT.sub(START, START.replace("CSHAKE_SUFFIX", "SHA3_SUFFIX")))
-add("kmac: the blocks of SHAKE128", KC,
-    INIT.sub(START, START.replace("SHAKE256_RATE", "SHAKE128_RATE")))
 add("kmac: another name", KC, INIT.sub("{'K', 'M', 'A', 'C'}", "{'K', 'M', 'A', 'K'}"))
-add("kmac: a name of three letters", KC, INIT.sub(NAME, NAME.replace("sizeof name", "3")))
-add("kmac: no name", KC, INIT.sub(NAME, NAME.replace("sizeof name", "0")))
-add("kmac: the name left out", KC, INIT.drop(NAME))
-add("kmac: the customization string left out", KC, INIT.drop(CUSTOM))
+add("kmac: a name of three letters", KC, INIT.sub(BEGUN, BEGUN.replace("sizeof name", "3")))
+add("kmac: no name", KC, INIT.sub(BEGUN, BEGUN.replace("sizeof name", "0")))
 add("kmac: an empty customization string", KC,
-    INIT.sub(CUSTOM, CUSTOM.replace("custom_len", "0")))
-add("kmac: the customization string before the name", KC, INIT.all(exchanged(NAME, CUSTOM)))
+    INIT.sub(BEGUN, BEGUN.replace("custom_len", "0")))
 add("kmac: the key for the customization string", KC,
-    INIT.all(replaced((CUSTOM, "@"), (KEY, CUSTOM), ("@", KEY))))
+    INIT.all(replaced((BEGUN, BEGUN.replace("custom, custom_len", "key, key_len")),
+                      (KEY, KEY.replace("key, key_len", "custom, custom_len")))))
+add("kmac: the first block left out", KC, INIT.drop(BEGUN))
 add("kmac: the key left out", KC, INIT.drop(KEY))
 add("kmac: an empty key", KC, INIT.sub(KEY, KEY.replace("key_len", "0")))
-add("kmac: the first block not begun", KC, INIT.drop("keccak_bytepad_begin(sponge);", 0, 2))
-add("kmac: the block of the key not begun", KC, INIT.drop("keccak_bytepad_begin(sponge);", 1, 2))
-add("kmac: the first block not filled", KC, INIT.drop("keccak_bytepad_end(sponge);", 0, 2))
-add("kmac: the block of the key not filled", KC, INIT.drop("keccak_bytepad_end(sponge);", 1, 2))
-add("kmac: the sponge not started", KC, INIT.drop(START))
+add("kmac: the block of the key not begun", KC, INIT.drop("keccak_bytepad_begin(sponge);"))
+add("kmac: the block of the key not filled", KC, INIT.drop("keccak_bytepad_end(sponge);"))
 
 FINISH = Region(KC, "void kmac256_finish(", "\n}\n")
 ENDING = "keccak_absorb(sponge, encoded, keccak_encode(encoded, (uint64_t)out_len * 8, true));"
