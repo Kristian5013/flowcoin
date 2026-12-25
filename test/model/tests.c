@@ -3,16 +3,18 @@
 // file LICENSE or https://opensource.org/license/mit.
 
 #include "engine/model.h"
+#include "engine/model_card.h"
 
 #include "base/bytes.h"
-#include "engine/float32.h"
 #include "crypto/keccak.h"
+#include "engine/float32.h"
 #include "test/check.h"
 #include "test/model/vectors.h"
 #include "test/suites.h"
 
 #include <assert.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1342,6 +1344,600 @@ static void test_stack(void)
 
 #endif
 
+// On a card. What the functions of model_card.h leave in the memory of a
+// card is what their namesakes write on the processor, bit for bit: the
+// matrices of a model from its weights, the shares and the vectors of the
+// way forward, and the gradients of the way back, for every case of
+// vectors.h.
+
+// A piece of the memory of a card at a multiple of 64 bytes, between bytes
+// that hold UNWRITTEN: GUARD of them at least before it, and GUARD behind
+// it.
+struct piece {
+    struct card_memory all;
+    struct card_memory part;
+};
+
+static bool piece_take(struct card *card, struct piece *piece, size_t bytes)
+{
+    uint8_t guard[GUARD + 64];
+
+    *piece = (struct piece){0};
+    if (!card_allocate(card, &piece->all, GUARD + 64 + bytes + GUARD)) {
+        return false;
+    }
+    const size_t lead = GUARD + (size_t)((64 - (piece->all.address + GUARD) % 64) % 64);
+
+    piece->part = card_part(piece->all, lead, bytes);
+    memset(guard, UNWRITTEN, sizeof guard);
+    return card_write(card, piece->all, guard, lead) &&
+           card_write(card, card_part(piece->all, lead + bytes, GUARD), guard, GUARD);
+}
+
+// Whether the bytes around a piece are as they were.
+static bool piece_kept(struct card *card, const struct piece *piece)
+{
+    const size_t lead = (size_t)(piece->part.address - piece->all.address);
+    uint8_t guard[GUARD + 64];
+
+    return card_read(card, guard, piece->all, lead) && all_bytes(guard, lead, UNWRITTEN) &&
+           card_read(card, guard, card_part(piece->all, lead + piece->part.bytes, GUARD),
+                     GUARD) &&
+           all_bytes(guard, GUARD, UNWRITTEN);
+}
+
+// A model of the tests on a card, and the pieces of what its functions
+// take and write there.
+enum : size_t {
+    ON_MODEL,
+    ON_WEIGHTS,
+    ON_GRADIENTS,
+    ON_SET,
+    ON_SHARES,
+    ON_VECTORS,
+    ON_MEMORY,
+    ON_PIECES,
+};
+
+struct on_card {
+    struct model_card model;
+    struct model_card_block blocks[BLOCKS_MAX];
+    struct model_card_floats weights;
+    struct model_card_floats gradients;
+    struct model_card_block_floats weight_blocks[BLOCKS_MAX];
+    struct model_card_block_floats gradient_blocks[BLOCKS_MAX];
+    struct piece pieces[ON_PIECES];
+};
+
+// A matrix of such a model: its terms, and where its weights and its
+// gradient lie.
+struct card_matrix {
+    struct nvfp4_card_matrices *terms;
+    struct card_memory *weights;
+    struct card_memory *gradient;
+};
+
+// The matrices of a model on a card, in the order of list_matrices().
+static size_t list_card(struct card_matrix *list, struct on_card *on)
+{
+    size_t count = 0;
+
+    list[count++] = (struct card_matrix){on->model.embedding, &on->weights.embedding,
+                                         &on->gradients.embedding};
+    list[count++] = (struct card_matrix){on->model.output, &on->weights.output,
+                                         &on->gradients.output};
+    for (size_t at = 0; at < on->model.shape.blocks; at++) {
+        struct model_card_block *const block = &on->blocks[at];
+        struct model_card_block_floats *const kept = &on->weight_blocks[at];
+        struct model_card_block_floats *const back = &on->gradient_blocks[at];
+
+        list[count++] = (struct card_matrix){block->query, &kept->query, &back->query};
+        list[count++] = (struct card_matrix){block->key, &kept->key, &back->key};
+        list[count++] = (struct card_matrix){block->value, &kept->value, &back->value};
+        list[count++] = (struct card_matrix){block->read, &kept->read, &back->read};
+        list[count++] = (struct card_matrix){block->first, &kept->first, &back->first};
+        list[count++] = (struct card_matrix){block->second, &kept->second, &back->second};
+    }
+    return count;
+}
+
+// The bytes of the pieces of a model on a card and of a run of it.
+static void card_bytes(size_t bytes[static ON_PIECES], const struct made *made)
+{
+    const struct model_shape *const shape = &made->model.shape;
+
+    bytes[ON_MODEL] = model_card_bytes(shape);
+    bytes[ON_WEIGHTS] = model_card_floats_bytes(shape);
+    bytes[ON_GRADIENTS] = model_card_floats_bytes(shape);
+    bytes[ON_SET] = model_card_set_bytes(shape);
+    bytes[ON_SHARES] = made->shares_count * sizeof(float);
+    bytes[ON_VECTORS] = made->vectors_count * sizeof(float);
+    bytes[ON_MEMORY] = model_card_back_bytes(shape, made->sequences, made->context);
+}
+
+// Lays a model out in the pieces that it has.
+static void card_lay(struct on_card *on, const struct model_shape *shape)
+{
+    on->model = (struct model_card){.shape = *shape, .blocks = on->blocks};
+    model_card_lay(&on->model, on->pieces[ON_MODEL].part);
+    model_card_floats_lay(&on->weights, on->weight_blocks, shape, on->pieces[ON_WEIGHTS].part);
+    model_card_floats_lay(&on->gradients, on->gradient_blocks, shape,
+                          on->pieces[ON_GRADIENTS].part);
+}
+
+// A case on a card: the model as the processor has it, from its weights
+// where the case has gradients and term by term where it has none; what
+// the model says; and its gradients. The memory that the programs work in
+// holds `fill` in every byte before the way forward, and the other bits
+// before the way back: nothing is read from it that was not written.
+static void card_case(struct card *card, const struct model_case *from, uint8_t fill)
+{
+    const bool set = from->gradients != nullptr;
+    struct matrix list[MATRICES_MAX];
+    struct card_matrix on_list[MATRICES_MAX];
+    size_t bytes[ON_PIECES];
+    struct made made;
+    struct on_card on = {0};
+    size_t largest = 0;
+    bool right = true;
+
+    make_model(&made, from);
+    run(&made, UNWRITTEN);
+    if (set) {
+        run_back(&made, UNWRITTEN);
+    }
+    card_bytes(bytes, &made);
+    for (size_t i = 0; i < ON_PIECES; i++) {
+        if (!piece_take(card, &on.pieces[i], bytes[i])) {
+            CHECK(false);
+            free_model(&made);
+            return;
+        }
+    }
+    card_lay(&on, &made.model.shape);
+
+    const size_t count = list_matrices(list, &made, false);
+
+    CHECK(list_card(on_list, &on) == count);
+    for (size_t i = 0; i < count; i++) {
+        const size_t floats = list[i].rows * list[i].length;
+
+        largest = floats > largest ? floats : largest;
+        if (set) {
+            CHECK(card_write(card, *on_list[i].weights, *list[i].weights,
+                             floats * sizeof(float)));
+            continue;
+        }
+        for (size_t term = 0; term < made.model.shape.terms[list[i].kind]; term++) {
+            CHECK(nvfp4_card_put_at(card, &on_list[i].terms[term], 0, &list[i].terms[term]));
+        }
+    }
+    if (set) {
+        CHECK(model_card_set(card, &on.model, &on.weights, on.pieces[ON_SET].part));
+    }
+
+    // The matrices of the model.
+    struct nvfp4 fetched = {.elements = taken(largest / 2), .scales = taken(largest / 16)};
+
+    for (size_t i = 0; i < count; i++) {
+        for (size_t term = 0; term < made.model.shape.terms[list[i].kind]; term++) {
+            fetched.rows = list[i].rows;
+            fetched.length = list[i].length;
+            fetched.exponent = 12345;
+            CHECK(nvfp4_card_get_at(card, &fetched, &on_list[i].terms[term], 0));
+            right &= same_matrix(&fetched, &list[i].terms[term]);
+        }
+    }
+    CHECK(right);
+
+    // The way forward.
+    const size_t most = made.shares_count > made.vectors_count ? made.shares_count
+                                                               : made.vectors_count;
+    float *const got = taken((most > largest ? most : largest) * sizeof(float));
+    uint8_t *const filled = taken(bytes[ON_MEMORY]);
+
+    memset(filled, fill, bytes[ON_MEMORY]);
+    CHECK(card_write(card, on.pieces[ON_MEMORY].part, filled, bytes[ON_MEMORY]));
+    CHECK(model_card_forward(card, on.pieces[ON_SHARES].part, on.pieces[ON_VECTORS].part,
+                             &on.model, made.tokens, made.sequences, made.context,
+                             on.pieces[ON_MEMORY].part));
+    CHECK(card_read(card, got, on.pieces[ON_VECTORS].part, bytes[ON_VECTORS]));
+    CHECK(same(got, made.vectors, made.vectors_count));
+    CHECK(card_read(card, got, on.pieces[ON_SHARES].part, bytes[ON_SHARES]));
+    CHECK(same(got, made.shares, made.shares_count));
+
+    // The way back.
+    if (set) {
+        const size_t numbers = model_card_back_spare(&made.model.shape, made.sequences,
+                                                     made.context);
+        uint32_t *const spare = taken(numbers * sizeof(uint32_t));
+
+        memset(spare, fill, numbers * sizeof(uint32_t) + GUARD);
+        memset(filled, (uint8_t)~fill, bytes[ON_MEMORY]);
+        CHECK(card_write(card, on.pieces[ON_MEMORY].part, filled, bytes[ON_MEMORY]));
+        CHECK(model_card_back(card, &on.gradients, &on.model, made.tokens, made.targets,
+                              on.pieces[ON_SHARES].part, on.pieces[ON_VECTORS].part,
+                              made.sequences, made.context, made.key,
+                              on.pieces[ON_MEMORY].part, spare));
+        right = true;
+        for (size_t i = 0; i < count; i++) {
+            const size_t floats = list[i].rows * list[i].length;
+
+            CHECK(card_read(card, got, *on_list[i].gradient, floats * sizeof(float)));
+            right &= same(got, *list[i].gradient, floats);
+        }
+        CHECK(right);
+        // The vectors are as the way forward left them.
+        CHECK(card_read(card, got, on.pieces[ON_VECTORS].part, bytes[ON_VECTORS]));
+        CHECK(same(got, made.vectors, made.vectors_count));
+        CHECK(all_bytes((const uint8_t *)(const void *)(spare + numbers), GUARD, fill));
+        free(spare);
+    }
+    // Nothing was written beside a piece, and the card is good.
+    right = true;
+    for (size_t i = 0; i < ON_PIECES; i++) {
+        right &= piece_kept(card, &on.pieces[i]);
+    }
+    CHECK(right && card->failure == 0);
+    for (size_t i = ON_PIECES; i-- > 0;) {
+        card_free(card, on.pieces[i].all);
+    }
+    free(filled);
+    free(got);
+    free(fetched.elements);
+    free(fetched.scales);
+    free_model(&made);
+}
+
+static void test_card_cases(struct card *card)
+{
+    for (size_t i = 0; i < COUNT(model_cases); i++) {
+        card_case(card, &model_cases[i], i % 2 == 0 ? UNWRITTEN : (uint8_t)~UNWRITTEN);
+    }
+}
+
+// The calls on a card that are refused, and those that a card which has
+// failed answers with false. Neither reaches the driver, so they are made
+// with a card that is none, for a model in pieces that there are none of.
+enum card_function {
+    CARD_BYTES,
+    CARD_FLOATS_BYTES,
+    CARD_SET_BYTES,
+    CARD_FORWARD_BYTES,
+    CARD_BACK_BYTES,
+    CARD_BACK_SPARE,
+    CARD_LAY,
+    CARD_FLOATS_LAY,
+    CARD_SET,
+    CARD_FORWARD,
+    CARD_BACK,
+    CARD_FUNCTIONS,
+};
+
+struct card_call {
+    enum card_function function;
+    struct on_card *on;
+    struct made *made;
+    struct model_shape shape;
+    size_t sequences;
+    size_t context;
+};
+
+static void run_card_call(void *argument)
+{
+    const struct card_call *const call = argument;
+    struct on_card *const on = call->on;
+    struct made *const made = call->made;
+    struct card card = {.failure = 1, .threads = CARD_THREADS};
+    // More numbers than the way back of any model here works in. A call
+    // that is to be refused may ask for more, and is refused before one is
+    // written.
+    static uint32_t spare[2048];
+    volatile size_t bytes = 0;
+    bool answered = false;
+
+    switch (call->function) {
+    case CARD_BYTES:
+        bytes = model_card_bytes(&call->shape);
+        break;
+    case CARD_FLOATS_BYTES:
+        bytes = model_card_floats_bytes(&call->shape);
+        break;
+    case CARD_SET_BYTES:
+        bytes = model_card_set_bytes(&call->shape);
+        break;
+    case CARD_FORWARD_BYTES:
+        bytes = model_card_forward_bytes(&call->shape, call->sequences, call->context);
+        break;
+    case CARD_BACK_BYTES:
+        bytes = model_card_back_bytes(&call->shape, call->sequences, call->context);
+        break;
+    case CARD_BACK_SPARE:
+        bytes = model_card_back_spare(&call->shape, call->sequences, call->context);
+        break;
+    case CARD_LAY:
+        on->model.shape = call->shape;
+        model_card_lay(&on->model, on->pieces[ON_MODEL].part);
+        break;
+    case CARD_FLOATS_LAY:
+        model_card_floats_lay(&on->weights, on->weight_blocks, &call->shape,
+                              on->pieces[ON_WEIGHTS].part);
+        break;
+    case CARD_SET:
+        answered = model_card_set(&card, &on->model, &on->weights, on->pieces[ON_SET].part);
+        break;
+    case CARD_FORWARD:
+        answered = model_card_forward(&card, on->pieces[ON_SHARES].part,
+                                      on->pieces[ON_VECTORS].part, &on->model, made->tokens,
+                                      call->sequences, call->context,
+                                      on->pieces[ON_MEMORY].part);
+        break;
+    default:
+        answered = model_card_back(&card, &on->gradients, &on->model, made->tokens,
+                                   made->targets, on->pieces[ON_SHARES].part,
+                                   on->pieces[ON_VECTORS].part, call->sequences, call->context,
+                                   made->key, on->pieces[ON_MEMORY].part, spare);
+        break;
+    }
+    (void)bytes;
+    if (answered) {
+        abort();
+    }
+}
+
+// Whether each of the given functions refuses a call.
+static bool card_refused(struct card_call *call, const enum card_function *functions,
+                         size_t count)
+{
+    bool refused = true;
+
+    for (size_t i = 0; i < count; i++) {
+        call->function = functions[i];
+        refused &= check_aborts(run_card_call, call);
+    }
+    return refused;
+}
+
+static void test_card_refused(void)
+{
+    static const enum card_function of_shape[] = {CARD_BYTES,         CARD_FLOATS_BYTES,
+                                                  CARD_SET_BYTES,     CARD_FORWARD_BYTES,
+                                                  CARD_BACK_BYTES,    CARD_BACK_SPARE,
+                                                  CARD_LAY,           CARD_FLOATS_LAY};
+    static const enum card_function of_run[] = {CARD_FORWARD_BYTES, CARD_BACK_BYTES,
+                                                CARD_BACK_SPARE,    CARD_FORWARD, CARD_BACK};
+    static const enum card_function of_model[] = {CARD_SET, CARD_FORWARD, CARD_BACK};
+    static const enum card_function both_ways[] = {CARD_FORWARD, CARD_BACK};
+    static const enum card_function setting[] = {CARD_SET};
+    static const enum card_function forward[] = {CARD_FORWARD};
+    static const enum card_function back[] = {CARD_BACK};
+    static const enum card_function laying[] = {CARD_LAY};
+    static const enum card_function floats_laying[] = {CARD_FLOATS_LAY};
+    struct card_matrix on_list[MATRICES_MAX];
+    size_t bytes[ON_PIECES];
+    struct made made;
+    struct on_card on = {0};
+    struct card_call call;
+
+    // Two blocks, two sequences, and sizes that all differ.
+    make_model(&made, case_of(19));
+    card_bytes(bytes, &made);
+    for (size_t i = 0; i < ON_PIECES; i++) {
+        on.pieces[i].part = (struct card_memory){(uint64_t)(i + 1) << 36, bytes[i]};
+    }
+    card_lay(&on, &made.model.shape);
+    call = (struct card_call){0, &on, &made, made.model.shape, made.sequences, made.context};
+
+    const size_t count = list_card(on_list, &on);
+
+    for (size_t function = 0; function < CARD_FUNCTIONS; function++) {
+        call.function = (enum card_function)function;
+        CHECK(!check_aborts(run_card_call, &call));
+    }
+
+    // A shape that is not valid.
+    call.shape.width += 1;
+    CHECK(card_refused(&call, of_shape, COUNT(of_shape)));
+    call.shape.width -= 1;
+    call.shape.terms[MODEL_VALUES] = 3;
+    CHECK(card_refused(&call, of_shape, COUNT(of_shape)));
+    call.shape.terms[MODEL_VALUES] = 1;
+    // No sequence, a context that is not whole heads, and more places than
+    // are computed at a time.
+    call.sequences = 0;
+    CHECK(card_refused(&call, of_run, COUNT(of_run)));
+    call.sequences = made.sequences;
+    call.context = MODEL_HEAD + 1;
+    CHECK(card_refused(&call, of_run, COUNT(of_run)));
+    call.context = 0;
+    CHECK(card_refused(&call, of_run, COUNT(of_run)));
+    call.context = MODEL_PLACES_MAX;
+    CHECK(card_refused(&call, of_run, COUNT(of_run)));
+    call.sequences = 1;
+    call.function = CARD_FORWARD_BYTES;
+    CHECK(!check_aborts(run_card_call, &call));
+    call.sequences = made.sequences;
+    call.context = made.context;
+
+    // Pieces that are not at a multiple of 64 bytes: of the model, of
+    // floats for its weights, and of what the programs work in.
+    on.pieces[ON_MODEL].part.address += 32;
+    CHECK(card_refused(&call, laying, 1));
+    on.pieces[ON_MODEL].part.address -= 32;
+    on.pieces[ON_WEIGHTS].part.address += 32;
+    CHECK(card_refused(&call, floats_laying, 1));
+    on.pieces[ON_WEIGHTS].part.address -= 32;
+    on.pieces[ON_SET].part.address += 32;
+    CHECK(card_refused(&call, setting, 1));
+    on.pieces[ON_SET].part.address -= 32;
+    on.pieces[ON_MEMORY].part.address += 32;
+    CHECK(card_refused(&call, both_ways, 2));
+    on.pieces[ON_MEMORY].part.address -= 32;
+    // And those with a byte less than the programs work in: the way
+    // forward takes fewer than the way back.
+    on.pieces[ON_SET].part.bytes -= 1;
+    CHECK(card_refused(&call, setting, 1));
+    on.pieces[ON_SET].part.bytes += 1;
+    on.pieces[ON_MEMORY].part.bytes -= 1;
+    CHECK(card_refused(&call, back, 1));
+    call.function = CARD_FORWARD;
+    CHECK(!check_aborts(run_card_call, &call));
+    on.pieces[ON_MEMORY].part.bytes =
+        model_card_forward_bytes(&made.model.shape, made.sequences, made.context) - 1;
+    CHECK(card_refused(&call, forward, 1));
+    on.pieces[ON_MEMORY].part.bytes += 1;
+    CHECK(!check_aborts(run_card_call, &call));
+    on.pieces[ON_MEMORY].part.bytes = bytes[ON_MEMORY];
+
+    // Shares and vectors where no float lies, and a float too few.
+    for (size_t which = ON_SHARES; which <= ON_VECTORS; which++) {
+        on.pieces[which].part.address += 2;
+        CHECK(card_refused(&call, both_ways, 2));
+        on.pieces[which].part.address -= 2;
+        on.pieces[which].part.bytes -= 1;
+        CHECK(card_refused(&call, both_ways, 2));
+        on.pieces[which].part.bytes += 1;
+    }
+
+    // A matrix of the model of other sizes than its shape gives it, or
+    // more than one of it; and a piece for its weights or for its gradient
+    // where no float lies, or with a float too few: each in turn.
+    for (size_t i = 0; i < count; i++) {
+        struct nvfp4_card_matrices *const matrix = &on_list[i].terms[0];
+
+        matrix->rows += MODEL_HEAD;
+        CHECK(card_refused(&call, of_model, COUNT(of_model)));
+        matrix->rows -= MODEL_HEAD;
+        matrix->length += MODEL_HEAD;
+        CHECK(card_refused(&call, of_model, COUNT(of_model)));
+        matrix->length -= MODEL_HEAD;
+        matrix->count += 1;
+        CHECK(card_refused(&call, of_model, COUNT(of_model)));
+        matrix->count -= 1;
+        on_list[i].weights->address += 2;
+        CHECK(card_refused(&call, setting, 1));
+        on_list[i].weights->address -= 2;
+        on_list[i].weights->bytes -= 64;
+        CHECK(card_refused(&call, setting, 1));
+        on_list[i].weights->bytes += 64;
+        on_list[i].gradient->address += 2;
+        CHECK(card_refused(&call, back, 1));
+        on_list[i].gradient->address -= 2;
+        on_list[i].gradient->bytes -= 64;
+        CHECK(card_refused(&call, back, 1));
+        on_list[i].gradient->bytes += 64;
+    }
+    for (size_t function = CARD_SET; function < CARD_FUNCTIONS; function++) {
+        call.function = (enum card_function)function;
+        CHECK(!check_aborts(run_card_call, &call));
+    }
+
+    // The second term of a matrix as well, in a model with two terms for
+    // every kind.
+    struct card_matrix other_list[MATRICES_MAX];
+    struct on_card other = {0};
+    struct made two;
+
+    make_model(&two, case_of(20));
+    card_bytes(bytes, &two);
+    for (size_t i = 0; i < ON_PIECES; i++) {
+        other.pieces[i].part = (struct card_memory){(uint64_t)(i + 1) << 36, bytes[i]};
+    }
+    card_lay(&other, &two.model.shape);
+    call = (struct card_call){0, &other, &two, two.model.shape, two.sequences, two.context};
+    for (size_t function = CARD_SET; function < CARD_FUNCTIONS; function++) {
+        call.function = (enum card_function)function;
+        CHECK(!check_aborts(run_card_call, &call));
+    }
+    for (size_t i = 0; i < list_card(other_list, &other); i++) {
+        struct nvfp4_card_matrices *const matrix = &other_list[i].terms[1];
+
+        matrix->rows += MODEL_HEAD;
+        CHECK(card_refused(&call, of_model, COUNT(of_model)));
+        matrix->rows -= MODEL_HEAD;
+    }
+    free_model(&two);
+    card_bytes(bytes, &made);
+    call = (struct card_call){0, &on, &made, made.model.shape, made.sequences, made.context};
+
+    // A token or a target that the model does not have: at the first
+    // place, and at the last.
+    const size_t last = made.sequences * made.context - 1;
+
+    made.tokens[0] = (uint32_t)made.model.shape.tokens;
+    CHECK(card_refused(&call, both_ways, 2));
+    made.tokens[0] = 0;
+    made.tokens[last] = UINT32_MAX;
+    CHECK(card_refused(&call, both_ways, 2));
+    made.tokens[last] = 0;
+    made.targets[0] = (uint32_t)made.model.shape.tokens;
+    CHECK(card_refused(&call, back, 1));
+    made.targets[0] = (uint32_t)made.model.shape.tokens - 1;
+    made.targets[last] = (uint32_t)made.model.shape.tokens;
+    CHECK(card_refused(&call, back, 1));
+    made.targets[last] = 0;
+    for (size_t function = CARD_SET; function < CARD_FUNCTIONS; function++) {
+        call.function = (enum card_function)function;
+        CHECK(!check_aborts(run_card_call, &call));
+    }
+    free_model(&made);
+}
+
+#if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__)
+
+// The stack that the functions for a card take themselves, which
+// model_card.h puts below 32 KiB: with a card that has failed, which no
+// driver is called for.
+static void test_card_stack(void)
+{
+    enum : size_t { MOST = 32 * 1024 };
+    size_t bytes[ON_PIECES];
+    struct made made;
+    struct on_card on = {0};
+    struct card_call call;
+
+    // Two terms for every kind.
+    make_model(&made, case_of(20));
+    card_bytes(bytes, &made);
+    for (size_t i = 0; i < ON_PIECES; i++) {
+        on.pieces[i].part = (struct card_memory){(uint64_t)(i + 1) << 36, bytes[i]};
+    }
+    card_lay(&on, &made.model.shape);
+    call = (struct card_call){0, &on, &made, made.model.shape, made.sequences, made.context};
+    for (size_t function = 0; function < CARD_FUNCTIONS; function++) {
+        call.function = (enum card_function)function;
+        CHECK(check_stack(run_card_call, &call).len < MOST);
+    }
+    free_model(&made);
+}
+
+#endif
+
+static void test_cards(void)
+{
+    const size_t count = check_cards();
+
+    test_card_refused();
+#if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__)
+    test_card_stack();
+#endif
+    if (count == 0) {
+        printf("skip the model on a card: there is none to test with\n");
+    }
+    for (size_t index = 0; index < count; index++) {
+        struct card card;
+
+        // Whether a card is to open is for the tests of the cards to say.
+        if (!card_open(&card, index)) {
+            printf("skip the model on card %zu: its driver does not give it out\n", index);
+            continue;
+        }
+        test_card_cases(&card);
+        CHECK(card.failure == 0);
+        card_close(&card);
+    }
+}
+
 void test_model(void)
 {
     test_cases();
@@ -1359,4 +1955,5 @@ void test_model(void)
 #if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__)
     test_stack();
 #endif
+    test_cards();
 }

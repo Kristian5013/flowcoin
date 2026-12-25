@@ -9,11 +9,15 @@
 // every array in memory of its own, a second term against the difference
 // that the processor computes in doubles, a product of terms against the
 // sums of the processor in the order that model.h gives, and the copies
-// of a head against the places that they are to take.
+// of a head against the places that they are to take. And of
+// model_card.c: where the pieces of a run lie in the memory of a card, its
+// two programs by their digests and by what is asked of a card for them,
+// and a run with every piece in memory of its own.
 //
-// So this file is model.c with tests after it. The functions that model.c
-// offers are renamed here, to leave the names to the core that the other
-// tests call.
+// So this file is model.c and model_card.c with tests after them, and
+// before them what stands in for a card where a test asks for that. The
+// functions that the two offer are renamed here, to leave the names to
+// the core that the other tests call.
 #define model_shape_valid model_parts_shape_valid
 #define model_valid model_parts_valid
 #define model_forward_bytes model_parts_forward_bytes
@@ -21,10 +25,331 @@
 #define model_set model_parts_set
 #define model_back_bytes model_parts_back_bytes
 #define model_back model_parts_back
+#define model_card_bytes model_parts_card_bytes
+#define model_card_floats_bytes model_parts_card_floats_bytes
+#define model_card_lay model_parts_card_lay
+#define model_card_floats_lay model_parts_card_floats_lay
+#define model_card_set_bytes model_parts_card_set_bytes
+#define model_card_set model_parts_card_set
+#define model_card_forward_bytes model_parts_card_forward_bytes
+#define model_card_forward model_parts_card_forward
+#define model_card_back_bytes model_parts_card_back_bytes
+#define model_card_back_spare model_parts_card_back_spare
+#define model_card_back model_parts_card_back
+
+#include "engine/card.h"
+#include "engine/float32_card.h"
+#include "engine/nvfp4_card.h"
+
+#include <assert.h>
+#include <string.h>
+
+// What model_card.c asks of a card goes through the functions below: the
+// programs of the two files that it builds on, the bytes that it writes
+// to a card itself, and the runs of its own two programs. Each leaves the
+// call to the card, unless a test has them answer in its place: the
+// first so many calls with true and every later one with false, as by a
+// card that fails there. And where a test notes the runs of the model's
+// own programs, those are noted and answered as it says.
+static struct {
+    bool on;
+    size_t good;
+    size_t calls;
+} stood;
+
+enum : size_t { NOTED_MAX = 4 };
+
+struct noted_run {
+    struct card *card;
+    const struct card_program *program;
+    const char *entry;
+    size_t blocks;
+    size_t threads;
+    uint64_t parameters[CARD_PARAMETERS];
+    size_t count;
+};
+
+static struct {
+    bool on;
+    bool answer;
+    size_t calls;
+    struct noted_run runs[NOTED_MAX];
+} noted;
+
+// Whether a call is answered here, and with what.
+static bool stand_in(struct card *card, bool *answer)
+{
+    if (!stood.on) {
+        return false;
+    }
+    *answer = stood.calls++ < stood.good;
+    if (!*answer) {
+        card->failure = 7;
+    }
+    return true;
+}
+
+static bool model_parts_card_run(struct card *card, const struct card_program *program,
+                                 const char *entry, size_t blocks, size_t threads,
+                                 const uint64_t *parameters, size_t count)
+{
+    bool answer;
+
+    if (stand_in(card, &answer)) {
+        return answer;
+    }
+    if (!noted.on) {
+        return card_run(card, program, entry, blocks, threads, parameters, count);
+    }
+    assert(count <= CARD_PARAMETERS && noted.calls < NOTED_MAX);
+    struct noted_run *const run = &noted.runs[noted.calls++];
+
+    run->card = card;
+    run->program = program;
+    run->entry = entry;
+    run->blocks = blocks;
+    run->threads = threads;
+    run->count = count;
+    memset(run->parameters, 0x5c, sizeof run->parameters);
+    memcpy(run->parameters, parameters, count * sizeof parameters[0]);
+    return noted.answer;
+}
+
+static bool model_parts_card_write(struct card *card, struct card_memory to, const void *from,
+                                   size_t bytes)
+{
+    bool answer;
+
+    return stand_in(card, &answer) ? answer : card_write(card, to, from, bytes);
+}
+
+static bool model_parts_add(struct card *card, struct card_memory sums, struct card_memory a,
+                            struct card_memory b, size_t count)
+{
+    bool answer;
+
+    return stand_in(card, &answer) ? answer : float32_card_add(card, sums, a, b, count);
+}
+
+static bool model_parts_square(struct card *card, struct card_memory squares,
+                               struct card_memory values, size_t count)
+{
+    bool answer;
+
+    return stand_in(card, &answer) ? answer : float32_card_square(card, squares, values, count);
+}
+
+static bool model_parts_square_back(struct card *card, struct card_memory back,
+                                    struct card_memory values, struct card_memory gradients,
+                                    size_t count)
+{
+    bool answer;
+
+    return stand_in(card, &answer)
+               ? answer
+               : float32_card_square_back(card, back, values, gradients, count);
+}
+
+static bool model_parts_add_at(struct card *card, struct card_memory floats,
+                               struct card_memory at, size_t rows, size_t length, float value)
+{
+    bool answer;
+
+    return stand_in(card, &answer) ? answer
+                                   : float32_card_add_at(card, floats, at, rows, length, value);
+}
+
+static bool model_parts_add_rows(struct card *card, struct card_memory sums,
+                                 struct card_memory values, struct card_memory order,
+                                 struct card_memory starts, size_t rows, size_t length,
+                                 size_t added)
+{
+    bool answer;
+
+    return stand_in(card, &answer)
+               ? answer
+               : float32_card_add_rows(card, sums, values, order, starts, rows, length, added);
+}
+
+static bool model_parts_norm(struct card *card, struct card_memory normed,
+                             struct card_memory scales, struct card_memory values, size_t rows,
+                             size_t length)
+{
+    bool answer;
+
+    return stand_in(card, &answer) ? answer
+                                   : float32_card_norm(card, normed, scales, values, rows, length);
+}
+
+static bool model_parts_norm_back(struct card *card, struct card_memory back,
+                                  struct card_memory normed, struct card_memory scales,
+                                  struct card_memory gradients, size_t rows, size_t length)
+{
+    bool answer;
+
+    return stand_in(card, &answer)
+               ? answer
+               : float32_card_norm_back(card, back, normed, scales, gradients, rows, length);
+}
+
+static bool model_parts_turn(struct card *card, struct card_memory turned,
+                             struct card_memory values, size_t rows, size_t length,
+                             uint64_t first, size_t period, bool back)
+{
+    bool answer;
+
+    return stand_in(card, &answer)
+               ? answer
+               : float32_card_turn(card, turned, values, rows, length, first, period, back);
+}
+
+static bool model_parts_softmax(struct card *card, struct card_memory shares,
+                                struct card_memory scores, size_t rows, size_t length, int power,
+                                bool causal)
+{
+    bool answer;
+
+    return stand_in(card, &answer)
+               ? answer
+               : float32_card_softmax(card, shares, scores, rows, length, power, causal);
+}
+
+static bool model_parts_softmax_back(struct card *card, struct card_memory back,
+                                     struct card_memory shares, struct card_memory gradients,
+                                     size_t rows, size_t length, int power, bool causal)
+{
+    bool answer;
+
+    return stand_in(card, &answer) ? answer
+                                   : float32_card_softmax_back(card, back, shares, gradients, rows,
+                                                               length, power, causal);
+}
+
+static bool model_parts_products(struct card *card, struct card_memory product,
+                                 const struct nvfp4_card_matrices *a,
+                                 const struct nvfp4_card_matrices *b)
+{
+    bool answer;
+
+    return stand_in(card, &answer) ? answer : nvfp4_card_products(card, product, a, b);
+}
+
+static bool model_parts_exponents(struct card *card, struct card_memory exponents,
+                                  struct card_memory values, size_t count, size_t floats,
+                                  struct card_memory spare)
+{
+    bool answer;
+
+    return stand_in(card, &answer)
+               ? answer
+               : nvfp4_card_exponents(card, exponents, values, count, floats, spare);
+}
+
+static bool model_parts_quantize(struct card *card, const struct nvfp4_card_matrices *to,
+                                 struct card_memory values, bool turned)
+{
+    bool answer;
+
+    return stand_in(card, &answer) ? answer : nvfp4_card_quantize(card, to, values, turned);
+}
+
+static bool model_parts_quantize_transposable(struct card *card,
+                                              const struct nvfp4_card_matrices *to,
+                                              struct card_memory values)
+{
+    bool answer;
+
+    return stand_in(card, &answer) ? answer
+                                   : nvfp4_card_quantize_transposable(card, to, values);
+}
+
+static bool model_parts_quantize_random(struct card *card, const struct nvfp4_card_matrices *to,
+                                        struct card_memory values, bool turned,
+                                        const uint8_t key[static NVFP4_KEY_BYTES],
+                                        uint64_t number, uint64_t step)
+{
+    bool answer;
+
+    return stand_in(card, &answer)
+               ? answer
+               : nvfp4_card_quantize_random(card, to, values, turned, key, number, step);
+}
+
+static bool model_parts_transpose(struct card *card, const struct nvfp4_card_matrices *to,
+                                  const struct nvfp4_card_matrices *from)
+{
+    bool answer;
+
+    return stand_in(card, &answer) ? answer : nvfp4_card_transpose(card, to, from);
+}
+
+static bool model_parts_values(struct card *card, struct card_memory values,
+                               const struct nvfp4_card_matrices *from, bool turned)
+{
+    bool answer;
+
+    return stand_in(card, &answer) ? answer : nvfp4_card_values(card, values, from, turned);
+}
+
+static bool model_parts_values_of(struct card *card, struct card_memory values,
+                                  const struct nvfp4_card_matrices *from,
+                                  struct card_memory which, size_t chosen)
+{
+    bool answer;
+
+    return stand_in(card, &answer) ? answer
+                                   : nvfp4_card_values_of(card, values, from, which, chosen);
+}
+
+#define card_run model_parts_card_run
+#define card_write model_parts_card_write
+#define float32_card_add model_parts_add
+#define float32_card_square model_parts_square
+#define float32_card_square_back model_parts_square_back
+#define float32_card_add_at model_parts_add_at
+#define float32_card_add_rows model_parts_add_rows
+#define float32_card_norm model_parts_norm
+#define float32_card_norm_back model_parts_norm_back
+#define float32_card_turn model_parts_turn
+#define float32_card_softmax model_parts_softmax
+#define float32_card_softmax_back model_parts_softmax_back
+#define nvfp4_card_products model_parts_products
+#define nvfp4_card_exponents model_parts_exponents
+#define nvfp4_card_quantize model_parts_quantize
+#define nvfp4_card_quantize_transposable model_parts_quantize_transposable
+#define nvfp4_card_quantize_random model_parts_quantize_random
+#define nvfp4_card_transpose model_parts_transpose
+#define nvfp4_card_values model_parts_values
+#define nvfp4_card_values_of model_parts_values_of
 
 #include "engine/model.c"
+#include "engine/model_card.c"
 
+#undef card_run
+#undef card_write
+#undef float32_card_add
+#undef float32_card_square
+#undef float32_card_square_back
+#undef float32_card_add_at
+#undef float32_card_add_rows
+#undef float32_card_norm
+#undef float32_card_norm_back
+#undef float32_card_turn
+#undef float32_card_softmax
+#undef float32_card_softmax_back
+#undef nvfp4_card_products
+#undef nvfp4_card_exponents
+#undef nvfp4_card_quantize
+#undef nvfp4_card_quantize_transposable
+#undef nvfp4_card_quantize_random
+#undef nvfp4_card_transpose
+#undef nvfp4_card_values
+#undef nvfp4_card_values_of
+
+#include "base/bytes.h"
 #include "crypto/keccak.h"
+#include "engine/cuda/ptx.h"
+#include "engine/vulkan/spirv.h"
 #include "test/check.h"
 #include "test/suites.h"
 
@@ -1034,6 +1359,1062 @@ static void test_heads(void)
     free(head);
 }
 
+// The card.
+
+static void check_card_digest(struct keccak *sponge, const char *hex)
+{
+    uint8_t expected[32];
+    uint8_t digest[32];
+
+    keccak_squeeze(sponge, digest, sizeof digest);
+    CHECK(unhex(expected, sizeof expected, hex) == sizeof expected);
+    CHECK_BYTES(digest, expected, sizeof digest);
+}
+
+// The two entries of the program of model_card.c are the same on every
+// machine, whatever compiled this file: so many steps for so many
+// parameters as the program describes them, and what each kind of card is
+// given of that, which is so many words of a module in SPIR-V and so many
+// bytes of a text in PTX, with this the SHAKE256 of the module as a file,
+// its words in little-endian order, and this that of the text.
+//
+// They are the modules that the validator of SPIRV-Tools accepted under
+// the rules of Vulkan 1.3 and the texts that the driver of the RTX 5090
+// translated, and what the cards were measured with. An entry that differs
+// from these is another program: it is validated and measured again
+// before its digests are written here.
+static void test_card_entries(void)
+{
+    static const struct {
+        const char *entry;
+        size_t steps;
+        size_t parameters;
+        size_t words;
+        const char *module;
+        size_t bytes;
+        const char *text;
+    } entries[] = {
+        {"model_heads", 38, 5, 566,
+         "43076c6ab0b8575c0314aebc22da5584b7e398f60d17c355f6ec15357d1385ef", 1312,
+         "25e407edf2cf6a978bc65378ac9cbb19cce48f7277c635296483bb34dc32dbff"},
+        {"model_minus", 12, 1, 409,
+         "bd989941da6b0f6cd4622dfb07af652dfcca46609f2152d6b3080602afbb48cd", 587,
+         "b50c590958a70a13fd9073ab926a8cfcbf611d64dd219cbc4aafe2eb13358c5c"},
+    };
+    static uint32_t words[CARD_SPIRV_WORDS];
+    static char text[CARD_PTX_BYTES];
+
+    CHECK(MODEL_CARD_THREADS == 128 && model_card_program.ptx == nullptr);
+    for (size_t e = 0; e < COUNT(entries); e++) {
+        struct keccak sponge;
+        const struct card_code *const code =
+            card_code_take(&model_card_program, entries[e].entry, MODEL_CARD_THREADS);
+        const size_t count = card_spirv(words, code);
+        const size_t bytes = card_ptx(text, code);
+
+        CHECK(code->count == entries[e].steps && code->parameters == entries[e].parameters);
+        card_code_give();
+        CHECK(count == entries[e].words && bytes == entries[e].bytes);
+        shake256_init(&sponge);
+        for (size_t i = 0; i < count; i++) {
+            uint8_t word[4];
+
+            store32_le(word, words[i]);
+            keccak_absorb(&sponge, word, sizeof word);
+        }
+        check_card_digest(&sponge, entries[e].module);
+        shake256_init(&sponge);
+        keccak_absorb(&sponge, (const uint8_t *)text, bytes);
+        check_card_digest(&sponge, entries[e].text);
+    }
+}
+
+// What the program does not describe: an entry of another name, and blocks
+// of other threads than every card has.
+struct card_built {
+    const char *entry;
+    size_t threads;
+};
+
+static void run_card_built(void *argument)
+{
+    const struct card_built *const built = argument;
+
+    if (card_code_take(&model_card_program, built->entry, built->threads) == nullptr) {
+        abort();
+    }
+    card_code_give();
+}
+
+static void test_card_built(void)
+{
+    static const struct {
+        struct card_built built;
+        bool refused;
+    } cases[] = {
+        {{"model_heads", 128}, false}, {{"model_minus", 128}, false},
+        {{"model_heads", 64}, true},   {{"model_heads", 129}, true},
+        {{"model_minus", 127}, true},  {{"model_minus", 256}, true},
+        {{"model_head", 128}, true},   {{"model_headss", 128}, true},
+        {{"model_minu", 128}, true},   {{"model_minuss", 128}, true},
+        {{"model_other", 128}, true},
+    };
+
+    for (size_t c = 0; c < COUNT(cases); c++) {
+        struct card_built built = cases[c].built;
+
+        CHECK(check_aborts(run_card_built, &built) == cases[c].refused);
+    }
+}
+
+// What the two programs ask of a card: one run of the entry in blocks of
+// 128 threads, as many as the floats are blocks. For the heads its
+// parameters are where the floats go and where they come from, the
+// context, the heads of a vector and whether the floats go back into the
+// vectors; for the other sign, where the floats lie. The function returns
+// what the card answers. Floats that are no whole blocks are refused.
+struct card_started {
+    size_t floats;
+};
+
+static void run_card_started(void *argument)
+{
+    const struct card_started *const started = argument;
+    struct card card = {.kind = CARD_SPIRV, .threads = CARD_THREADS};
+
+    noted.on = true;
+    noted.answer = false;
+    noted.calls = 0;
+    if (model_card_minus(&card, (struct card_memory){4096, 0}, started->floats)) {
+        abort();
+    }
+}
+
+static void test_card_asked(void)
+{
+    static const size_t shapes[][3] = {
+        // The width, the sequences and the context.
+        {64, 1, 64}, {128, 2, 64}, {192, 3, 128}, {64, 1, 2}, {65536, 1, 64}, {64, 8192, 64},
+    };
+    static const size_t counts[] = {128, 256, 4096, 100096, (size_t)1 << 33};
+    static const size_t odd[] = {1, 127, 129, 4160};
+    struct card card = {.kind = CARD_SPIRV, .threads = CARD_THREADS};
+    const struct card_memory out = {UINT64_C(0x1235) << 40, 0};
+    const struct card_memory in = {UINT64_C(0x1236) << 40, 0};
+
+    noted.on = true;
+    for (size_t s = 0; s < COUNT(shapes); s++) {
+        const struct model_shape shape = {.width = shapes[s][0]};
+        const size_t floats = shapes[s][0] * shapes[s][1] * shapes[s][2];
+
+        for (int way = 0; way < 4; way++) {
+            const uint64_t expected[5] = {out.address, in.address, shapes[s][2],
+                                          shapes[s][0] / 64, (uint64_t)(way / 2)};
+
+            noted.calls = 0;
+            noted.answer = way % 2 != 0;
+            CHECK(model_card_heads(&card, out, in, &shape, shapes[s][1], shapes[s][2],
+                                   way / 2 != 0) == noted.answer);
+            CHECK(noted.calls == 1 && noted.runs[0].card == &card &&
+                  noted.runs[0].program == &model_card_program &&
+                  strcmp(noted.runs[0].entry, "model_heads") == 0);
+            CHECK(noted.runs[0].blocks == floats / 128 && noted.runs[0].threads == 128);
+            CHECK(noted.runs[0].count == 5 &&
+                  memcmp(noted.runs[0].parameters, expected, sizeof expected) == 0);
+        }
+    }
+    for (size_t c = 0; c < COUNT(counts); c++) {
+        const uint64_t expected[1] = {in.address};
+
+        for (int answer = 0; answer < 2; answer++) {
+            noted.calls = 0;
+            noted.answer = answer != 0;
+            CHECK(model_card_minus(&card, in, counts[c]) == noted.answer);
+            CHECK(noted.calls == 1 && noted.runs[0].card == &card &&
+                  noted.runs[0].program == &model_card_program &&
+                  strcmp(noted.runs[0].entry, "model_minus") == 0);
+            CHECK(noted.runs[0].blocks == counts[c] / 128 && noted.runs[0].threads == 128);
+            CHECK(noted.runs[0].count == 1 &&
+                  memcmp(noted.runs[0].parameters, expected, sizeof expected) == 0);
+        }
+    }
+    noted.on = false;
+    for (size_t c = 0; c < COUNT(odd); c++) {
+        struct card_started started = {odd[c]};
+
+        CHECK(check_aborts(run_card_started, &started));
+    }
+    CHECK(!check_aborts(run_card_started, &(struct card_started){256}));
+}
+
+// A piece of the space of a run on a card, with the bytes that it is to
+// have.
+struct card_field {
+    struct card_memory *memory;
+    size_t bytes;
+};
+
+enum : size_t { CARD_FIELDS_MAX = 160 };
+
+static size_t card_field(struct card_field *fields, size_t count, struct card_memory *memory,
+                         size_t bytes)
+{
+    assert(count < CARD_FIELDS_MAX);
+    fields[count] = (struct card_field){memory, bytes};
+    return count + 1;
+}
+
+// The bytes of a matrix on a card, whose vectors are whole records here:
+// 32 bytes of elements and four scales for every group of each.
+static size_t card_matrix_bytes(size_t rows, size_t length)
+{
+    return rows * (length / 2 + length / 16);
+}
+
+// The matrices of the terms of a place, so many of the given sizes for
+// each term, each with a word for its exponent.
+static size_t card_field_terms(struct card_field *fields, size_t count,
+                               struct nvfp4_card_matrices *terms, size_t terms_count,
+                               size_t matrices, size_t rows, size_t length)
+{
+    for (size_t term = 0; term < terms_count; term++) {
+        count = card_field(fields, count, &terms[term].memory,
+                           matrices * card_matrix_bytes(rows, length));
+        count = card_field(fields, count, &terms[term].exponents, matrices * sizeof(int32_t));
+    }
+    return count;
+}
+
+// What the spare floats of a run on a card are to have room for, by the
+// kinds that have two terms: the product that is added to another, and
+// the place whose second term is a matrix of what the first left. Written
+// out here from the steps of model.h, for all heads of all sequences at a
+// time: what a head has of the vectors is as many floats as the vectors,
+// and the scores of all heads are SQUARE.
+static const struct {
+    enum size_kind product;
+    enum size_kind place;
+} card_needs[MODEL_KINDS] = {
+    [MODEL_EMBEDDING] = {WIDE, NONE},     [MODEL_QUERY] = {WIDE, NONE},
+    [MODEL_KEY] = {WIDE, NONE},           [MODEL_VALUE] = {WIDE, NONE},
+    [MODEL_READ] = {WIDE, NONE},          [MODEL_FIRST] = {HIDDEN, NONE},
+    [MODEL_SECOND] = {WIDE, NONE},        [MODEL_OUTPUT] = {TOKENS, NONE},
+    [MODEL_GIVEN] = {WIDE, WIDE},         [MODEL_QUERIES] = {SQUARE, WIDE},
+    [MODEL_KEYS] = {SQUARE, WIDE},        [MODEL_SHARES] = {WIDE, SQUARE},
+    [MODEL_VALUES] = {WIDE, WIDE},        [MODEL_READING] = {WIDE, WIDE},
+    [MODEL_GIVEN_AGAIN] = {HIDDEN, WIDE}, [MODEL_SQUARES] = {WIDE, HIDDEN},
+    [MODEL_GIVEN_LAST] = {TOKENS, WIDE},  [MODEL_GRADIENTS] = {NONE, NONE},
+};
+
+// The pieces of a space in the order in which a run lays them out, each
+// with the bytes that the steps of model.h take for it: those of the way
+// forward, and with `back` those of the way back behind them.
+static size_t card_fields_of(struct card_field *fields, struct model_card_space *space,
+                             const struct model_shape *shape, size_t sequences, size_t context,
+                             bool back)
+{
+    const uint8_t *const terms = shape->terms;
+    const size_t places = sequences * context;
+    const size_t width = shape->width;
+    const size_t all = sequences * (width / MODEL_HEAD);
+    const size_t of[TOKENS + 1] = {
+        [NONE] = 0,
+        [WIDE] = places * width,
+        [HIDDEN] = places * shape->hidden,
+        [SQUARE] = all * context * context,
+        [HEAD] = 0,
+        [TOKENS] = places * shape->tokens,
+    };
+    const size_t wide = of[WIDE] * sizeof(float);
+    const size_t hidden = of[HIDDEN] * sizeof(float);
+    const size_t square = of[SQUARE] * sizeof(float);
+    const size_t most_vectors = larger(larger(width, shape->hidden), shape->tokens);
+    size_t spare = 0;
+    size_t most = 1;
+    size_t work = 0;
+    size_t count = 0;
+
+    for (size_t kind = 0; kind < MODEL_KINDS; kind++) {
+        if (terms[kind] > 1) {
+            spare = larger(spare, larger(of[card_needs[kind].product], of[card_needs[kind].place]));
+            most = 2;
+        }
+    }
+    // On the way back a second term of any kind makes the spare floats as
+    // many as the largest gradient and the largest matrix.
+    if (back && most > 1) {
+        spare = larger(spare, larger(larger(of[WIDE], of[HIDDEN]), larger(of[TOKENS], of[SQUARE])));
+        spare = larger(spare, width * most_vectors);
+    }
+    // What the exponents take of the floats that are made matrices of
+    // together: those of all places, and those of every head.
+    work = larger(work, nvfp4_card_exponents_bytes(1, of[WIDE]));
+    work = larger(work, nvfp4_card_exponents_bytes(1, of[HIDDEN]));
+    work = larger(work, nvfp4_card_exponents_bytes(1, of[TOKENS]));
+    work = larger(work, nvfp4_card_exponents_bytes(all, context * MODEL_HEAD));
+    work = larger(work, nvfp4_card_exponents_bytes(all, context * context));
+
+    count = card_field(fields, count, &space->given, wide);
+    count = card_field(fields, count, &space->queries, wide);
+    count = card_field(fields, count, &space->keys, wide);
+    count = card_field(fields, count, &space->values, wide);
+    count = card_field(fields, count, &space->reading, wide);
+    count = card_field(fields, count, &space->between, wide);
+    count = card_field(fields, count, &space->given_again, wide);
+    count = card_field(fields, count, &space->scales, places * sizeof(float));
+    count = card_field(fields, count, &space->scales_again, places * sizeof(float));
+    count = card_field(fields, count, &space->added, wide);
+    count = card_field(fields, count, &space->hidden, hidden);
+    count = card_field(fields, count, &space->squares, hidden);
+    count = card_field(fields, count, &space->head_queries, wide);
+    count = card_field(fields, count, &space->head_keys, wide);
+    count = card_field(fields, count, &space->head_values, wide);
+    count = card_field(fields, count, &space->head_reading, wide);
+    count = card_field(fields, count, &space->scores, square);
+    count = card_field(fields, count, &space->spare, spare * sizeof(float));
+    count = card_field(fields, count, &space->tokens, places * sizeof(uint32_t));
+    count = card_field(fields, count, &space->work, work);
+    count = card_field_terms(fields, count, space->given_terms, terms[MODEL_GIVEN], 1, places,
+                             width);
+    count = card_field_terms(fields, count, space->queries_terms, terms[MODEL_QUERIES], all,
+                             context, MODEL_HEAD);
+    count = card_field_terms(fields, count, space->keys_terms, terms[MODEL_KEYS], all, context,
+                             MODEL_HEAD);
+    count = card_field_terms(fields, count, space->shares_terms, terms[MODEL_SHARES], all,
+                             context, context);
+    count = card_field_terms(fields, count, space->values_terms, terms[MODEL_VALUES], all,
+                             context, MODEL_HEAD);
+    // The transposes of the values, which have the exponents of the values.
+    for (size_t term = 0; term < terms[MODEL_VALUES]; term++) {
+        count = card_field(fields, count, &space->across_terms[term].memory,
+                           all * card_matrix_bytes(MODEL_HEAD, context));
+    }
+    count = card_field_terms(fields, count, space->reading_terms, terms[MODEL_READING], 1, places,
+                             width);
+    count = card_field_terms(fields, count, space->given_again_terms, terms[MODEL_GIVEN_AGAIN], 1,
+                             places, width);
+    count = card_field_terms(fields, count, space->squares_terms, terms[MODEL_SQUARES], 1, places,
+                             shape->hidden);
+    count = card_field_terms(fields, count, space->given_last_terms, terms[MODEL_GIVEN_LAST], 1,
+                             places, width);
+    if (!back) {
+        return count;
+    }
+    count = card_field(fields, count, &space->back, wide);
+    count = card_field(fields, count, &space->back_between, wide);
+    count = card_field(fields, count, &space->back_part, wide);
+    count = card_field(fields, count, &space->back_queries, wide);
+    count = card_field(fields, count, &space->back_keys, wide);
+    count = card_field(fields, count, &space->back_values, wide);
+    count = card_field(fields, count, &space->back_given, wide);
+    count = card_field(fields, count, &space->back_hidden, hidden);
+    count = card_field(fields, count, &space->head_back, wide);
+    count = card_field(fields, count, &space->head_back_queries, wide);
+    count = card_field(fields, count, &space->head_back_keys, wide);
+    count = card_field(fields, count, &space->head_back_values, wide);
+    count = card_field(fields, count, &space->back_shares, square);
+    count = card_field(fields, count, &space->targets, places * sizeof(uint32_t));
+    count = card_field(fields, count, &space->order, places * sizeof(uint32_t));
+    count = card_field(fields, count, &space->starts, (shape->tokens + 1) * sizeof(uint32_t));
+
+    // A gradient as matrices, as it is and the other way round: n vectors
+    // of as many numbers as a matrix of the model has vectors, and those of
+    // the heads, with an exponent for each of the most matrices at a time.
+    const size_t heads = all * card_matrix_bytes(context, MODEL_HEAD);
+    const size_t scores = all * card_matrix_bytes(context, context);
+    const size_t as_is = larger(card_matrix_bytes(places, most_vectors), larger(heads, scores));
+    const size_t turned = larger(card_matrix_bytes(most_vectors, places), larger(heads, scores));
+
+    for (size_t term = 0; term < terms[MODEL_GRADIENTS]; term++) {
+        count = card_field(fields, count, &space->back_terms[term].memory, as_is);
+        count = card_field(fields, count, &space->back_terms[term].exponents,
+                           all * sizeof(int32_t));
+    }
+    for (size_t term = 0; term < terms[MODEL_GRADIENTS]; term++) {
+        count = card_field(fields, count, &space->back_turned_terms[term].memory, turned);
+        count = card_field(fields, count, &space->back_turned_terms[term].exponents,
+                           all * sizeof(int32_t));
+    }
+    // The transposes of a matrix of the model and of what a matrix was
+    // given, for as many terms as any kind has.
+    for (size_t term = 0; term < most; term++) {
+        count = card_field(fields, count, &space->matrix_turned[term].memory,
+                           larger(card_matrix_bytes(width, most_vectors),
+                                  card_matrix_bytes(shape->hidden, width)));
+        count = card_field(fields, count, &space->given_turned[term].memory,
+                           larger(card_matrix_bytes(width, places),
+                                  card_matrix_bytes(shape->hidden, places)));
+    }
+    for (size_t term = 0; term < terms[MODEL_QUERIES]; term++) {
+        count = card_field(fields, count, &space->queries_turned[term].memory, heads);
+    }
+    for (size_t term = 0; term < terms[MODEL_KEYS]; term++) {
+        count = card_field(fields, count, &space->keys_turned[term].memory, heads);
+    }
+    for (size_t term = 0; term < terms[MODEL_SHARES]; term++) {
+        count = card_field(fields, count, &space->shares_turned[term].memory, scores);
+    }
+    return count;
+}
+
+// Whether matrices have these sizes.
+static bool card_sized(const struct nvfp4_card_matrices *terms, size_t terms_count,
+                       size_t matrices, size_t rows, size_t length)
+{
+    bool sized = true;
+
+    for (size_t term = 0; term < terms_count; term++) {
+        sized &= terms[term].count == matrices && terms[term].rows == rows &&
+                 terms[term].length == length;
+    }
+    return sized;
+}
+
+// Whether pieces lie one after another from where memory begins, each at
+// a multiple of 64 bytes and with the bytes that are expected of it, none
+// in the next, and no more than the 63 bytes that bring the next to its
+// place between two, up to the end of the memory.
+static bool card_in_order(const struct card_field *fields, size_t count,
+                          struct card_memory memory)
+{
+    bool right = count != 0 && fields[0].memory->address == memory.address;
+
+    for (size_t i = 0; i < count; i++) {
+        const uint64_t at = fields[i].memory->address;
+        const uint64_t end = i + 1 < count ? fields[i + 1].memory->address
+                                           : memory.address + memory.bytes;
+
+        right &= (at - memory.address) % 64 == 0 && fields[i].memory->bytes == fields[i].bytes;
+        right &= at >= memory.address && at + fields[i].bytes <= end;
+        right &= end - at < fields[i].bytes + 64;
+    }
+    return right;
+}
+
+// The pieces of a run of a shape on a card, on the way forward or on both
+// ways, and the same bytes where they are only counted.
+static void check_card_laid(const struct model_shape *shape, size_t sequences, size_t context,
+                            bool back)
+{
+    const uint8_t *const terms = shape->terms;
+    const size_t bytes = back ? model_card_back_bytes(shape, sequences, context)
+                              : model_card_forward_bytes(shape, sequences, context);
+    const struct card_memory memory = {UINT64_C(0x7654321) << 6, bytes};
+    const size_t places = sequences * context;
+    const size_t all = sequences * (shape->width / MODEL_HEAD);
+    struct card_field fields[CARD_FIELDS_MAX];
+    struct model_card_space space;
+    struct model_card_space counted;
+
+    memset(&space, UNWRITTEN, sizeof space);
+    memset(&counted, UNWRITTEN, sizeof counted);
+    CHECK(model_card_lay_space(&space, shape, sequences, context, memory, false, back) == bytes);
+    CHECK(model_card_lay_space(&counted, shape, sequences, context, (struct card_memory){0}, true,
+                               back) == bytes);
+    CHECK(counted.given.bytes == 0 && counted.scores.address == 0);
+    CHECK(card_in_order(fields,
+                        card_fields_of(fields, &space, shape, sequences, context, back),
+                        memory));
+
+    // The sizes of the matrices that have theirs from the start, and the
+    // exponents that a transpose has from its matrix.
+    bool right = card_sized(space.given_terms, terms[MODEL_GIVEN], 1, places, shape->width) &&
+                 card_sized(space.queries_terms, terms[MODEL_QUERIES], all, context, MODEL_HEAD) &&
+                 card_sized(space.keys_terms, terms[MODEL_KEYS], all, context, MODEL_HEAD) &&
+                 card_sized(space.shares_terms, terms[MODEL_SHARES], all, context, context) &&
+                 card_sized(space.values_terms, terms[MODEL_VALUES], all, context, MODEL_HEAD) &&
+                 card_sized(space.across_terms, terms[MODEL_VALUES], all, MODEL_HEAD, context) &&
+                 card_sized(space.reading_terms, terms[MODEL_READING], 1, places, shape->width) &&
+                 card_sized(space.given_again_terms, terms[MODEL_GIVEN_AGAIN], 1, places,
+                            shape->width) &&
+                 card_sized(space.squares_terms, terms[MODEL_SQUARES], 1, places, shape->hidden) &&
+                 card_sized(space.given_last_terms, terms[MODEL_GIVEN_LAST], 1, places,
+                            shape->width);
+
+    for (size_t term = 0; term < terms[MODEL_VALUES]; term++) {
+        right &= space.across_terms[term].exponents.address ==
+                 space.values_terms[term].exponents.address;
+    }
+    if (back) {
+        right &= card_sized(space.queries_turned, terms[MODEL_QUERIES], all, MODEL_HEAD, context) &&
+                 card_sized(space.keys_turned, terms[MODEL_KEYS], all, MODEL_HEAD, context) &&
+                 card_sized(space.shares_turned, terms[MODEL_SHARES], all, context, context);
+        for (size_t term = 0; term < terms[MODEL_QUERIES]; term++) {
+            right &= space.queries_turned[term].exponents.address ==
+                     space.queries_terms[term].exponents.address;
+        }
+        for (size_t term = 0; term < terms[MODEL_KEYS]; term++) {
+            right &= space.keys_turned[term].exponents.address ==
+                     space.keys_terms[term].exponents.address;
+        }
+        for (size_t term = 0; term < terms[MODEL_SHARES]; term++) {
+            right &= space.shares_turned[term].exponents.address ==
+                     space.shares_terms[term].exponents.address;
+        }
+    }
+    CHECK(right);
+}
+
+// A model on a card with its blocks, and floats for its weights.
+enum : size_t { CARD_MODEL_BLOCKS = 3 };
+
+struct card_laid {
+    struct model_card model;
+    struct model_card_block blocks[CARD_MODEL_BLOCKS];
+    struct model_card_floats floats;
+    struct model_card_block_floats float_blocks[CARD_MODEL_BLOCKS];
+};
+
+// The matrices of a model in the order in which it is laid out: the
+// terms of each and the piece for its weights, with its kind and its
+// sizes.
+struct card_listed {
+    struct nvfp4_card_matrices *terms;
+    struct card_memory *floats;
+    enum model_kind kind;
+    size_t rows;
+    size_t length;
+};
+
+enum : size_t { CARD_MATRICES_MAX = 2 + 6 * CARD_MODEL_BLOCKS };
+
+static size_t card_list(struct card_listed *list, struct card_laid *laid,
+                        const struct model_shape *shape)
+{
+    const size_t width = shape->width;
+    size_t count = 0;
+
+    assert(shape->blocks <= CARD_MODEL_BLOCKS);
+    list[count++] = (struct card_listed){laid->model.embedding, &laid->floats.embedding,
+                                         MODEL_EMBEDDING, shape->tokens, width};
+    list[count++] = (struct card_listed){laid->model.output, &laid->floats.output, MODEL_OUTPUT,
+                                         shape->tokens, width};
+    for (size_t at = 0; at < shape->blocks; at++) {
+        struct model_card_block *const block = &laid->blocks[at];
+        struct model_card_block_floats *const floats = &laid->float_blocks[at];
+
+        list[count++] = (struct card_listed){block->query, &floats->query, MODEL_QUERY, width,
+                                             width};
+        list[count++] = (struct card_listed){block->key, &floats->key, MODEL_KEY, width, width};
+        list[count++] = (struct card_listed){block->value, &floats->value, MODEL_VALUE, width,
+                                             width};
+        list[count++] = (struct card_listed){block->read, &floats->read, MODEL_READ, width, width};
+        list[count++] = (struct card_listed){block->first, &floats->first, MODEL_FIRST,
+                                             shape->hidden, width};
+        list[count++] = (struct card_listed){block->second, &floats->second, MODEL_SECOND, width,
+                                             shape->hidden};
+    }
+    return count;
+}
+
+// The matrices of a model of a shape on a card, and floats for its
+// weights: each term with a word for its exponent, one matrix after
+// another, in the bytes that are counted.
+static void check_card_model_laid(const struct model_shape *shape)
+{
+    const struct card_memory memory = {UINT64_C(0x1234567) << 6, model_card_bytes(shape)};
+    const struct card_memory of_floats = {UINT64_C(0x7123456) << 6,
+                                          model_card_floats_bytes(shape)};
+    struct card_field fields[CARD_FIELDS_MAX];
+    struct card_listed list[CARD_MATRICES_MAX];
+    struct card_laid laid;
+    size_t fields_count = 0;
+    bool right = true;
+
+    memset(&laid, UNWRITTEN, sizeof laid);
+    laid.model.shape = *shape;
+    laid.model.blocks = laid.blocks;
+    model_card_lay(&laid.model, memory);
+    model_card_floats_lay(&laid.floats, laid.float_blocks, shape, of_floats);
+    CHECK(laid.floats.blocks == laid.float_blocks);
+
+    const size_t count = card_list(list, &laid, shape);
+
+    for (size_t i = 0; i < count; i++) {
+        right &= card_sized(list[i].terms, shape->terms[list[i].kind], 1, list[i].rows,
+                            list[i].length);
+        fields_count = card_field_terms(fields, fields_count, list[i].terms,
+                                        shape->terms[list[i].kind], 1, list[i].rows,
+                                        list[i].length);
+    }
+    CHECK(right && card_in_order(fields, fields_count, memory));
+    fields_count = 0;
+    for (size_t i = 0; i < count; i++) {
+        fields_count = card_field(fields, fields_count, list[i].floats,
+                                  list[i].rows * list[i].length * sizeof(float));
+    }
+    CHECK(card_in_order(fields, fields_count, of_floats));
+}
+
+static void test_card_laid(void)
+{
+    // The shapes of test_laid(): sizes that all differ, and sizes in
+    // another order.
+    struct model_shape shape = {.tokens = 448, .width = 128, .hidden = 320, .blocks = 3};
+    const struct model_shape other = {.tokens = 64, .width = 192, .hidden = 64, .blocks = 1};
+    struct model_shape smallest = other;
+
+    // One term for every kind, two for every kind, and two for one kind
+    // at a time, which no other kind is to be taken for.
+    for (size_t two = 0; two <= MODEL_KINDS + 1; two++) {
+        for (size_t kind = 0; kind < MODEL_KINDS; kind++) {
+            shape.terms[kind] = (uint8_t)(two == MODEL_KINDS + 1 || two == kind ? 2 : 1);
+        }
+        memcpy(smallest.terms, shape.terms, sizeof smallest.terms);
+        for (size_t back = 0; back < 2; back++) {
+            check_card_laid(&shape, 2, 192, back != 0);
+            check_card_laid(&smallest, 5, 128, back != 0);
+            check_card_laid(&smallest, 1, 64, back != 0);
+        }
+        check_card_model_laid(&shape);
+        check_card_model_laid(&smallest);
+    }
+    // The smallest shape; a context whose scores are the largest gradient;
+    // matrices that are larger than what a run of one sequence has for its
+    // places; and what is between the two matrices larger than both.
+    smallest.width = 64;
+    check_card_laid(&smallest, 1, 64, false);
+    check_card_laid(&smallest, 1, 64, true);
+    check_card_laid(&smallest, 1, 192, true);
+    smallest.tokens = 320;
+    check_card_laid(&smallest, 1, 64, true);
+    smallest.hidden = 448;
+    check_card_laid(&smallest, 1, 64, true);
+    check_card_model_laid(&smallest);
+    // What a set model works in: the floats of the largest matrix at a
+    // multiple of 64 bytes, and what the exponents of that matrix take.
+    // The largest has the most vectors or the longest: what is between
+    // the two matrices of a block, the tokens, or the width itself.
+    CHECK(model_card_set_floats(&smallest) == 64 * 448);
+    CHECK(model_card_set_floats(&shape) == 128 * 448);
+    CHECK(model_card_set_floats(&other) == 192 * 192);
+    CHECK(model_card_set_bytes(&smallest) ==
+          64 * 448 * 4 + nvfp4_card_exponents_bytes(1, 64 * 448));
+    CHECK(model_card_back_spare(&smallest, 3, 128) == 3 * 128 + 320 + 1);
+
+    // The bytes of a shape that are no member of it count for nothing: a
+    // shape with all of them set, and then every member as before, takes
+    // the same bytes.
+    struct model_shape filled;
+
+    memset(&filled, 0xff, sizeof filled);
+    filled.tokens = smallest.tokens;
+    filled.width = smallest.width;
+    filled.hidden = smallest.hidden;
+    filled.blocks = smallest.blocks;
+    for (size_t kind = 0; kind < MODEL_KINDS; kind++) {
+        filled.terms[kind] = 1;
+        smallest.terms[kind] = 1;
+    }
+    CHECK(model_card_forward_bytes(&filled, 1, 64) == model_card_forward_bytes(&smallest, 1, 64));
+    CHECK(model_card_back_bytes(&filled, 1, 64) == model_card_back_bytes(&smallest, 1, 64));
+    CHECK(model_card_bytes(&filled) == model_card_bytes(&smallest));
+}
+
+// The sizes of matrices, and the room for them, are written to as many
+// terms as are asked for and to no more.
+static void test_card_terms(void)
+{
+    struct nvfp4_card_matrices terms[3];
+    struct model_card_taken from = {.memory = {UINT64_C(1) << 20, 4096}};
+
+    memset(terms, UNWRITTEN, sizeof terms);
+    model_card_sizes(terms, 2, 7, 128, 192);
+    CHECK(card_sized(terms, 2, 7, 128, 192));
+    CHECK(all_bytes((const uint8_t *)(const void *)&terms[2], sizeof terms[2], UNWRITTEN));
+    model_card_sizes(terms, 1, 3, 64, 256);
+    CHECK(card_sized(terms, 1, 3, 64, 256) && card_sized(terms + 1, 1, 7, 128, 192));
+
+    // Room: so many bytes for each term, and a word for each of the most
+    // matrices at a time, with the sizes left as they are.
+    model_card_take_room(&from, terms, 2, 100, 5);
+    CHECK(card_sized(terms, 1, 3, 64, 256) && card_sized(terms + 1, 1, 7, 128, 192));
+    CHECK(terms[0].memory.address == UINT64_C(1) << 20 && terms[0].memory.bytes == 100);
+    CHECK(terms[0].exponents.address == (UINT64_C(1) << 20) + 128 &&
+          terms[0].exponents.bytes == 20);
+    CHECK(terms[1].memory.address == (UINT64_C(1) << 20) + 192 && terms[1].memory.bytes == 100);
+    CHECK(terms[1].exponents.address == (UINT64_C(1) << 20) + 320 &&
+          terms[1].exponents.bytes == 20);
+    CHECK(from.taken == 384);
+    CHECK(all_bytes((const uint8_t *)(const void *)&terms[2], sizeof terms[2], UNWRITTEN));
+}
+
+// A card that fails. Every call that model_card.c makes for a card is
+// answered here: all of them with true, and then the first so many with
+// true and the next with false, for every number that there is of them.
+// A function returns true if every call does, and after a call that
+// returns false it makes no other and returns false.
+static void test_card_fails(void)
+{
+    enum : size_t { SEQUENCES = 2, CONTEXT = 64, PLACES = SEQUENCES * CONTEXT };
+    static uint32_t tokens[PLACES];
+    static uint32_t targets[PLACES];
+    static uint32_t spare[PLACES + 64 + 1];
+    static const uint8_t key[NVFP4_KEY_BYTES] = {5};
+    struct card card = {.kind = CARD_SPIRV, .threads = CARD_THREADS};
+
+    // One term for every kind, and two: every way through the functions.
+    for (size_t two = 0; two < 2; two++) {
+        struct model_shape shape = {.tokens = 64, .width = 128, .hidden = 192, .blocks = 2};
+        struct card_laid on = {0};
+        struct card_laid slopes = {0};
+
+        for (size_t kind = 0; kind < MODEL_KINDS; kind++) {
+            shape.terms[kind] = (uint8_t)(1 + two);
+        }
+        // Pieces that there are none of: no call reaches a card.
+        const struct card_memory shares = {UINT64_C(1) << 40, PLACES * shape.tokens * 4};
+        const struct card_memory vectors = {UINT64_C(2) << 40,
+                                            (shape.blocks + 1) * PLACES * shape.width * 4};
+        const struct card_memory memory = {UINT64_C(3) << 40,
+                                           model_card_back_bytes(&shape, SEQUENCES, CONTEXT)};
+        const struct card_memory set = {UINT64_C(4) << 40, model_card_set_bytes(&shape)};
+
+        on.model = (struct model_card){.shape = shape, .blocks = on.blocks};
+        model_card_lay(&on.model, (struct card_memory){UINT64_C(5) << 40,
+                                                       model_card_bytes(&shape)});
+        model_card_floats_lay(&on.floats, on.float_blocks, &shape,
+                              (struct card_memory){UINT64_C(6) << 40,
+                                                   model_card_floats_bytes(&shape)});
+        model_card_floats_lay(&slopes.floats, slopes.float_blocks, &shape,
+                              (struct card_memory){UINT64_C(7) << 40,
+                                                   model_card_floats_bytes(&shape)});
+        for (int function = 0; function < 3; function++) {
+            size_t calls = SIZE_MAX;
+            bool right = true;
+
+            // All calls, and then one fewer from none on.
+            for (size_t good = SIZE_MAX; good == SIZE_MAX || good < calls; good++) {
+                bool answered;
+
+                stood.on = true;
+                stood.good = good;
+                stood.calls = 0;
+                card.failure = 0;
+                if (function == 0) {
+                    answered = model_card_set(&card, &on.model, &on.floats, set);
+                } else if (function == 1) {
+                    answered = model_card_forward(&card, shares, vectors, &on.model, tokens,
+                                                  SEQUENCES, CONTEXT, memory);
+                } else {
+                    answered = model_card_back(&card, &slopes.floats, &on.model, tokens, targets,
+                                               shares, vectors, SEQUENCES, CONTEXT, key, memory,
+                                               spare);
+                }
+                stood.on = false;
+                if (good == SIZE_MAX) {
+                    calls = stood.calls;
+                    // A matrix of the model takes a call at least, and a
+                    // way through a block more than twenty.
+                    CHECK(answered && calls >= (function == 0 ? 14 : 40));
+                } else {
+                    right &= !answered && stood.calls == good + 1;
+                }
+            }
+            CHECK(right);
+        }
+    }
+}
+
+// Pieces between pages that may not be touched, each of just the bytes
+// that are asked for, up against those pages: as pieces of a card whose
+// memory is memory of this process.
+enum : size_t { FENCED_MAX = 400 };
+
+static struct check_piece fenced[FENCED_MAX];
+static size_t fenced_count;
+
+static struct card_memory fence(size_t bytes, bool before)
+{
+    assert(fenced_count < FENCED_MAX);
+    fenced[fenced_count] = check_piece(bytes, before);
+    return (struct card_memory){(uintptr_t)fenced[fenced_count++].at, bytes};
+}
+
+static void fences_free(void)
+{
+    while (fenced_count > 0) {
+        check_piece_free(&fenced[--fenced_count]);
+    }
+}
+
+// Whether such a piece holds these bytes.
+static bool fence_holds(struct card_memory piece, const void *bytes)
+{
+    return memcmp((const void *)(uintptr_t)piece.address, bytes, piece.bytes) == 0;
+}
+
+// A model of drawn weights on the processor, with tokens and what its two
+// ways write for them.
+struct own_model {
+    struct model model;
+    struct model_block blocks[CARD_MODEL_BLOCKS];
+    struct model_floats weights;
+    struct model_floats gradients;
+    struct model_block_floats weight_blocks[CARD_MODEL_BLOCKS];
+    struct model_block_floats gradient_blocks[CARD_MODEL_BLOCKS];
+    size_t sequences;
+    size_t context;
+    uint32_t *tokens;
+    uint32_t *targets;
+    float *shares;
+    float *vectors;
+};
+
+// Its matrices, in the order of card_list().
+struct own_listed {
+    struct nvfp4 *terms;
+    float **weights;
+    float **gradient;
+};
+
+static size_t own_list(struct own_listed *list, struct own_model *made)
+{
+    size_t count = 0;
+
+    list[count++] = (struct own_listed){made->model.embedding, &made->weights.embedding,
+                                        &made->gradients.embedding};
+    list[count++] = (struct own_listed){made->model.output, &made->weights.output,
+                                        &made->gradients.output};
+    for (size_t at = 0; at < made->model.shape.blocks; at++) {
+        struct model_block *const block = &made->blocks[at];
+        struct model_block_floats *const kept = &made->weight_blocks[at];
+        struct model_block_floats *const back = &made->gradient_blocks[at];
+
+        list[count++] = (struct own_listed){block->query, &kept->query, &back->query};
+        list[count++] = (struct own_listed){block->key, &kept->key, &back->key};
+        list[count++] = (struct own_listed){block->value, &kept->value, &back->value};
+        list[count++] = (struct own_listed){block->read, &kept->read, &back->read};
+        list[count++] = (struct own_listed){block->first, &kept->first, &back->first};
+        list[count++] = (struct own_listed){block->second, &kept->second, &back->second};
+    }
+    return count;
+}
+
+static const uint8_t own_key[NVFP4_KEY_BYTES] = {7, 1, 3};
+
+// Every piece of a model and of a run of it on a card in memory of its
+// own, between pages that may not be touched: the weights, each term of
+// each matrix and its exponent, what the setting of a matrix works in,
+// every array of the space of a run but the numbers that go to the card
+// through its driver, the shares, the vectors and each gradient. The
+// matrices are those of the processor as a card keeps them, and the
+// shares, the vectors and the gradients are the processor's: no program
+// reads or writes beside a piece that is its own.
+static void card_own(struct card *card, const struct model_shape *shape, size_t sequences,
+                     size_t context, uint8_t number, bool before)
+{
+    const uint8_t *const terms = shape->terms;
+    const size_t places = sequences * context;
+    const size_t shares_bytes = places * shape->tokens * sizeof(float);
+    const size_t vectors_bytes = (shape->blocks + 1) * places * shape->width * sizeof(float);
+    struct card_listed on_list[CARD_MATRICES_MAX];
+    struct card_listed back_list[CARD_MATRICES_MAX];
+    struct own_listed list[CARD_MATRICES_MAX];
+    struct card_field fields[CARD_FIELDS_MAX];
+    struct own_model made = {.model = {.shape = *shape}, .sequences = sequences, .context = context};
+    struct card_laid on = {.model = {.shape = *shape}};
+    struct card_laid slopes = {.model = {.shape = *shape}};
+    struct model_card_space space;
+    struct nvfp4_card_matrices kept = {.count = 1};
+    size_t largest = 0;
+    bool right = true;
+
+    made.model.blocks = made.blocks;
+    made.weights.blocks = made.weight_blocks;
+    made.gradients.blocks = made.gradient_blocks;
+    on.model.blocks = on.blocks;
+    on.floats.blocks = on.float_blocks;
+    slopes.floats.blocks = slopes.float_blocks;
+
+    // The model on the processor, and what it writes.
+    const size_t count = card_list(on_list, &on, shape);
+
+    CHECK(own_list(list, &made) == count && card_list(back_list, &slopes, shape) == count);
+    for (size_t i = 0; i < count; i++) {
+        const size_t floats = on_list[i].rows * on_list[i].length;
+
+        largest = larger(largest, floats);
+        *list[i].weights = taken(floats * sizeof(float));
+        *list[i].gradient = taken(floats * sizeof(float));
+        draw(*list[i].weights, floats, (uint8_t)(number + i), 3);
+        for (size_t term = 0; term < terms[on_list[i].kind]; term++) {
+            list[i].terms[term] = fresh_matrix(on_list[i].rows, on_list[i].length);
+        }
+    }
+    float *const rest = taken(largest * sizeof(float));
+    void *const memory = taken(model_back_bytes(shape, sequences, context));
+
+    model_set(&made.model, &made.weights, rest);
+    made.tokens = taken(places * sizeof(uint32_t));
+    made.targets = taken(places * sizeof(uint32_t));
+    for (size_t place = 0; place < places; place++) {
+        made.tokens[place] = (uint32_t)((place * 7 + number) % shape->tokens);
+        made.targets[place] = (uint32_t)((place * 11 + 5) % shape->tokens);
+    }
+    made.shares = taken(shares_bytes);
+    made.vectors = taken(vectors_bytes);
+    model_forward(made.shares, made.vectors, &made.model, made.tokens, sequences, context,
+                  memory);
+    model_back(&made.gradients, &made.model, made.tokens, made.targets, made.shares,
+               made.vectors, sequences, context, own_key, memory);
+
+    // The model on the card: each matrix from its weights, with what the
+    // setting works in. A piece of the card keeps the processor's matrix
+    // for a moment, as a card keeps one.
+    const size_t most_bytes = largest / 2 + largest / 16;
+    uint8_t *const records = taken(most_bytes);
+
+    if (!card_allocate(card, &kept.memory, most_bytes) ||
+        !card_allocate(card, &kept.exponents, sizeof(int32_t))) {
+        CHECK(false);
+        return;
+    }
+    for (size_t i = 0; i < count; i++) {
+        const size_t rows = on_list[i].rows;
+        const size_t length = on_list[i].length;
+        const size_t floats = rows * length;
+        const size_t terms_count = terms[on_list[i].kind];
+        const struct card_memory of_rest =
+            fence(terms_count > 1 ? floats * sizeof(float) : 0, before);
+        const struct card_memory of_work = fence(nvfp4_card_exponents_bytes(1, floats), before);
+
+        *on_list[i].floats = fence(floats * sizeof(float), before);
+        *back_list[i].floats = fence(floats * sizeof(float), before);
+        memcpy((void *)(uintptr_t)on_list[i].floats->address, *list[i].weights,
+               floats * sizeof(float));
+        for (size_t term = 0; term < terms_count; term++) {
+            on_list[i].terms[term] = (struct nvfp4_card_matrices){
+                .memory = fence(card_matrix_bytes(rows, length), before),
+                .exponents = fence(sizeof(int32_t), before),
+                .count = 1,
+                .rows = rows,
+                .length = length,
+            };
+        }
+        CHECK(model_card_set_matrix(card, on_list[i].terms, terms_count, *on_list[i].floats,
+                                    of_rest, of_work, on_list[i].kind != MODEL_EMBEDDING) &&
+              card_wait(card));
+        kept.rows = rows;
+        kept.length = length;
+        for (size_t term = 0; term < terms_count; term++) {
+            uint8_t exponent[sizeof(int32_t)];
+
+            CHECK(nvfp4_card_put_at(card, &kept, 0, &list[i].terms[term]) &&
+                  card_read(card, records, kept.memory, card_matrix_bytes(rows, length)) &&
+                  card_read(card, exponent, kept.exponents, sizeof exponent));
+            right &= fence_holds(on_list[i].terms[term].memory, records) &&
+                     fence_holds(on_list[i].terms[term].exponents, exponent);
+        }
+        // The weights are as they were.
+        right &= fence_holds(*on_list[i].floats, *list[i].weights);
+    }
+    CHECK(right);
+
+    // The space of a run, both ways: the sizes of its matrices as a run
+    // lays them out, and each of its pieces in memory of its own.
+    const size_t space_bytes = model_card_back_bytes(shape, sequences, context);
+
+    model_card_lay_space(&space, shape, sequences, context,
+                         (struct card_memory){UINT64_C(1) << 40, space_bytes}, false, true);
+
+    const size_t fields_count = card_fields_of(fields, &space, shape, sequences, context, true);
+
+    // The numbers that the function itself writes to the card go through
+    // the driver, which knows its own pieces alone: those four are pieces
+    // of the card.
+    struct card_memory *const written[] = {&space.tokens, &space.targets, &space.order,
+                                           &space.starts};
+
+    for (size_t i = 0; i < fields_count; i++) {
+        bool through = false;
+
+        for (size_t w = 0; w < COUNT(written); w++) {
+            through |= fields[i].memory == written[w];
+        }
+        if (!through) {
+            *fields[i].memory = fence(fields[i].bytes, before);
+        } else if (!card_allocate(card, fields[i].memory, fields[i].bytes)) {
+            CHECK(false);
+            return;
+        }
+    }
+    for (size_t term = 0; term < MODEL_TERMS_MAX; term++) {
+        space.across_terms[term].exponents = space.values_terms[term].exponents;
+        space.queries_turned[term].exponents = space.queries_terms[term].exponents;
+        space.keys_turned[term].exponents = space.keys_terms[term].exponents;
+        space.shares_turned[term].exponents = space.shares_terms[term].exponents;
+    }
+
+    // The way forward, and the way back.
+    const struct card_memory shares = fence(shares_bytes, before);
+    const struct card_memory vectors = fence(vectors_bytes, before);
+    const size_t numbers = model_card_back_spare(shape, sequences, context);
+    uint32_t *const spare = own(numbers * sizeof(uint32_t));
+
+    CHECK(model_card_forward_in(card, shares, vectors, &on.model, made.tokens, sequences, context,
+                                &space) &&
+          card_wait(card));
+    CHECK(fence_holds(shares, made.shares) && fence_holds(vectors, made.vectors));
+    CHECK(model_card_back_in(card, &slopes.floats, &on.model, made.tokens, made.targets, shares,
+                             vectors, sequences, context, own_key, &space, spare) &&
+          card_wait(card));
+    right = fence_holds(vectors, made.vectors);
+    for (size_t i = 0; i < count; i++) {
+        right &= fence_holds(*back_list[i].floats, *list[i].gradient);
+    }
+    CHECK(right && owned_kept() && card->failure == 0);
+
+    fences_free();
+    for (size_t w = 0; w < COUNT(written); w++) {
+        card_free(card, *written[w]);
+    }
+    card_free(card, kept.exponents);
+    card_free(card, kept.memory);
+    free(records);
+    free(made.vectors);
+    free(made.shares);
+    free(made.targets);
+    free(made.tokens);
+    free(memory);
+    free(rest);
+    for (size_t i = 0; i < count; i++) {
+        for (size_t term = 0; term < terms[on_list[i].kind]; term++) {
+            free_matrix(&list[i].terms[term]);
+        }
+        free(*list[i].weights);
+        free(*list[i].gradient);
+    }
+}
+
+// Where the memory of a card is memory of this process: models whose
+// sizes all differ, with one term for each kind, with two, and with two
+// for every second kind.
+static void test_card_own(struct card *card)
+{
+    static const struct {
+        struct model_shape shape;
+        size_t sequences;
+        size_t context;
+        uint32_t two;
+    } cases[] = {
+        {{.tokens = 192, .width = 128, .hidden = 256, .blocks = 2}, 2, 64, 0},
+        {{.tokens = 128, .width = 64, .hidden = 192, .blocks = 1}, 3, 128, 0x3ffff},
+        {{.tokens = 64, .width = 192, .hidden = 64, .blocks = 1}, 1, 64, 0x2a5a5},
+        {{.tokens = 64, .width = 64, .hidden = 128, .blocks = 3}, 1, 64, 0x15a5a},
+    };
+
+    for (size_t c = 0; c < COUNT(cases); c++) {
+        struct model_shape shape = cases[c].shape;
+
+        for (size_t kind = 0; kind < MODEL_KINDS; kind++) {
+            shape.terms[kind] = (cases[c].two >> kind & 1) != 0 ? 2 : 1;
+        }
+        card_own(card, &shape, cases[c].sequences, cases[c].context, (uint8_t)(40 * c + 1), false);
+        card_own(card, &shape, cases[c].sequences, cases[c].context, (uint8_t)(40 * c + 1), true);
+    }
+}
+
 void test_model_parts(void)
 {
     test_sizes();
@@ -1046,4 +2427,24 @@ void test_model_parts(void)
     test_random();
     test_vector();
     test_heads();
+    test_card_entries();
+    test_card_built();
+    test_card_asked();
+    test_card_laid();
+    test_card_terms();
+    test_card_fails();
+    // Whether a card that is to be there opens is for the tests of the
+    // cards to say.
+    const size_t cards = check_cards();
+
+    for (size_t index = 0; index < cards; index++) {
+        struct card card;
+
+        if (card_open(&card, index)) {
+            if (check_card_here(&card)) {
+                test_card_own(&card);
+            }
+            card_close(&card);
+        }
+    }
 }

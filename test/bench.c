@@ -95,6 +95,7 @@ int main(int argc, char **argv)
         void (*run)(struct card *);
     } on_cards[] = {
         {"float32", bench_float32_card},
+        {"model", bench_model_card},
         {"nvfp4", bench_nvfp4_card},
     };
     static const struct {

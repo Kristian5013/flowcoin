@@ -22,7 +22,7 @@ Usage: mutate.py MODULE [--sde SDE64] [--work DIRECTORY] [--jobs N]
                  [--list] [--all] [PART...]
 
   MODULE  keccak, cpu, card, slhdsa, mlkem, chachapoly, transport, float32,
-          float32/card, model, nvfp4 or nvfp4/card
+          float32/card, model, model/card, nvfp4 or nvfp4/card
   --sde   the sde64 program of Intel SDE; without it the stages on emulated
           processors are left out, and the mutants that only they catch pass
   --work  where the mutants are built (default: build/mutants/MODULE)
@@ -30,7 +30,9 @@ Usage: mutate.py MODULE [--sde SDE64] [--work DIRECTORY] [--jobs N]
   --list  prints the mutants and runs nothing
   --all   prints the verdict on every mutant, not only on those that pass
   PART    only the mutants whose name, or the file that they change,
-          contains one of these
+          contains one of these; or as FILE:FIRST-LAST, only the mechanical
+          mutants of a file that change one of its lines from the first to
+          the last
 
 The exit status is 0 if every mutant that passes was expected to.
 """
@@ -142,6 +144,15 @@ def add(name, path, change, stages, suites, equivalent=None):
     that chooses its suites. `equivalent` is the reason why the mutant is
     expected to pass, if it is."""
     mutants.append(Mutant(name, path, change, stages, suites, equivalent))
+
+
+def in_part(mutant, part):
+    """Whether a mutant is one of a part that the command line names."""
+    lines = re.fullmatch(r"(.+):(\d+)-(\d+)", part)
+    if lines is not None:
+        return (mutant.path == lines.group(1) and mutant.number is not None and
+                int(lines.group(2)) <= mutant.number <= int(lines.group(3)))
+    return part in mutant.name or part in mutant.path
 
 
 def replace_nth(text, old, new, n):
@@ -559,7 +570,7 @@ def main():
             mutant.name += " #%d" % numbered[mutant.name]
 
     selected = [mutant for mutant in mutants
-                if not arguments.parts or any(part in mutant.name or part in mutant.path
+                if not arguments.parts or any(in_part(mutant, part)
                                               for part in arguments.parts)]
     if arguments.list:
         for mutant in selected:

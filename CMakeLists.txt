@@ -77,6 +77,7 @@ set(core_sources
   engine/float32.c
   engine/float32_card.c
   engine/model.c
+  engine/model_card.c
   engine/nvfp4.c
   engine/nvfp4_card.c
   engine/cpu/nvfp4_avx2.c

@@ -28,6 +28,7 @@ void bench_transport(void);
 // And one for what a file measures on a graphics card, which is open and
 // stays so.
 void bench_float32_card(struct card *card);
+void bench_model_card(struct card *card);
 void bench_nvfp4_card(struct card *card);
 
 #endif
