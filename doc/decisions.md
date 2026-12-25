@@ -326,6 +326,20 @@ returns that result.
   measured, the three come to more time than the product in integers.
 - A matrix lies in the memory of every card in one form, at four and a
   half bits for an element, whichever way the card is driven.
+- A step of training runs on a card from end to end. The matrices that
+  are made of floats, their products, what is computed between two
+  products and what training brings back lie in the memory of the card,
+  and nothing passes through the processor on the way but the tokens: a
+  card that handed its numbers to the processor between two products
+  would wait for it. What the heads of attention compute is computed
+  for all heads of all sequences by one program at a time, and the
+  exponent of a matrix that a card makes stays on the card, where the
+  next program reads it. To start a program costs a card more than a
+  head does: the products of 256 heads, 256 vectors by 256 of 64
+  numbers each, take an RTX 5090 43 fs a multiplication by one program
+  and 2.7 ps one head at a time. A step of a model of two blocks, 256
+  numbers wide, on four sequences of 256 tokens takes that card 2.6 ms,
+  and one core of the processor 365.
 - The library of a driver is opened while the program runs, on a machine
   that has it. Nothing of a vendor is needed to build FlowCoin, and a
   machine without a card computes the same bytes on its processor.
