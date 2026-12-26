@@ -23,7 +23,7 @@ Usage: mutate.py MODULE [--sde SDE64] [--work DIRECTORY] [--jobs N]
 
   MODULE  keccak, cpu, card, mlkem, chachapoly, transport, float32,
           float32/card, model, model/card, nvfp4, nvfp4/card, script,
-          transaction, work or block
+          transaction, work, block or coins
   --sde   the sde64 program of Intel SDE; without it the stages on emulated
           processors are left out, and the mutants that only they catch pass
   --work  where the mutants are built (default: build/mutants/MODULE)
@@ -53,7 +53,8 @@ TEST = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TEST)
 
 # What the code and its tests lie in, with the directories in each.
-TOPS = ["base", "chain", "crypto", "engine", "net", "test", "SQIsign/include"]
+TOPS = ["base", "chain", "crypto", "engine", "net", "test", "SQIsign/include",
+        "LMDB/libraries/liblmdb"]
 
 # The builds of the presets (CMakePresets.json), without their warnings: a
 # mutant is not asked to be clean. The last is no preset: a build that is
@@ -67,11 +68,13 @@ FLAGS = {
     "less": ["-O1"],
 }
 
-# The library of SQIsign is not built here: the test program is linked with
-# the object that the build of a preset has made of it (CMakeLists.txt),
-# and the units are told what that build tells them of its header.
+# The library of SQIsign and LMDB are not built here: the test program is
+# linked with the objects that the build of a preset has made of them
+# (CMakeLists.txt), and the units are told what that build tells them of
+# the header of SQIsign.
 PRESETS = {"release": "release", "sanitizers": "sanitizers", "generic": "generic",
            "less": "release"}
+LIBRARIES = ["sqisign.o", "lmdb.o"]
 SQISIGN = ["-DENABLE_SIGN", "-DDISABLE_NAMESPACING"]
 
 # A stage is a build and the processor it runs on: this one, or one that the
@@ -330,16 +333,19 @@ def mechanical(path, stages, suites, names, equivalent, begin=None, end=None):
         mutants[-1].number = number
         mutants[-1].head = heads[number - 1]
 
-    # Numbers, one more and one less.
+    # Numbers, one more and one less. One that begins with a zero and has
+    # more digits is written in eights.
     for match in re.finditer(r"(?<![\w.])(0x[0-9a-fA-F]+|\d+)(u?)(?![\w.])", text):
         if not is_code(match.start(), match.end()):
             continue
         literal, suffix = match.group(1), match.group(2)
-        value = int(literal, 0)
+        eights = re.fullmatch(r"0\d+", literal) is not None
+        value = int(literal, 8 if eights else 0)
         for other in (value + 1, value - 1):
             if other < 0:
                 continue
-            new = (hex(other) if literal.startswith("0x") else str(other)) + suffix
+            new = (hex(other) if literal.startswith("0x") else
+                   "0%o" % other if eights else str(other)) + suffix
             put(match.start(), "%s -> %s" % (match.group(0), new), match.start(), match.end(),
                 new)
 
@@ -502,11 +508,12 @@ def compile_unit(directory, kind, unit):
 
 
 def link(directory, kind, objects):
-    library = os.path.join(REPO, "build", PRESETS[kind], "sqisign.o")
-    if not os.path.exists(library):
-        return "the preset %s is not built: there is no %s" % (PRESETS[kind], library)
-    command = ["gcc"] + FLAGS[kind] + objects + [library, "-pthread", "-ldl", "-lm", "-o",
-                                                "test_" + kind]
+    libraries = [os.path.join(REPO, "build", PRESETS[kind], name) for name in LIBRARIES]
+    for library in libraries:
+        if not os.path.exists(library):
+            return "the preset %s is not built: there is no %s" % (PRESETS[kind], library)
+    command = ["gcc"] + FLAGS[kind] + objects + libraries + ["-pthread", "-ldl", "-lm", "-o",
+                                                             "test_" + kind]
     result = subprocess.run(command, cwd=directory, capture_output=True, text=True, env=ENGLISH)
     return None if result.returncode == 0 else "does not link: " + result.stderr.strip()[:160]
 
@@ -518,9 +525,13 @@ def execute(directory, stage, suites, sde, timeout):
     command = ([sde, chip, "--"] if chip else []) + ["./test_" + kind, suites]
     log = os.path.join(directory, "run.log")
     # The check for leaks at exit traces the process, which NO_DUMP forbids
-    # and the emulator is in the way of; the code under test allocates
-    # nothing.
+    # and the emulator is in the way of. The code under test allocates
+    # nothing itself, and what it leaves open in LMDB, the tests of the
+    # coins count.
     environment = dict(os.environ, ASAN_OPTIONS="detect_leaks=0")
+    # What a test keeps in files, it keeps in the directory of its run, which
+    # goes when the run is done.
+    environment["TMPDIR"] = os.path.abspath(directory)
     if chip:
         environment["MUTATE_EMULATED"] = "1"
     # A run that does not finish is ended with every process that it

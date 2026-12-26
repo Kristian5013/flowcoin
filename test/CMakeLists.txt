@@ -19,6 +19,8 @@ set(test_sources
   card/tests.c
   chachapoly/parts.c
   chachapoly/tests.c
+  coins/parts.c
+  coins/tests.c
   cpu/tests.c
   float32/parts.c
   float32/tests.c
@@ -114,6 +116,7 @@ add_executable(bench_flowcoin
   bench.c
   block/bench.c
   chachapoly/bench.c
+  coins/bench.c
   float32/bench.c
   keccak/bench.c
   mlkem/bench.c

@@ -92,6 +92,7 @@ int main(int argc, char **argv)
         {"transaction", bench_transaction},
         {"transport", bench_transport},
         {"block", bench_block},
+        {"coins", bench_coins},
     };
     static const struct {
         const char *name;

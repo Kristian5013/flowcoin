@@ -580,7 +580,7 @@ static void test_written(void)
 }
 
 // The new coins of a block.
-static void test_coins(void)
+static void test_new_coins(void)
 {
     uint64_t all = 0;
     uint64_t found = 0;
@@ -850,7 +850,7 @@ void test_block(void)
     test_written();
     test_stack();
     unmake();
-    test_coins();
+    test_new_coins();
     test_most();
     test_identified();
 }

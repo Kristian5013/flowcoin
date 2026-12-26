@@ -14,6 +14,8 @@ void test_card(void);
 void test_card_parts(void);
 void test_chachapoly(void);
 void test_chachapoly_parts(void);
+void test_coins(void);
+void test_coins_parts(void);
 void test_cpu(void);
 void test_float32(void);
 void test_float32_parts(void);
