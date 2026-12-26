@@ -94,7 +94,7 @@ mutate.mechanical("chain/script.c", STAGES, SUITES, NAMES, EQUIVALENT)
 HEADER = mutate.Region("chain/script.h")
 for name, value in (("SCRIPT_PROGRAM_MAX", 4096), ("SCRIPT_ITEM_MAX", 128),
                     ("SCRIPT_DIRECT_MAX", 75), ("SCRIPT_STACK_MAX", 64),
-                    ("SCRIPT_NESTED_MAX", 16), ("SCRIPT_NUMBER_MAX", 8), ("SCRIPT_KEY_BYTES", 64),
+                    ("SCRIPT_NESTED_MAX", 16), ("SCRIPT_NUMBER_MAX", 8), ("SCRIPT_KEY_BYTES", 169),
                     ("SCRIPT_DIGEST_BYTES", 64), ("SCRIPT_DIGEST_EVERY", 64)):
     for other in (value + 1, value - 1):
         mutate.add("script.h: %s = %d" % (name, other), "chain/script.h",

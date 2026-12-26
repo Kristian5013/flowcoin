@@ -13,18 +13,27 @@
 // practice, by the run, and programs that are made to cost the most that
 // their length buys, by the byte of program. The second is what a node
 // pays for a block of programs: a signature costs it the time that the
-// benchmark of SLH-DSA shows, for 29 856 bytes of a block.
+// benchmark of SQIsign shows, for 575 bytes of a block.
 
 enum : size_t {
     // As many keys as a transaction may be signed under.
     SIGNERS = 4096,
-    WIDE = 29856,
+    WIDE = 575,
 };
 
 static uint8_t program[SCRIPT_PROGRAM_MAX];
 static size_t program_len;
 static uint8_t given[SCRIPT_GIVEN_MAX];
 static size_t given_len;
+// The keys under which the transaction is signed, in the order of their
+// digests, and each with its digest before it while they are put in that
+// order.
+struct signer {
+    uint8_t digest[SCRIPT_DIGEST_BYTES];
+    uint8_t key[SCRIPT_KEY_BYTES];
+};
+
+static struct signer signers[SIGNERS];
 static uint8_t keys[SIGNERS * SCRIPT_KEY_BYTES];
 static uint8_t wanted[SIGNERS / 8];
 static struct script_asked asked;
@@ -37,10 +46,17 @@ static void run(void)
     }
 }
 
-// The key of a number: keys go up with their numbers.
+// The digest of the key of a number, which is what a program names the
+// key by: the digests go up with the numbers.
 static const uint8_t *key(size_t number)
 {
-    return keys + number * SCRIPT_KEY_BYTES;
+    return signers[number].digest;
+}
+
+static int by_digest(const void *a, const void *b)
+{
+    return memcmp(((const struct signer *)a)->digest, ((const struct signer *)b)->digest,
+                  SCRIPT_DIGEST_BYTES);
 }
 
 static void begin(void)
@@ -98,7 +114,7 @@ void bench_script(void)
     static uint8_t wide[64 * WIDE];
     static const uint8_t truth[1] = {1};
     uint8_t digest[SCRIPT_DIGEST_BYTES];
-    uint8_t piece[4 * SCRIPT_KEY_BYTES + 16];
+    uint8_t piece[4 * SCRIPT_DIGEST_BYTES + 16];
     const uint8_t number_two[1] = {2};
     const uint8_t number_three[1] = {3};
     const uint8_t number_32[1] = {32};
@@ -106,10 +122,17 @@ void bench_script(void)
     for (size_t i = 0; i < sizeof bytes; i++) {
         bytes[i] = (uint8_t)(167 * i + 13);
     }
+    // Keys that are bytes and no keys of SQIsign, which a program does
+    // not tell apart.
     for (size_t k = 0; k < SIGNERS; k++) {
-        memset(keys + k * SCRIPT_KEY_BYTES, 0, SCRIPT_KEY_BYTES);
-        keys[k * SCRIPT_KEY_BYTES] = (uint8_t)(k >> 8);
-        keys[k * SCRIPT_KEY_BYTES + 1] = (uint8_t)k;
+        memset(signers[k].key, 0, SCRIPT_KEY_BYTES);
+        signers[k].key[0] = (uint8_t)(k >> 8);
+        signers[k].key[1] = (uint8_t)k;
+        script_key_digest(signers[k].digest, signers[k].key);
+    }
+    qsort(signers, SIGNERS, sizeof signers[0], by_digest);
+    for (size_t k = 0; k < SIGNERS; k++) {
+        memcpy(keys + k * SCRIPT_KEY_BYTES, signers[k].key, SCRIPT_KEY_BYTES);
     }
     asked = (struct script_asked){
         .height = 1000,
@@ -122,16 +145,16 @@ void bench_script(void)
 
     // The program of a key, among as many keys as may sign.
     begin();
-    item(key(3000), SCRIPT_KEY_BYTES);
+    item(key(3000), SCRIPT_DIGEST_BYTES);
     operation(SCRIPT_CHECKSIG);
     bench("script_run, a key", run, 1, 0);
 
     // Two keys of three.
     begin();
     item(number_two, 1);
-    item(key(10), SCRIPT_KEY_BYTES);
-    item(key(2000), SCRIPT_KEY_BYTES);
-    item(bytes, SCRIPT_KEY_BYTES);
+    item(key(10), SCRIPT_DIGEST_BYTES);
+    item(key(2000), SCRIPT_DIGEST_BYTES);
+    item(bytes, SCRIPT_DIGEST_BYTES);
     item(number_three, 1);
     operation(SCRIPT_CHECKMULTISIG);
     bench("script_run, two keys of three", run, 1, 0);
@@ -146,13 +169,13 @@ void bench_script(void)
     operation(SCRIPT_SHAKE256);
     item(digest, sizeof digest);
     operation(SCRIPT_EQUALVERIFY);
-    item(key(77), SCRIPT_KEY_BYTES);
+    item(key(77), SCRIPT_DIGEST_BYTES);
     operation(SCRIPT_CHECKSIG);
     operation(SCRIPT_ELSE);
     item(number_two, 1);
     operation(SCRIPT_CHECKHEIGHTVERIFY);
     operation(SCRIPT_DROP);
-    item(key(78), SCRIPT_KEY_BYTES);
+    item(key(78), SCRIPT_DIGEST_BYTES);
     operation(SCRIPT_CHECKSIG);
     operation(SCRIPT_ENDIF);
     give(bytes, 32);
@@ -243,21 +266,22 @@ void bench_script(void)
     // Keys asked for among as many as may sign, one at a time and three
     // at a time.
     begin();
-    piece[0] = SCRIPT_KEY_BYTES;
-    memcpy(piece + 1, key(1234), SCRIPT_KEY_BYTES);
-    piece[1 + SCRIPT_KEY_BYTES] = SCRIPT_CHECKSIGVERIFY;
-    fill(piece, 2 + SCRIPT_KEY_BYTES, 0);
+    piece[0] = SCRIPT_DIGEST_BYTES;
+    memcpy(piece + 1, key(1234), SCRIPT_DIGEST_BYTES);
+    piece[1 + SCRIPT_DIGEST_BYTES] = SCRIPT_CHECKSIGVERIFY;
+    fill(piece, 2 + SCRIPT_DIGEST_BYTES, 0);
     bench("a byte of program: keys asked for", run, program_len, 0);
 
     begin();
     piece[0] = SCRIPT_1 + 2;
     for (size_t k = 0; k < 3; k++) {
-        piece[1 + k * (1 + SCRIPT_KEY_BYTES)] = SCRIPT_KEY_BYTES;
-        memcpy(piece + 2 + k * (1 + SCRIPT_KEY_BYTES), key(1000 * (k + 1)), SCRIPT_KEY_BYTES);
+        piece[1 + k * (1 + SCRIPT_DIGEST_BYTES)] = SCRIPT_DIGEST_BYTES;
+        memcpy(piece + 2 + k * (1 + SCRIPT_DIGEST_BYTES), key(1000 * (k + 1)),
+               SCRIPT_DIGEST_BYTES);
     }
-    piece[1 + 3 * (1 + SCRIPT_KEY_BYTES)] = SCRIPT_1 + 2;
-    piece[2 + 3 * (1 + SCRIPT_KEY_BYTES)] = SCRIPT_CHECKMULTISIGVERIFY;
-    fill(piece, 3 + 3 * (1 + SCRIPT_KEY_BYTES), 0);
+    piece[1 + 3 * (1 + SCRIPT_DIGEST_BYTES)] = SCRIPT_1 + 2;
+    piece[2 + 3 * (1 + SCRIPT_DIGEST_BYTES)] = SCRIPT_CHECKMULTISIGVERIFY;
+    fill(piece, 3 + 3 * (1 + SCRIPT_DIGEST_BYTES), 0);
     bench("a byte of program: keys asked for, three at a time", run, program_len, 0);
 
     // Sums of numbers of eight bytes.
@@ -294,13 +318,13 @@ void bench_script(void)
 
     // The keys as far apart as they lie in a transaction.
     for (size_t k = 0; k < 64; k++) {
-        memcpy(wide + k * WIDE, key(k), SCRIPT_KEY_BYTES);
+        memcpy(wide + k * WIDE, signers[k].key, SCRIPT_KEY_BYTES);
     }
     asked.keys = wide;
     asked.stride = WIDE;
     asked.signers = 64;
     begin();
-    item(key(40), SCRIPT_KEY_BYTES);
+    item(key(40), SCRIPT_DIGEST_BYTES);
     operation(SCRIPT_CHECKSIG);
     bench("script_run, a key of 64 in a transaction", run, 1, 0);
 }

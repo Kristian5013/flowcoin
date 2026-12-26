@@ -8,7 +8,6 @@
 // in test/CMakeLists.txt). Here it is called as the code of FlowCoin calls
 // it, through its header and linked into this program, and has to answer.
 
-#include "base/cpu.h"
 #include "test/check.h"
 #include "test/suites.h"
 
@@ -43,23 +42,6 @@ static const char known_signature[] =
     "09c8f719d2383230f14654cd64d1f0ec0ebaef2c13afed1c02460205c212a2849877f8cf34134b7f9562"
     "0b5b3137ce3afe8f71e6d965c8cedd7d0a38510f098d07a6a8eeec98ca65862eee6c4902eda308a9a18d"
     "b4d16e0869ad9c8648eb79e64952f77d07161092696e49d214710225";
-
-// Whether this processor runs the library. In a build for x86-64 its
-// numbers are computed by instructions of BMI2 and ADX, and FlowCoin runs
-// on no processor without them.
-static bool runs(void)
-{
-#if defined(CPU_X86_64)
-    const unsigned in_use = cpu_features();
-
-    cpu_limit(~0u);
-    const bool both = (cpu_features() & CPU_ADX) != 0;
-    cpu_limit(in_use);
-    return both;
-#else
-    return true;
-#endif
-}
 
 // A known signature verifies, and not with one bit of the message, of the
 // key or of the signature changed. The functions of the library return
@@ -109,7 +91,7 @@ static void test_signs(void)
 
 void test_sqisign(void)
 {
-    if (!runs()) {
+    if (!check_sqisign()) {
         return;
     }
     test_known();

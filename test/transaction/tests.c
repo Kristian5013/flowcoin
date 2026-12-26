@@ -41,29 +41,57 @@ static bool unwritten(const uint8_t *bytes, size_t len)
 
 // The keys of the tests, the digest that an output holds for each, and
 // the chain of the cases.
-static uint8_t key_pk[KEYS][SLHDSA_PUBLIC_KEY_BYTES];
-static uint8_t key_sk[KEYS][SLHDSA_SECRET_KEY_BYTES];
+static uint8_t key_pk[KEYS][TRANSACTION_KEY_BYTES];
+static uint8_t key_sk[KEYS][TRANSACTION_SECRET_BYTES];
 static uint8_t key_digest[KEYS][TRANSACTION_DIGEST_BYTES];
 static uint8_t chain[TRANSACTION_ID_BYTES];
 
+// Keys for what the tests write themselves: bytes that are no keys of
+// SQIsign, which nothing that reads a transaction tells apart, in the
+// ascending order of their digests. The order is found with
+// script_key_digest(), which the tests of the script language hold against
+// their model.
+enum : size_t { MADE_KEYS = 6 };
+
+struct made_key {
+    uint8_t digest[SCRIPT_DIGEST_BYTES];
+    uint8_t key[TRANSACTION_KEY_BYTES];
+};
+
+static struct made_key made_keys[MADE_KEYS];
+
+static int by_digest(const void *a, const void *b)
+{
+    return memcmp(((const struct made_key *)a)->digest, ((const struct made_key *)b)->digest,
+                  SCRIPT_DIGEST_BYTES);
+}
+
+// Makes `count` keys and puts them in the order of their digests. Key k
+// is the number k with its highest byte first, and nothing after it.
+static void order_keys(struct made_key *keys, size_t count)
+{
+    for (size_t k = 0; k < count; k++) {
+        memset(keys[k].key, 0, sizeof keys[k].key);
+        store32_be(keys[k].key, (uint32_t)k);
+        script_key_digest(keys[k].digest, keys[k].key);
+    }
+    qsort(keys, count, sizeof keys[0], by_digest);
+}
+
 static void test_keys(void)
 {
-    static const char label[] = "FlowCoin transaction test key";
-
     CHECK(unhex(chain, sizeof chain, transaction_chain) == sizeof chain);
+    order_keys(made_keys, MADE_KEYS);
     for (size_t k = 0; k < KEYS; k++) {
-        uint8_t named[sizeof label];
-        uint8_t seed[SLHDSA_SEED_BYTES];
-        uint8_t expected[SLHDSA_PUBLIC_KEY_BYTES];
+        uint8_t expected[TRANSACTION_DIGEST_BYTES];
         uint8_t program[SCRIPT_KEY_PROGRAM];
 
-        // The string without the zero that ends it, and the number.
-        memcpy(named, label, sizeof label - 1);
-        named[sizeof label - 1] = (uint8_t)k;
-        shake256(seed, sizeof seed, named, sizeof named);
-        slhdsa_keygen(key_pk[k], key_sk[k], seed);
-        CHECK(unhex(expected, sizeof expected, transaction_key_vectors[k].pk) == sizeof expected);
-        CHECK_BYTES(key_pk[k], expected, sizeof expected);
+        // The keys of the library's known answers, a public and a secret
+        // one.
+        CHECK(unhex(key_pk[k], sizeof key_pk[k], transaction_key_vectors[k].pk) ==
+              sizeof key_pk[k]);
+        CHECK(unhex(key_sk[k], sizeof key_sk[k], transaction_key_vectors[k].sk) ==
+              sizeof key_sk[k]);
 
         // What an output holds that the key spends.
         script_key_program(program, key_pk[k]);
@@ -110,7 +138,7 @@ static void make(struct made *m, const struct transaction_case *vector)
              vector->signers * TRANSACTION_SIGNATURE_BYTES;
     for (size_t k = 0; k < vector->signers; k++) {
         memcpy(made_signed(m) + k * TRANSACTION_SIGNATURE_BYTES, key_pk[vector->keys[k]],
-               SLHDSA_PUBLIC_KEY_BYTES);
+               TRANSACTION_KEY_BYTES);
     }
     unhex(m->spent, sizeof m->spent, vector->spent);
 }
@@ -187,8 +215,8 @@ static void test_cases(void)
         }
         for (uint32_t k = 0; k < t->signatures; k++) {
             CHECK(transaction_key(t, k) == made_signed(m) + k * TRANSACTION_SIGNATURE_BYTES);
-            CHECK(transaction_signature(t, k) == transaction_key(t, k) + 64);
-            CHECK_BYTES(transaction_key(t, k), key_pk[vector->keys[k]], 64);
+            CHECK(transaction_signature(t, k) == transaction_key(t, k) + TRANSACTION_KEY_BYTES);
+            CHECK_BYTES(transaction_key(t, k), key_pk[vector->keys[k]], TRANSACTION_KEY_BYTES);
         }
 
         memset(id, UNWRITTEN, sizeof id);
@@ -215,20 +243,18 @@ static void test_cases(void)
         CHECK_BYTES(covered, expected, sizeof expected);
         memcpy(m->covered, covered, sizeof m->covered);
 
-        for (uint32_t k = 0; vector->is_signed && k < t->signatures; k++) {
-            static uint8_t signature[SLHDSA_SIGNATURE_BYTES + GUARD];
-            uint8_t hash[64];
+        // The library of SQIsign signs with randomness of its own, so no
+        // signature is a known answer: what is signed here has to verify.
+        for (uint32_t k = 0; vector->is_signed && check_sqisign() && k < t->signatures; k++) {
+            static uint8_t signature[TRANSACTION_SQISIGN_BYTES + GUARD];
 
             // Nothing that verifies stands there before the signature.
             CHECK(!transaction_verify(t, k, covered));
             memset(signature, UNWRITTEN, sizeof signature);
-            transaction_sign(signature, key_sk[vector->keys[k]], covered, nullptr);
-            CHECK(unwritten(signature + SLHDSA_SIGNATURE_BYTES, GUARD));
-            shake256(hash, sizeof hash, signature, SLHDSA_SIGNATURE_BYTES);
-            CHECK(unhex(expected, sizeof expected, vector->signatures[k]) == sizeof expected);
-            CHECK_BYTES(hash, expected, sizeof expected);
-            memcpy(made_signed(m) + k * TRANSACTION_SIGNATURE_BYTES + 64, signature,
-                   SLHDSA_SIGNATURE_BYTES);
+            CHECK(transaction_sign(signature, key_sk[vector->keys[k]], covered));
+            CHECK(unwritten(signature + TRANSACTION_SQISIGN_BYTES, GUARD));
+            memcpy(made_signed(m) + k * TRANSACTION_SIGNATURE_BYTES + TRANSACTION_KEY_BYTES,
+                   signature, TRANSACTION_SQISIGN_BYTES);
             CHECK(transaction_verify(t, k, covered));
         }
         // No byte was written after the transaction.
@@ -270,9 +296,9 @@ static void test_written(void)
         // What is written comes from memory that holds nothing else, and
         // ends where the process may not read.
         for (uint32_t k = t->signatures; k-- > 0;) {
-            struct check_piece key = check_piece(SLHDSA_PUBLIC_KEY_BYTES, false);
+            struct check_piece key = check_piece(TRANSACTION_KEY_BYTES, false);
 
-            memcpy(key.at, transaction_key(t, k), SLHDSA_PUBLIC_KEY_BYTES);
+            memcpy(key.at, transaction_key(t, k), TRANSACTION_KEY_BYTES);
             transaction_write_signature(bytes, k, transaction_signature(t, k));
             transaction_write_key(bytes, k, key.at);
             check_piece_free(&key);
@@ -359,7 +385,7 @@ struct draft {
         uint8_t form;
         uint8_t digest[TRANSACTION_DIGEST_BYTES];
     } output[DRAFT_OUTPUTS];
-    uint8_t key[DRAFT_SIGNERS][SLHDSA_PUBLIC_KEY_BYTES];
+    uint8_t key[DRAFT_SIGNERS][TRANSACTION_KEY_BYTES];
 };
 
 // Where the numbers before the witnesses of a draft lie, and how long
@@ -412,8 +438,8 @@ static size_t draft_write(const struct draft *draft, uint8_t *bytes)
         at += 8 + draft->input[i].program_len + draft->input[i].given_len;
     }
     for (uint32_t k = 0; k < draft->signers; k++, at += TRANSACTION_SIGNATURE_BYTES) {
-        memcpy(at, draft->key[k], 64);
-        memset(at + 64, 0, SLHDSA_SIGNATURE_BYTES);
+        memcpy(at, draft->key[k], TRANSACTION_KEY_BYTES);
+        memset(at + TRANSACTION_KEY_BYTES, 0, TRANSACTION_SQISIGN_BYTES);
     }
     return (size_t)(at - bytes);
 }
@@ -439,8 +465,10 @@ static struct draft draft_base(void)
 {
     struct draft draft = {.version = 1, .height = 3, .inputs = 3, .outputs = 2, .signers = 2};
 
-    memset(draft.key[0], 0x40, 64);
-    memset(draft.key[1], 0x41, 64);
+    // Two keys with one of a lesser digest before them, one between them
+    // and two after them.
+    memcpy(draft.key[0], made_keys[1].key, TRANSACTION_KEY_BYTES);
+    memcpy(draft.key[1], made_keys[3].key, TRANSACTION_KEY_BYTES);
     for (uint32_t i = 0; i < 3; i++) {
         memset(draft.input[i].id, 0x11 * (int)(i + 1), 64);
     }
@@ -557,12 +585,12 @@ static void test_lengths(void)
     CHECK(!reads(wrapped, sizeof wrapped));
     CHECK(transaction_next(wrapped, sizeof wrapped) == 0);
     CHECK(transaction_bytes(UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX) ==
-          UINT64_C(24) + UINT64_C(4294967295) * (72 + 73 + 1 + 29856));
+          UINT64_C(24) + UINT64_C(4294967295) * (72 + 73 + 1 + 575));
     CHECK(transaction_bytes(0, 0, 0, 0) == 24);
     CHECK(transaction_bytes(1, 0, 0, 0) == 96);
     CHECK(transaction_bytes(0, 1, 0, 0) == 97);
     CHECK(transaction_bytes(0, 0, 1, 0) == 25);
-    CHECK(transaction_bytes(0, 0, 0, 1) == 24 + 29856);
+    CHECK(transaction_bytes(0, 0, 0, 1) == 24 + 575);
 }
 
 static void test_version(void)
@@ -799,36 +827,49 @@ static void test_signatures_read(void)
     const size_t most = 4096;
     size_t len;
 
-    // The same key twice, the larger first, and keys that differ in their
-    // last byte or in their first alone.
-    memcpy(draft.key[1], draft.key[0], 64);
+    // The same key twice, and the key of the greater digest first.
+    memcpy(draft.key[1], draft.key[0], TRANSACTION_KEY_BYTES);
     CHECK(!draft_reads(&draft));
     // Also with a second signature that would come after the first as
     // bytes: the keys decide, and nothing after them.
     len = draft_write(&draft, drafted);
-    drafted[len - SLHDSA_SIGNATURE_BYTES] = 1;
+    drafted[len - TRANSACTION_SQISIGN_BYTES] = 1;
     CHECK(!reads(drafted, len));
-    draft.key[1][63] = 0x41;
-    CHECK(draft_reads(&draft));
-    draft.key[0][63] = 0x42;
-    CHECK(!draft_reads(&draft));
     draft = draft_base();
-    draft.key[0][0] = 0x7f;
-    draft.key[1][0] = 0x80;
-    memset(draft.key[1] + 1, 0, 63);
-    CHECK(draft_reads(&draft));
-    draft.key[0][0] = 0x81;
+    memcpy(draft.key[0], made_keys[3].key, TRANSACTION_KEY_BYTES);
+    memcpy(draft.key[1], made_keys[1].key, TRANSACTION_KEY_BYTES);
     CHECK(!draft_reads(&draft));
+
+    // The digests decide and not the keys as bytes: two keys whose bytes
+    // stand the other way about than their digests do.
+    bool other_way = false;
+
+    for (size_t a = 0; a < MADE_KEYS && !other_way; a++) {
+        for (size_t b = a + 1; b < MADE_KEYS && !other_way; b++) {
+            if (memcmp(made_keys[a].key, made_keys[b].key, TRANSACTION_KEY_BYTES) > 0) {
+                draft = draft_base();
+                memcpy(draft.key[0], made_keys[a].key, TRANSACTION_KEY_BYTES);
+                memcpy(draft.key[1], made_keys[b].key, TRANSACTION_KEY_BYTES);
+                CHECK(draft_reads(&draft));
+                memcpy(draft.key[0], made_keys[b].key, TRANSACTION_KEY_BYTES);
+                memcpy(draft.key[1], made_keys[a].key, TRANSACTION_KEY_BYTES);
+                CHECK(!draft_reads(&draft));
+                other_way = true;
+            }
+        }
+    }
+    CHECK(other_way);
 
     // Every key after the one before it: the third as well.
     draft = draft_base();
     draft.signers = 3;
-    memset(draft.key[2], 0x42, 64);
+    memcpy(draft.key[2], made_keys[4].key, TRANSACTION_KEY_BYTES);
     CHECK(draft_reads(&draft));
-    memcpy(draft.key[2], draft.key[1], 64);
+    memcpy(draft.key[2], draft.key[1], TRANSACTION_KEY_BYTES);
     CHECK(!draft_reads(&draft));
-    memset(draft.key[2], 0x40, 64);
-    draft.key[2][63] = 0x41;
+    memcpy(draft.key[2], made_keys[2].key, TRANSACTION_KEY_BYTES);
+    CHECK(!draft_reads(&draft));
+    memcpy(draft.key[2], made_keys[0].key, TRANSACTION_KEY_BYTES);
     CHECK(!draft_reads(&draft));
     // One key has no order to keep.
     draft.signers = 1;
@@ -840,22 +881,26 @@ static void test_signatures_read(void)
     draft.signers = 0;
     CHECK(draft_reads(&draft));
 
-    // As many signatures as a transaction may have, and one more. The
-    // keys are numbers that go up, the highest byte first.
+    // As many signatures as a transaction may have, and one more, their
+    // keys in the order of their digests.
     draft = (struct draft){.version = 1, .inputs = 1};
     draft_anyone(&draft, 0);
     len = draft_write(&draft, drafted);
     for (size_t more = 0; more < 2; more++) {
         const size_t total = len + (most + more) * TRANSACTION_SIGNATURE_BYTES;
         uint8_t *bytes = calloc(total, 1);
+        struct made_key *keys = calloc(most + more, sizeof *keys);
 
-        assert(bytes != nullptr);
+        assert(bytes != nullptr && keys != nullptr);
+        order_keys(keys, most + more);
         memcpy(bytes, drafted, len);
         store32_le(bytes + draft_witnessed(&draft) + 4, (uint32_t)(most + more));
         for (size_t k = 0; k < most + more; k++) {
-            store32_be(bytes + len + k * TRANSACTION_SIGNATURE_BYTES, (uint32_t)k);
+            memcpy(bytes + len + k * TRANSACTION_SIGNATURE_BYTES, keys[k].key,
+                   TRANSACTION_KEY_BYTES);
         }
         CHECK(reads(bytes, total) == (more == 0));
+        free(keys);
         free(bytes);
     }
 }
@@ -1005,6 +1050,7 @@ static void test_wanted(void)
     const size_t signed_at = body + TRANSACTION_WITNESSED_BYTES + SIGNERS * witness;
     const size_t len = signed_at + SIGNERS * TRANSACTION_SIGNATURE_BYTES;
     uint8_t *bytes = calloc(len, 1);
+    struct made_key *keys = calloc(SIGNERS, sizeof *keys);
     uint8_t anyone[SCRIPT_KEY_PROGRAM];
     uint8_t digest_anyone[TRANSACTION_DIGEST_BYTES];
     struct transaction transaction;
@@ -1013,7 +1059,8 @@ static void test_wanted(void)
     // A program of the length of a key's that spends by itself: a truth
     // and nothing that is done, and then an item of no bytes put on the
     // stack and taken off again for as long as the program is.
-    assert(bytes != nullptr);
+    assert(bytes != nullptr && keys != nullptr);
+    order_keys(keys, SIGNERS);
     static_assert(SCRIPT_KEY_PROGRAM % 2 == 0);
     anyone[0] = SCRIPT_1;
     anyone[1] = SCRIPT_NOP;
@@ -1032,8 +1079,9 @@ static void test_wanted(void)
         uint8_t *key = bytes + signed_at + k * TRANSACTION_SIGNATURE_BYTES;
         uint8_t *shown = bytes + body + TRANSACTION_WITNESSED_BYTES + k * witness;
 
-        // Keys and identifiers that go up with their number.
-        store32_be(key, (uint32_t)k);
+        // Keys in the order of their digests, and identifiers that go up
+        // with their number.
+        memcpy(key, keys[k].key, TRANSACTION_KEY_BYTES);
         store32_be(bytes + TRANSACTION_HEAD_BYTES + k * TRANSACTION_INPUT_BYTES, (uint32_t)k);
         store32_le(shown, SCRIPT_KEY_PROGRAM);
         script_key_program(shown + TRANSACTION_WITNESS_BYTES, key);
@@ -1065,6 +1113,7 @@ static void test_wanted(void)
     }
     CHECK(transaction_read(&transaction, bytes, len));
     CHECK(transaction_spends(&transaction, spent, &fee));
+    free(keys);
     free(bytes);
 }
 
@@ -1081,44 +1130,47 @@ static struct made *made_named(const char *name)
 }
 
 // What a signature holds for: this transaction, these outputs, this
-// chain, and a transaction at all.
+// chain, and under its own key.
 static void test_signatures(void)
 {
-    static uint8_t signature[SLHDSA_SIGNATURE_BYTES];
-    static uint8_t again[SLHDSA_SIGNATURE_BYTES];
-    static uint8_t kept[SLHDSA_SIGNATURE_BYTES];
-    static const uint8_t another[] = "FlowCoin transactions";
+    static uint8_t signature[TRANSACTION_SQISIGN_BYTES];
+    static uint8_t kept[TRANSACTION_SQISIGN_BYTES];
     struct made *m = made_named("two keys");
     struct transaction *t = &m->transaction;
     uint8_t *first = made_signed(m);
     uint8_t *second = first + TRANSACTION_SIGNATURE_BYTES;
     uint8_t digest[TRANSACTION_DIGEST_BYTES];
-    uint8_t addrnd[SLHDSA_ADDRND_BYTES];
     const size_t key = transaction_cases[m - made].keys[0];
 
+    if (!check_sqisign()) {
+        return;
+    }
     CHECK(transaction_verify(t, 0, m->covered) && transaction_verify(t, 1, m->covered));
 
-    // A signature with a byte changed: at its start, in its middle and at
-    // its end. And a key with one changed.
-    for (size_t at = 0; at < SLHDSA_SIGNATURE_BYTES; at += (SLHDSA_SIGNATURE_BYTES - 1) / 2) {
-        first[64 + at] ^= 0x10;
+    // A signature with a bit changed: at its start, in its middle and at
+    // its end. And a key with one changed, in its first byte and in its
+    // last.
+    for (size_t at = 0; at < TRANSACTION_SQISIGN_BYTES;
+         at += (TRANSACTION_SQISIGN_BYTES - 1) / 2) {
+        first[TRANSACTION_KEY_BYTES + at] ^= 0x10;
         CHECK(!transaction_verify(t, 0, m->covered));
         CHECK(transaction_verify(t, 1, m->covered));
-        first[64 + at] ^= 0x10;
+        first[TRANSACTION_KEY_BYTES + at] ^= 0x10;
     }
     first[0] ^= 1;
     CHECK(!transaction_verify(t, 0, m->covered));
     first[0] ^= 1;
-    first[63] ^= 0x80;
+    first[TRANSACTION_KEY_BYTES - 1] ^= 0x80;
     CHECK(!transaction_verify(t, 0, m->covered));
-    first[63] ^= 0x80;
+    first[TRANSACTION_KEY_BYTES - 1] ^= 0x80;
     CHECK(transaction_verify(t, 0, m->covered));
 
     // The signature of one key under the other.
-    memcpy(kept, first + 64, sizeof kept);
-    memcpy(first + 64, second + 64, SLHDSA_SIGNATURE_BYTES);
+    memcpy(kept, first + TRANSACTION_KEY_BYTES, sizeof kept);
+    memcpy(first + TRANSACTION_KEY_BYTES, second + TRANSACTION_KEY_BYTES,
+           TRANSACTION_SQISIGN_BYTES);
     CHECK(!transaction_verify(t, 0, m->covered));
-    memcpy(first + 64, kept, sizeof kept);
+    memcpy(first + TRANSACTION_KEY_BYTES, kept, sizeof kept);
 
     // What is covered with a byte changed, at either end.
     memcpy(digest, m->covered, sizeof digest);
@@ -1128,26 +1180,20 @@ static void test_signatures(void)
     digest[63] ^= 0x80;
     CHECK(!transaction_verify(t, 1, digest));
 
-    // A signature of the same bytes that is made for something else than
-    // a transaction, or for nothing that is said, is none of one.
-    slhdsa_sign(signature, key_sk[key], m->covered, sizeof m->covered, another,
-                sizeof another - 1, nullptr);
-    memcpy(first + 64, signature, sizeof signature);
-    CHECK(!transaction_verify(t, 0, m->covered));
-    slhdsa_sign(signature, key_sk[key], m->covered, sizeof m->covered, nullptr, 0, nullptr);
-    memcpy(first + 64, signature, sizeof signature);
+    // A signature of other bytes under the same key is one of those bytes
+    // and none of the transaction.
+    CHECK(transaction_sign(signature, key_sk[key], digest));
+    memcpy(first + TRANSACTION_KEY_BYTES, signature, sizeof signature);
+    CHECK(transaction_verify(t, 0, digest));
     CHECK(!transaction_verify(t, 0, m->covered));
 
-    // A signature made with randomness is another one and holds as well,
-    // and the same randomness makes the same signature.
-    fill_pattern(addrnd, sizeof addrnd);
-    transaction_sign(signature, key_sk[key], m->covered, addrnd);
+    // A second signature of the transaction is another one, since the
+    // library draws randomness for each, and holds as the first does.
+    CHECK(transaction_sign(signature, key_sk[key], m->covered));
     CHECK(memcmp(signature, kept, sizeof kept) != 0);
-    memcpy(first + 64, signature, sizeof signature);
+    memcpy(first + TRANSACTION_KEY_BYTES, signature, sizeof signature);
     CHECK(transaction_verify(t, 0, m->covered));
-    transaction_sign(again, key_sk[key], m->covered, addrnd);
-    CHECK_BYTES(again, signature, sizeof signature);
-    memcpy(first + 64, kept, sizeof kept);
+    memcpy(first + TRANSACTION_KEY_BYTES, kept, sizeof kept);
     CHECK(transaction_verify(t, 0, m->covered));
 }
 
@@ -1244,7 +1290,7 @@ struct misuse_call {
 static void run_misuse(void *argument)
 {
     static uint8_t bytes[DRAFT_MAX];
-    static uint8_t signature[SLHDSA_SIGNATURE_BYTES];
+    static uint8_t signature[TRANSACTION_SQISIGN_BYTES];
     static uint8_t long_witness[TRANSACTION_WITNESS_BYTES + SCRIPT_PROGRAM_MAX +
                                 SCRIPT_GIVEN_MAX + 4];
     static uint8_t source[SCRIPT_GIVEN_MAX + 2];
@@ -1276,7 +1322,7 @@ static void run_misuse(void *argument)
         transaction_write_output(bytes, draft.outputs - 1 + call->past, 1, id);
         break;
     case MISUSE_WRITE_KEY:
-        transaction_write_key(bytes, draft.signers - 1 + call->past, id);
+        transaction_write_key(bytes, draft.signers - 1 + call->past, draft.key[0]);
         break;
     case MISUSE_WRITE_SIGNATURE:
         transaction_write_signature(bytes, draft.signers - 1 + call->past, signature);

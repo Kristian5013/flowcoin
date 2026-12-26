@@ -10,6 +10,9 @@
 #include <assert.h>
 #include <string.h>
 
+// The library of SQIsign's authors, by its own header.
+#include "SQIsign/include/sig.h"
+
 // Where the numbers lie: in a transaction after its version, which is the
 // first of them, in an input, in an output, in the numbers before the
 // witnesses, and in a witness. And the bytes of the shortest transaction,
@@ -30,8 +33,8 @@ enum : size_t {
 // The names of the three digests. Each is computed by cSHAKE256 under its
 // name, so the identifier of a transaction is never what a signature
 // covers, nor the digest of a program, whatever bytes they are computed
-// from. The first name is also what a signature says it is for, to
-// SLH-DSA: a key that signs anything else signs it for something else.
+// from. A signature of SQIsign is one of the digest under the second
+// name: a key that signs anything else signs other bytes.
 static const uint8_t transaction_named[] = "FlowCoin transaction";
 static const uint8_t transaction_signed_named[] = "FlowCoin signature";
 static const uint8_t transaction_whole_named[] = "FlowCoin witness";
@@ -157,14 +160,19 @@ bool transaction_read(struct transaction *transaction, const uint8_t *bytes, siz
         return false;
     }
 
-    // The signatures follow the witnesses, each key after a lesser one.
+    // The signatures follow the witnesses, each key after one of a
+    // lesser digest.
     const uint8_t *signature = witness;
+    uint8_t before[SCRIPT_DIGEST_BYTES];
 
-    for (uint32_t i = 1; i < signatures; i++, signature += TRANSACTION_SIGNATURE_BYTES) {
-        if (memcmp(signature, signature + TRANSACTION_SIGNATURE_BYTES,
-                   SLHDSA_PUBLIC_KEY_BYTES) >= 0) {
+    for (uint32_t i = 0; i < signatures; i++, signature += TRANSACTION_SIGNATURE_BYTES) {
+        uint8_t digest[SCRIPT_DIGEST_BYTES];
+
+        script_key_digest(digest, signature);
+        if (i != 0 && memcmp(before, digest, sizeof digest) >= 0) {
             return false;
         }
+        memcpy(before, digest, sizeof before);
     }
 
     *transaction = (struct transaction){
@@ -237,7 +245,7 @@ const uint8_t *transaction_key(const struct transaction *transaction, uint32_t a
 
 const uint8_t *transaction_signature(const struct transaction *transaction, uint32_t at)
 {
-    return transaction_key(transaction, at) + SLHDSA_PUBLIC_KEY_BYTES;
+    return transaction_key(transaction, at) + TRANSACTION_KEY_BYTES;
 }
 
 // The digest of up to three strings of bytes, one after the other, under
@@ -326,10 +334,8 @@ bool transaction_spends(const struct transaction *transaction, const uint8_t *sp
     return true;
 }
 
-// A key of a program is a public key of SLH-DSA, and the digest of a
-// program what an output holds.
-static_assert((size_t)SCRIPT_KEY_BYTES == (size_t)SLHDSA_PUBLIC_KEY_BYTES &&
-              (size_t)SCRIPT_DIGEST_BYTES == (size_t)TRANSACTION_DIGEST_BYTES);
+// The digest of a program is what an output holds.
+static_assert((size_t)SCRIPT_DIGEST_BYTES == (size_t)TRANSACTION_DIGEST_BYTES);
 
 void transaction_signed(uint8_t digest[static TRANSACTION_DIGEST_BYTES],
                         const struct transaction *transaction, const uint8_t *spent,
@@ -345,21 +351,24 @@ void transaction_signed(uint8_t digest[static TRANSACTION_DIGEST_BYTES],
                        (size_t)transaction->inputs * TRANSACTION_OUTPUT_BYTES);
 }
 
-void transaction_sign(uint8_t signature[static SLHDSA_SIGNATURE_BYTES],
-                      const uint8_t sk[static SLHDSA_SECRET_KEY_BYTES],
-                      const uint8_t digest[static TRANSACTION_DIGEST_BYTES],
-                      const uint8_t *addrnd)
+// The functions of the library return zero where they succeed.
+
+bool transaction_sign(uint8_t signature[static TRANSACTION_SQISIGN_BYTES],
+                      const uint8_t sk[static TRANSACTION_SECRET_BYTES],
+                      const uint8_t digest[static TRANSACTION_DIGEST_BYTES])
 {
-    slhdsa_sign(signature, sk, digest, TRANSACTION_DIGEST_BYTES, transaction_named,
-                sizeof transaction_named - 1, addrnd);
+    unsigned long long len = 0;
+
+    return sqisign_sign_signature(signature, &len, digest, TRANSACTION_DIGEST_BYTES, sk) == 0 &&
+           len == TRANSACTION_SQISIGN_BYTES;
 }
 
 bool transaction_verify(const struct transaction *transaction, uint32_t at,
                         const uint8_t digest[static TRANSACTION_DIGEST_BYTES])
 {
-    return slhdsa_verify(transaction_key(transaction, at), digest, TRANSACTION_DIGEST_BYTES,
-                         transaction_named, sizeof transaction_named - 1,
-                         transaction_signature(transaction, at), SLHDSA_SIGNATURE_BYTES);
+    return sqisign_verify(transaction_signature(transaction, at), TRANSACTION_SQISIGN_BYTES,
+                          digest, TRANSACTION_DIGEST_BYTES,
+                          transaction_key(transaction, at)) == 0;
 }
 
 void transaction_write_head(uint8_t *bytes, uint32_t height, uint32_t inputs, uint32_t outputs,
@@ -440,14 +449,14 @@ static uint8_t *transaction_signed_at(uint8_t *bytes, uint32_t at)
 }
 
 void transaction_write_key(uint8_t *bytes, uint32_t at,
-                           const uint8_t key[static SLHDSA_PUBLIC_KEY_BYTES])
+                           const uint8_t key[static TRANSACTION_KEY_BYTES])
 {
-    memcpy(transaction_signed_at(bytes, at), key, SLHDSA_PUBLIC_KEY_BYTES);
+    memcpy(transaction_signed_at(bytes, at), key, TRANSACTION_KEY_BYTES);
 }
 
 void transaction_write_signature(uint8_t *bytes, uint32_t at,
-                                 const uint8_t signature[static SLHDSA_SIGNATURE_BYTES])
+                                 const uint8_t signature[static TRANSACTION_SQISIGN_BYTES])
 {
-    memcpy(transaction_signed_at(bytes, at) + SLHDSA_PUBLIC_KEY_BYTES, signature,
-           SLHDSA_SIGNATURE_BYTES);
+    memcpy(transaction_signed_at(bytes, at) + TRANSACTION_KEY_BYTES, signature,
+           TRANSACTION_SQISIGN_BYTES);
 }

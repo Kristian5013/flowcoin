@@ -18,7 +18,7 @@
 enum : size_t {
     // The keys of a table lie this far apart in one run of every case and
     // side by side in another: a program finds them either way.
-    WIDE = 157,
+    WIDE = 211,
     // The bytes that hold a bit for each key of the tests, and how many
     // follow them that hold UNWRITTEN before a call. One that no longer
     // does was written by mistake.
@@ -33,6 +33,8 @@ enum { UNWRITTEN = 0x5c };
 
 static uint8_t keys[SCRIPT_TEST_KEYS * SCRIPT_KEY_BYTES];
 static uint8_t keys_wide[SCRIPT_TEST_KEYS * WIDE];
+// The digests of the keys, as the model has them.
+static uint8_t named[SCRIPT_TEST_KEYS * SCRIPT_DIGEST_BYTES];
 
 // A program and its items as a case has them, each in memory of its own
 // that ends where the process may not read: a run that reads past the end
@@ -267,12 +269,26 @@ static void test_digest(void)
     uint8_t key_program[SCRIPT_KEY_PROGRAM + GUARD];
     const size_t lengths[] = {0, SCRIPT_KEY_PROGRAM, SCRIPT_PROGRAM_MAX};
 
-    // The program of a key is the key and the operation that asks for it.
+    // The digest of a key, which is what a program names the key by: of
+    // each key of the tests, as the model has it.
+    for (size_t k = 0; k < SCRIPT_TEST_KEYS; k++) {
+        struct check_piece key = check_piece(SCRIPT_KEY_BYTES, false);
+
+        memcpy(key.at, keys + k * SCRIPT_KEY_BYTES, SCRIPT_KEY_BYTES);
+        memset(digest, UNWRITTEN, sizeof digest);
+        script_key_digest(digest, key.at);
+        CHECK(all_bytes(digest + SCRIPT_DIGEST_BYTES, GUARD, UNWRITTEN));
+        CHECK_BYTES(digest, named + k * SCRIPT_DIGEST_BYTES, SCRIPT_DIGEST_BYTES);
+        check_piece_free(&key);
+    }
+
+    // The program of a key is the digest of the key and the operation that
+    // asks for it.
     memset(key_program, UNWRITTEN, sizeof key_program);
     script_key_program(key_program, keys);
     CHECK(all_bytes(key_program + SCRIPT_KEY_PROGRAM, GUARD, UNWRITTEN));
-    CHECK(key_program[0] == SCRIPT_KEY_BYTES);
-    CHECK_BYTES(key_program + 1, keys, SCRIPT_KEY_BYTES);
+    CHECK(key_program[0] == SCRIPT_DIGEST_BYTES);
+    CHECK_BYTES(key_program + 1, named, SCRIPT_DIGEST_BYTES);
     CHECK(key_program[SCRIPT_KEY_PROGRAM - 1] == SCRIPT_CHECKSIG);
 
     for (size_t v = 0; v < COUNT(script_digests); v++) {
@@ -365,8 +381,11 @@ static void test_stack(void)
 
 void test_script(void)
 {
-    CHECK(unhex(keys, sizeof keys, script_test_keys) == sizeof keys);
     for (size_t k = 0; k < SCRIPT_TEST_KEYS; k++) {
+        CHECK(unhex(keys + k * SCRIPT_KEY_BYTES, SCRIPT_KEY_BYTES, script_test_keys[k]) ==
+              SCRIPT_KEY_BYTES);
+        CHECK(unhex(named + k * SCRIPT_DIGEST_BYTES, SCRIPT_DIGEST_BYTES,
+                    script_test_named[k]) == SCRIPT_DIGEST_BYTES);
         // Between two keys lie bytes that are those of no key.
         memset(keys_wide + k * WIDE, 0xa5, WIDE);
         memcpy(keys_wide + k * WIDE, keys + k * SCRIPT_KEY_BYTES, SCRIPT_KEY_BYTES);

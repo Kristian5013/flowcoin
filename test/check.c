@@ -485,3 +485,19 @@ bool check_registers(void)
     return true;
 #endif
 }
+
+bool check_sqisign(void)
+{
+#if defined(CPU_X86_64)
+    // What the processor has, whatever the tests have limited the features
+    // in use to.
+    const unsigned in_use = cpu_features();
+
+    cpu_limit(~0u);
+    const bool both = (cpu_features() & CPU_ADX) != 0;
+    cpu_limit(in_use);
+    return both;
+#else
+    return true;
+#endif
+}

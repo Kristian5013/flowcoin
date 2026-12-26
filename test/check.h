@@ -116,4 +116,10 @@ size_t check_cards(void);
 // registers. True where cpu_wipe() clears no register.
 bool check_registers(void);
 
+// Whether this processor runs the library of SQIsign as this build has it.
+// In a build for x86-64 the numbers of the library are computed by
+// instructions of BMI2 and ADX, and FlowCoin runs on no processor without
+// them: a test signs and verifies only where this is true.
+bool check_sqisign(void);
+
 #endif

@@ -6,7 +6,6 @@
 #define TRANSACTION_H
 
 #include "chain/script.h"
-#include "crypto/slhdsa.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -22,7 +21,7 @@
 //
 // A program may ask whether the transaction is signed under a key. The
 // signatures are not among its items: a transaction has them in a table,
-// each with its public key of SLH-DSA and each over the whole transaction.
+// each with its public key of SQIsign and each over the whole transaction.
 // So a key signs a transaction once, however many inputs ask for it.
 //
 // The bytes of a transaction, every number with its lowest byte first:
@@ -42,13 +41,13 @@
 //   a witness    8 and up  the length of the program and of the items in
 //                          4 bytes each, the program, and the items as
 //                          script.h takes them; one for each input
-//   a signature  29 856    a public key and a signature under it
+//   a signature  575       a public key and a signature under it
 //
 // The inputs stand in the order of the outputs that they name: by the
 // identifier, as a string of bytes, and under one identifier by the
 // number. An output cannot be named twice in a transaction that is written
-// so. The signatures stand in the order of their keys, as strings of
-// bytes, and no key has two.
+// so. The signatures stand in the order of the digests of their keys
+// (script_key_digest), as strings of bytes, and no key has two.
 //
 // The identifier of a transaction is the digest of its bytes up to the
 // witnesses. A signature covers the identifier, the outputs that the
@@ -91,7 +90,13 @@ enum : size_t {
     TRANSACTION_OUTPUT_BYTES = 9 + TRANSACTION_DIGEST_BYTES,
     // What a witness takes beside its program and its items.
     TRANSACTION_WITNESS_BYTES = 8,
-    TRANSACTION_SIGNATURE_BYTES = SLHDSA_PUBLIC_KEY_BYTES + SLHDSA_SIGNATURE_BYTES,
+    // A public key, a secret key and a signature of SQIsign in the
+    // parameters NIST-V, as the library of its authors has them, and what
+    // a signature takes in a transaction, where it follows its key.
+    TRANSACTION_KEY_BYTES = SCRIPT_KEY_BYTES,
+    TRANSACTION_SECRET_BYTES = 549,
+    TRANSACTION_SQISIGN_BYTES = 406,
+    TRANSACTION_SIGNATURE_BYTES = TRANSACTION_KEY_BYTES + TRANSACTION_SQISIGN_BYTES,
     // The most signatures of a transaction.
     TRANSACTION_SIGNATURES_MAX = 4096,
 };
@@ -152,7 +157,8 @@ size_t transaction_next(const uint8_t *bytes, size_t len);
 // 64 bits, the witnesses are one for each input and take the bytes that
 // are said, none with a program or with items longer than script.h lets
 // them be, and the signatures are at most TRANSACTION_SIGNATURES_MAX, in
-// the order of their keys, and none where there is no input.
+// the order of the digests of their keys, and none where there is no
+// input.
 //
 // What a program does and whether a signature holds is not looked at, nor
 // anything outside the bytes: that is for transaction_spends() and
@@ -217,19 +223,20 @@ void transaction_signed(uint8_t digest[static TRANSACTION_DIGEST_BYTES],
                         const struct transaction *transaction, const uint8_t *spent,
                         const uint8_t chain[static TRANSACTION_ID_BYTES]);
 
-// Signs what transaction_signed() gave, with a secret key of SLH-DSA: the
+// Signs what transaction_signed() gave, with a secret key of SQIsign: the
 // signature that stands in the transaction beside the public key of it.
-// The signature is one of a transaction and verifies as nothing else that
-// the key may sign. addrnd, the stack and what a disturbed computation
-// gives away are as slhdsa_sign() says.
+// Returns false if the library of SQIsign could not sign, and then the
+// signature holds nothing of use. Two signatures of one transaction under
+// one key differ: the library draws randomness of the system for each.
+// What it does with the secret key, and the stack that it takes, are its
+// own (doc/decisions.md).
 //
 // One signature serves every input of the transaction whose program asks
 // for the key. So whoever signs looks at all the outputs that the
 // transaction spends, not at one of them.
-void transaction_sign(uint8_t signature[static SLHDSA_SIGNATURE_BYTES],
-                      const uint8_t sk[static SLHDSA_SECRET_KEY_BYTES],
-                      const uint8_t digest[static TRANSACTION_DIGEST_BYTES],
-                      const uint8_t *addrnd);
+[[nodiscard]] bool transaction_sign(uint8_t signature[static TRANSACTION_SQISIGN_BYTES],
+                                    const uint8_t sk[static TRANSACTION_SECRET_BYTES],
+                                    const uint8_t digest[static TRANSACTION_DIGEST_BYTES]);
 
 // Whether signature `at` is one of `digest`, which is what
 // transaction_signed() gave, under its key. A transaction is right to
@@ -268,8 +275,8 @@ uint8_t *transaction_write_witness(uint8_t *to, const uint8_t *program, size_t p
                                    const uint8_t *given, size_t given_len);
 
 void transaction_write_key(uint8_t *bytes, uint32_t at,
-                           const uint8_t key[static SLHDSA_PUBLIC_KEY_BYTES]);
+                           const uint8_t key[static TRANSACTION_KEY_BYTES]);
 void transaction_write_signature(uint8_t *bytes, uint32_t at,
-                                 const uint8_t signature[static SLHDSA_SIGNATURE_BYTES]);
+                                 const uint8_t signature[static TRANSACTION_SQISIGN_BYTES]);
 
 #endif

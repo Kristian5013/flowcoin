@@ -36,7 +36,8 @@ HEADER_BYTES = 228
 BYTES_MAX = 4 * 1024 * 1024
 HALVING = 210_000
 COINS = 5_000_000_000
-SIGNATURE_BYTES = 29792
+KEY_BYTES = transaction.KEY_BYTES
+SIGNATURE_BYTES = transaction.SIGNATURE_BYTES
 
 number = transaction.number
 digest = transaction.digest
@@ -107,7 +108,7 @@ def transaction_bytes(data):
     if witnessed + 8 > len(data):
         return None
     witnesses, signatures = numbers(data, witnessed, 2)
-    total = witnessed + 8 + witnesses + (64 + SIGNATURE_BYTES) * signatures
+    total = witnessed + 8 + witnesses + (KEY_BYTES + SIGNATURE_BYTES) * signatures
     return total if total <= len(data) else None
 
 
@@ -148,7 +149,8 @@ def transaction_read(data):
             return None
     if at != end:
         return None
-    keys = [data[at:at + 64] for at in range(end, len(data), 64 + SIGNATURE_BYTES)]
+    keys = [script.named(data[at:at + KEY_BYTES])
+            for at in range(end, len(data), KEY_BYTES + SIGNATURE_BYTES)]
     if any(not one < other for one, other in zip(keys, keys[1:])):
         return None
     return height, inputs

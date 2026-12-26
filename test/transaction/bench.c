@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "SQIsign/include/sig.h"
+
 // What a node does with a transaction: a transfer from one key to two,
 // which is the common one, and a transaction that gathers a thousand
 // outputs of one key.
@@ -23,8 +25,8 @@ enum : size_t {
                TRANSACTION_WITNESSED_BYTES + MANY * WITNESS + TRANSACTION_SIGNATURE_BYTES,
 };
 
-static uint8_t pk[SLHDSA_PUBLIC_KEY_BYTES];
-static uint8_t sk[SLHDSA_SECRET_KEY_BYTES];
+static uint8_t pk[TRANSACTION_KEY_BYTES];
+static uint8_t sk[TRANSACTION_SECRET_BYTES];
 static uint8_t program[SCRIPT_KEY_PROGRAM];
 static uint8_t chain[TRANSACTION_ID_BYTES];
 
@@ -95,7 +97,7 @@ static void check(void)
 // coins each and pays `outputs` times 4, and the outputs that it spends.
 static void make(uint8_t *to, uint8_t *to_spent, uint32_t inputs, uint32_t outputs)
 {
-    static uint8_t signature[SLHDSA_SIGNATURE_BYTES];
+    static uint8_t signature[TRANSACTION_SQISIGN_BYTES];
     uint8_t output_digest[TRANSACTION_DIGEST_BYTES];
     uint8_t id[TRANSACTION_ID_BYTES] = {0};
     uint8_t *witness;
@@ -125,18 +127,18 @@ static void make(uint8_t *to, uint8_t *to_spent, uint32_t inputs, uint32_t outpu
     spent = to_spent;
     read();
     cover();
-    transaction_sign(signature, sk, digest, nullptr);
+    if (!transaction_sign(signature, sk, digest)) {
+        abort();
+    }
     transaction_write_signature(to, 0, signature);
 }
 
 void bench_transaction(void)
 {
-    uint8_t seed[SLHDSA_SEED_BYTES];
-
-    for (size_t i = 0; i < sizeof seed; i++) {
-        seed[i] = (uint8_t)(167 * i + 13);
+    // A key pair of the library of SQIsign, which draws it at random.
+    if (sqisign_keypair(pk, sk) != 0) {
+        abort();
     }
-    slhdsa_keygen(pk, sk, seed);
     script_key_program(program, pk);
 
     make(transfer, transfer_spent, 1, 2);

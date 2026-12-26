@@ -163,16 +163,20 @@ static bool script_push_number(struct script_stack *stack, int64_t number)
     return script_push(stack, bytes, len);
 }
 
-// Whether the transaction is signed under a key, which is then noted as
-// wanted.
-static bool script_signed(const struct script_asked *asked, const uint8_t *key)
+// Whether the transaction is signed under the key of a digest, which is
+// then noted as wanted. The keys stand in the order of their digests, and
+// the digest of each key that is looked at is computed here.
+static bool script_signed(const struct script_asked *asked, const uint8_t *named)
 {
     size_t low = 0;
     size_t high = asked->signers;
 
     while (low < high) {
         const size_t middle = low + (high - low) / 2;
-        const int order = memcmp(asked->keys + middle * asked->stride, key, SCRIPT_KEY_BYTES);
+        uint8_t digest[SCRIPT_DIGEST_BYTES];
+
+        script_key_digest(digest, asked->keys + middle * asked->stride);
+        const int order = memcmp(digest, named, SCRIPT_DIGEST_BYTES);
 
         if (order < 0) {
             low = middle + 1;
@@ -186,8 +190,9 @@ static bool script_signed(const struct script_asked *asked, const uint8_t *key)
     return false;
 }
 
-// Takes a number of keys, the keys and the number of them that is wanted:
-// whether the transaction is signed under that many of them.
+// Takes a number of keys, the digests of the keys and the number of them
+// that is wanted: whether the transaction is signed under that many of
+// them.
 static bool script_multisig(struct script_stack *stack, const struct script_asked *asked,
                             bool *truth)
 {
@@ -203,7 +208,7 @@ static bool script_multisig(struct script_stack *stack, const struct script_aske
     for (int64_t k = 0; k < keys; k++) {
         const size_t place = script_place(stack, 0);
 
-        if (stack->len[place] != SCRIPT_KEY_BYTES) {
+        if (stack->len[place] != SCRIPT_DIGEST_BYTES) {
             return false;
         }
         found += script_signed(asked, stack->bytes[place]);
@@ -416,7 +421,7 @@ static bool script_step(struct script_stack *stack, uint8_t operation, size_t *d
 
     case SCRIPT_CHECKSIG:
     case SCRIPT_CHECKSIGVERIFY:
-        if (stack->depth == 0 || stack->len[script_place(stack, 0)] != SCRIPT_KEY_BYTES) {
+        if (stack->depth == 0 || stack->len[script_place(stack, 0)] != SCRIPT_DIGEST_BYTES) {
             return false;
         }
         truth = script_signed(asked, stack->bytes[script_place(stack, 0)]);
@@ -474,7 +479,7 @@ static bool script_step(struct script_stack *stack, uint8_t operation, size_t *d
     }
 }
 
-static_assert(SCRIPT_DIGEST_BYTES <= SCRIPT_ITEM_MAX && SCRIPT_KEY_BYTES <= SCRIPT_ITEM_MAX);
+static_assert(SCRIPT_DIGEST_BYTES <= SCRIPT_ITEM_MAX);
 
 bool script_run(const uint8_t *program, size_t program_len, const uint8_t *given,
                 size_t given_len, const struct script_asked *asked)
@@ -595,10 +600,23 @@ void script_digest(uint8_t digest[static SCRIPT_DIGEST_BYTES], const uint8_t *pr
     keccak_squeeze(&sponge, digest, SCRIPT_DIGEST_BYTES);
 }
 
+// The name of the digest of a key, which is no digest of a program so.
+static const uint8_t script_key_named[] = "FlowCoin key";
+
+void script_key_digest(uint8_t digest[static SCRIPT_DIGEST_BYTES],
+                       const uint8_t key[static SCRIPT_KEY_BYTES])
+{
+    struct keccak sponge;
+
+    cshake256_init(&sponge, script_key_named, sizeof script_key_named - 1);
+    keccak_absorb(&sponge, key, SCRIPT_KEY_BYTES);
+    keccak_squeeze(&sponge, digest, SCRIPT_DIGEST_BYTES);
+}
+
 void script_key_program(uint8_t program[static SCRIPT_KEY_PROGRAM],
                         const uint8_t key[static SCRIPT_KEY_BYTES])
 {
-    program[0] = SCRIPT_KEY_BYTES;
-    memcpy(program + 1, key, SCRIPT_KEY_BYTES);
-    program[1 + SCRIPT_KEY_BYTES] = SCRIPT_CHECKSIG;
+    program[0] = SCRIPT_DIGEST_BYTES;
+    script_key_digest(program + 1, key);
+    program[1 + SCRIPT_DIGEST_BYTES] = SCRIPT_CHECKSIG;
 }

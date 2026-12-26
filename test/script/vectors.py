@@ -35,7 +35,7 @@ DIRECT_MAX = 75
 STACK_MAX = 64
 NESTED_MAX = 16
 NUMBER_MAX = 8
-KEY_BYTES = 64
+KEY_BYTES = 169
 DIGEST_BYTES = 64
 DIGEST_EVERY = 64
 
@@ -164,7 +164,7 @@ class Machine:
             self.step(code)
 
     def signed(self, key):
-        if len(key) != KEY_BYTES:
+        if len(key) != DIGEST_BYTES:
             raise Refused
         if key in self.keys:
             self.wanted.add(key)
@@ -380,14 +380,22 @@ def n(value):
 T = b"\x01"
 F = b""
 
-# The keys of the tests, in ascending order: the table of a case is the
-# first so many of them.
-KEYS = sorted(shake_256(b"FlowCoin script test key" + bytes([i])).digest(KEY_BYTES)
-              for i in range(20))
+def named(key):
+    """The digest of a public key, which a program names the key by."""
+    return keccak.cshake256_named(key, DIGEST_BYTES, b"FlowCoin key")
+
+
+# The public keys of the tests, in the ascending order of their digests,
+# and those digests, which is what the programs below write for a key: the
+# table of a case is the first so many of them. A key of the tests is no
+# key of SQIsign. To a program it is bytes.
+PUBLIC = sorted((shake_256(b"FlowCoin script test key" + bytes([i])).digest(KEY_BYTES)
+                 for i in range(20)), key=named)
+KEYS = [named(key) for key in PUBLIC]
 
 
 def absent(i):
-    """A key that is in no table, next to key i."""
+    """The digest of a key that is in no table, next to that of key i."""
     return KEYS[i][:63] + bytes([KEYS[i][63] ^ 1])
 
 
@@ -1068,12 +1076,18 @@ def main():
 #include <stddef.h>
 #include <stdint.h>
 
-// The keys of the tests, in ascending order, one after the other. The
-// table of a case is the first `signers` of them.
+// The public keys of the tests, in the ascending order of their digests,
+// and those digests. The table of a case is the first `signers` of the
+// keys.
 enum : size_t { SCRIPT_TEST_KEYS = %d };
 
-static const char script_test_keys[] =
-    %s;
+static const char *const script_test_keys[SCRIPT_TEST_KEYS] = {
+    %s,
+};
+
+static const char *const script_test_named[SCRIPT_TEST_KEYS] = {
+    %s,
+};
 
 // A program, the items that it is given, the height and the age that it
 // may ask for and how many keys signed; whether it spends, and the keys
@@ -1090,7 +1104,9 @@ struct script_vector {
 };
 
 // The cases that were written by hand, each for the answer that it has.
-static const struct script_vector script_vectors[] = {""" % (len(KEYS), c_hex(b"".join(KEYS), 4))]
+static const struct script_vector script_vectors[] = {""" % (
+        len(KEYS), ",\n    ".join(c_hex(key, 4) for key in PUBLIC),
+        ",\n    ".join(c_hex(key, 4) for key in KEYS))]
     for name, program, items, height, age, signers, _ in HAND:
         out.append(c_case(name, program, items, height, age, signers))
     out.append("""};

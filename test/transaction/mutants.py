@@ -23,8 +23,9 @@ NAMES = {
     "TRANSACTION_OUTPUT_BYTES": ["TRANSACTION_INPUT_BYTES"],
     "TRANSACTION_HEAD_BYTES": ["TRANSACTION_WITNESSED_BYTES"],
     "TRANSACTION_WITNESSED_BYTES": ["TRANSACTION_HEAD_BYTES"],
-    "TRANSACTION_SIGNATURE_BYTES": ["SLHDSA_SIGNATURE_BYTES"],
-    "SLHDSA_PUBLIC_KEY_BYTES": ["SLHDSA_SIGNATURE_BYTES"],
+    "TRANSACTION_SIGNATURE_BYTES": ["TRANSACTION_SQISIGN_BYTES"],
+    "TRANSACTION_KEY_BYTES": ["TRANSACTION_SQISIGN_BYTES"],
+    "TRANSACTION_SQISIGN_BYTES": ["TRANSACTION_KEY_BYTES"],
     "SCRIPT_PROGRAM_MAX": ["SCRIPT_GIVEN_MAX"],
     "SCRIPT_GIVEN_MAX": ["SCRIPT_PROGRAM_MAX"],
     "inputs": ["outputs"],
@@ -46,6 +47,9 @@ NAMES = {
 # The mutants that are expected to pass, with the reason for each.
 EQUIVALENT = [
     ("uint8_t wanted[TRANSACTION_SIGNATURES_MAX / 8] = {0};", "8 -> 7", "a larger array"),
+    ("unsigned long long len = 0;", "0 -> 1",
+     "the library of SQIsign writes the length wherever it returns zero, and the length is "
+     "read nowhere else"),
     ("TRANSACTION_LEAST_BYTES = TRANSACTION_HEAD_BYTES + TRANSACTION_WITNESSED_BYTES,",
      "TRANSACTION_HEAD_BYTES -> TRANSACTION_WITNESSED_BYTES",
      "the numbers that are read before anything is known of a transaction take the 16 bytes "
@@ -63,6 +67,8 @@ for name, value in (("TRANSACTION_VERSION", "1"), ("TRANSACTION_FORM_SCRIPT", "1
                     ("TRANSACTION_INPUT_BYTES", "TRANSACTION_ID_BYTES + 8"),
                     ("TRANSACTION_OUTPUT_BYTES", "9 + TRANSACTION_DIGEST_BYTES"),
                     ("TRANSACTION_WITNESS_BYTES", "8"),
+                    ("TRANSACTION_SECRET_BYTES", "549"),
+                    ("TRANSACTION_SQISIGN_BYTES", "406"),
                     ("TRANSACTION_SIGNATURES_MAX", "4096")):
     for change in (" + 1", " - 1"):
         mutate.add("transaction.h: %s = %s%s" % (name, value, change), "chain/transaction.h",

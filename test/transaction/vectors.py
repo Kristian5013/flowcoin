@@ -9,16 +9,16 @@ The answers are from a model that shares nothing with the code under test.
 It writes a transaction byte by byte as transaction.h describes one, and
 takes what it does not define itself from the models of the modules below:
 cSHAKE256 from the transcription of SP 800-185 in the generator of Keccak's
-answers, which is checked here against the samples of NIST once more, keys
-and signatures from the transcription of FIPS 205 in the generator of
-SLH-DSA's answers, and what a program does from the model of the script
-language.
+answers, which is checked here against the samples of NIST once more, and
+what a program does from the model of the script language.
 
-A signature is 29792 bytes, so a case holds the SHAKE256 of each of its
-signatures in place of them. They are the deterministic signatures, which
-are the same wherever they are made. The digest of a whole transaction is
-that of a transaction in which nothing is signed yet: every byte of a
-signature is 0x5c there, which is what the tests fill the place with.
+The keys are the first of the known answers of the library of SQIsign,
+which has a public and a secret key in every record. No signature is
+among the answers: the library draws randomness for each, so no two are
+the same, and the tests sign for themselves. The digest of a whole
+transaction is that of a transaction in which nothing is signed yet: every
+byte of a signature is 0x5c there, which is what the tests fill the place
+with.
 
 Usage: vectors.py > vectors.h
 """
@@ -34,11 +34,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from keccak import vectors as keccak  # noqa: E402
 from script import vectors as script  # noqa: E402
-from slhdsa import vectors as slhdsa  # noqa: E402
 
 VERSION = 1
 FORM_SCRIPT = 1
-SIGNATURE_BYTES = 29792
+KEY_BYTES = 169
+SECRET_BYTES = 549
+SIGNATURE_BYTES = 406
+# The known answers of the library, for the parameters NIST-V.
+KNOWN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "SQIsign", "KAT",
+                     "PQCsignKAT_549_SQIsign_p664_17.rsp")
 # What stands in the place of a signature that is not made.
 UNSIGNED = bytes([0x5c]) * SIGNATURE_BYTES
 
@@ -57,14 +61,20 @@ def drawn(label, n, size):
     return shake_256(label + bytes([n])).digest(size)
 
 
-KEYS = {}
+KEYS = []
 
 
 def key(n):
-    """The secret and the public key of the n-th seed."""
-    if n not in KEYS:
-        seed = drawn(b"FlowCoin transaction test key", n, 96)
-        KEYS[n] = slhdsa.slh_keygen_internal(seed[:32], seed[32:64], seed[64:])
+    """The secret and the public key of record n of the known answers."""
+    if not KEYS:
+        with open(KNOWN, encoding="ascii") as file:
+            fields = [line.split(" = ") for line in file.read().splitlines() if " = " in line]
+        secrets = [bytes.fromhex(value) for name, value in fields if name == "sk"]
+        publics = [bytes.fromhex(value) for name, value in fields if name == "pk"]
+        assert len(secrets) == len(publics) == 100
+        assert all(len(secret) == SECRET_BYTES for secret in secrets)
+        assert all(len(public) == KEY_BYTES for public in publics)
+        KEYS.extend(zip(secrets, publics))
     return KEYS[n]
 
 
@@ -72,9 +82,14 @@ def public(n):
     return key(n)[1]
 
 
+def named(n):
+    """The digest of the n-th key, which a program names the key by."""
+    return script.named(public(n))
+
+
 def of_key(n):
     """The program of an output that the n-th key spends."""
-    return script.code(public(n), script.CHECKSIG)
+    return script.code(named(n), script.CHECKSIG)
 
 
 def output(amount, program):
@@ -108,7 +123,7 @@ class Transaction:
     def __init__(self, height, spends, pays, signers=()):
         self.height = height
         self.spends = sorted(spends, key=lambda spend: (spend.source, spend.index))
-        self.signers = sorted(signers, key=public)
+        self.signers = sorted(signers, key=named)
         inputs = b"".join(spend.source + number(spend.index, 4) + number(spend.age, 4)
                           for spend in self.spends)
         self.body = (number(VERSION, 4) + number(height, 4) + number(len(spends), 4) +
@@ -141,7 +156,7 @@ class Transaction:
     def may_spend(self):
         """Whether the transaction may spend what it names, if its
         signatures hold."""
-        keys = [public(n) for n in self.signers]
+        keys = [named(n) for n in self.signers]
         wanted = set()
         for spend in self.spends:
             if spend.program != spend.locked:
@@ -152,11 +167,6 @@ class Transaction:
             wanted |= asked
         return wanted == set(keys) and self.paid <= self.held < 2 ** 64
 
-    def signatures(self):
-        """The deterministic signature of each key that signs."""
-        return [slhdsa.slh_sign(self.covered, b"FlowCoin transaction", key(n)[0])
-                for n in self.signers]
-
 
 def id_with(n, last):
     """An identifier that differs from that of n in its last byte alone."""
@@ -165,16 +175,16 @@ def id_with(n, last):
 
 T = script.T
 F = script.F
-TWO_OF_THREE = script.code(script.n(2), public(0), public(1), public(2), script.n(3),
+TWO_OF_THREE = script.code(script.n(2), named(0), named(1), named(2), script.n(3),
                            script.CHECKMULTISIG)
 SECRET = script.pattern(32, 500)
 # A secret and the second key, or after a height the third key alone.
 LOCK = script.code(script.IF, script.SIZE, script.n(32), script.EQUALVERIFY, script.SHAKE256,
-                   script.digest(SECRET), script.EQUALVERIFY, public(1), script.CHECKSIG,
-                   script.ELSE, script.n(700), script.CHECKHEIGHTVERIFY, script.DROP, public(2),
+                   script.digest(SECRET), script.EQUALVERIFY, named(1), script.CHECKSIG,
+                   script.ELSE, script.n(700), script.CHECKHEIGHTVERIFY, script.DROP, named(2),
                    script.CHECKSIG, script.ENDIF)
 # A key, once the output is a day old.
-AGED = script.code(script.n(144), script.CHECKAGEVERIFY, script.DROP, public(3), script.CHECKSIG)
+AGED = script.code(script.n(144), script.CHECKAGEVERIFY, script.DROP, named(3), script.CHECKSIG)
 ANYONE = script.code(T)
 
 # The cases: a name, whether the signatures are made, and the transaction.
@@ -286,9 +296,8 @@ def main():
 
 // Known answers for the tests of transactions, written by vectors.py: do
 // not edit. The model there writes a transaction as transaction.h
-// describes one, with the transcriptions of SP 800-185 and of FIPS 205
-// that give the answers of Keccak and of SLH-DSA, and with the model of
-// the script language.
+// describes one, with the transcription of SP 800-185 that gives the
+// answers of Keccak and with the model of the script language.
 
 #ifndef TEST_TRANSACTION_VECTORS_H
 #define TEST_TRANSACTION_VECTORS_H
@@ -296,18 +305,21 @@ def main():
 #include <stddef.h>
 #include <stdint.h>
 
-// The keys of the tests. The seed of key n is 96 bytes of SHAKE256 over
-// "FlowCoin transaction test key" and the byte n, and `digest` is what an
-// output holds that the key spends: the digest of the program of the key.
+// The keys of the tests: key n is the public and the secret key of record
+// n of the known answers of the library of SQIsign, and `digest` is what
+// an output holds that the key spends, the digest of the program of the
+// key.
 struct transaction_key_vector {
     const char *pk;
+    const char *sk;
     const char *digest;
 };
 
 static const struct transaction_key_vector transaction_key_vectors[] = {"""]
     for n in range(KEY_COUNT):
-        out.append("    {%s,\n     %s}," % (c_hex(public(n), 5),
-                                            c_hex(digest(b"FlowCoin script", of_key(n)), 5)))
+        out.append("    {%s,\n     %s,\n     %s}," % (
+            c_hex(public(n), 5), c_hex(key(n)[0], 5),
+            c_hex(digest(b"FlowCoin script", of_key(n)), 5)))
     out.append("""};
 
 // The chain that the transactions of the cases are signed for.
@@ -326,9 +338,8 @@ enum : size_t {
 // cover. `whole` is the digest of all its bytes while every byte of its
 // signatures is 0x5c. `paid` is what its outputs hold together, `spends`
 // whether it may spend what it names if its signatures hold, and `fee`
-// what the outputs that it spends hold beyond what it pays. Where a case
-// is signed, `signatures` holds SHAKE256 with 64 bytes of output of each
-// signature, made without randomness.
+// what the outputs that it spends hold beyond what it pays. Where
+// `is_signed` is set, the tests sign the case and verify what they signed.
 struct transaction_case {
     const char *name;
     const char *body;
@@ -343,7 +354,6 @@ struct transaction_case {
     const char *covered;
     const char *whole;
     bool is_signed;
-    const char *signatures[TRANSACTION_CASE_KEYS];
 };
 
 static const struct transaction_case transaction_cases[] = {""" % (c_hex(CHAIN, 4), CASE_KEYS))
@@ -356,16 +366,13 @@ static const struct transaction_case transaction_cases[] = {""" % (c_hex(CHAIN, 
         spends = case.may_spend()
         assert spends or not signed
         assert max(len(case.body), len(case.witnesses), len(case.spent)) <= 2047, name
-        signatures = case.signatures() if signed else []
         fields = ['"%s"' % name, c_hex(case.body, 5), c_hex(case.witnesses, 5),
                   c_hex(case.spent, 5),
                   "%d, {%s}, UINT64_C(%d), %s, UINT64_C(%d)" % (
                       len(case.signers), ", ".join(map(str, case.signers)), case.paid,
                       "true" if spends else "false", case.held - case.paid if spends else 0),
                   c_hex(case.id, 5), c_hex(case.covered, 5), c_hex(case.whole(), 5),
-                  "true" if signed else "false",
-                  "{" + ",\n      ".join(c_hex(shake_256(signature).digest(64), 6)
-                                         for signature in signatures) + "}"]
+                  "true" if signed else "false"]
         out.append("    {" + ",\n     ".join(fields) + "},")
         print("%-40s %s" % (name, "spends" if spends else "does not"), file=sys.stderr)
     out.append("""};

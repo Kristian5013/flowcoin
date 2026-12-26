@@ -27,6 +27,9 @@
 //     the transaction is signed under a key, and the signatures are the
 //     transaction's to hold. So SCRIPT_CHECKMULTISIG takes the number of
 //     signatures that it wants and the keys, and nothing else.
+//   - A program names a key by the digest of it (script_key_digest). A
+//     public key of SQIsign is longer than an item may be, and it stands
+//     in the transaction beside its signature.
 //   - There is one hash, SHAKE256, which is the hash of the ledger. Those
 //     of Bitcoin are not there: for each of them a quantum computer finds
 //     two inputs with one digest in fewer than 2^128 steps.
@@ -169,12 +172,13 @@ enum : uint8_t {
     // Bitcoin has no operation of this number.
     SCRIPT_SHAKE256 = 0xc0,
 
-    // Takes a public key, which is SCRIPT_KEY_BYTES bytes: whether the
-    // transaction is signed under it, and that it is.
+    // Takes the digest of a public key, which is SCRIPT_DIGEST_BYTES
+    // bytes: whether the transaction is signed under the key, and that it
+    // is.
     SCRIPT_CHECKSIG = 0xac,
     SCRIPT_CHECKSIGVERIFY = 0xad,
-    // m, n keys, n -> whether the transaction is signed under m of the
-    // keys and no more, and that it is. m is from 0 to n.
+    // m, the digests of n keys, n -> whether the transaction is signed
+    // under m of the keys and no more, and that it is. m is from 0 to n.
     SCRIPT_CHECKMULTISIG = 0xae,
     SCRIPT_CHECKMULTISIGVERIFY = 0xaf,
 
@@ -195,7 +199,8 @@ enum : size_t {
     SCRIPT_STACK_MAX = 64,
     SCRIPT_NESTED_MAX = 16,
     SCRIPT_NUMBER_MAX = 8,
-    SCRIPT_KEY_BYTES = 64,
+    // A public key of SQIsign in the parameters NIST-V.
+    SCRIPT_KEY_BYTES = 169,
     SCRIPT_DIGEST_BYTES = 64,
     SCRIPT_DIGEST_EVERY = 64,
     // What the items of a program take at most, each with the byte that
@@ -209,10 +214,10 @@ struct script_asked {
     uint32_t height;
     uint32_t age;
     // The public keys that the transaction is signed under: `signers` of
-    // them, the first at `keys` and each `stride` bytes after the one
-    // before, in ascending order as strings of bytes. Whether the
-    // signatures hold is not for a program to know: who runs it sees to
-    // that.
+    // them, of SCRIPT_KEY_BYTES bytes each, the first at `keys` and each
+    // `stride` bytes after the one before, in ascending order of their
+    // digests as strings of bytes. Whether the signatures hold is not for
+    // a program to know: who runs it sees to that.
     const uint8_t *keys;
     size_t stride;
     size_t signers;
@@ -238,9 +243,13 @@ struct script_asked {
 void script_digest(uint8_t digest[static SCRIPT_DIGEST_BYTES], const uint8_t *program,
                    size_t program_len);
 
-// The program of an output that one key spends: the key, and
-// SCRIPT_CHECKSIG. It is SCRIPT_KEY_PROGRAM bytes.
-enum : size_t { SCRIPT_KEY_PROGRAM = SCRIPT_KEY_BYTES + 2 };
+// The digest of a public key, which is what a program names the key by.
+void script_key_digest(uint8_t digest[static SCRIPT_DIGEST_BYTES],
+                       const uint8_t key[static SCRIPT_KEY_BYTES]);
+
+// The program of an output that one key spends: the digest of the key,
+// and SCRIPT_CHECKSIG. It is SCRIPT_KEY_PROGRAM bytes.
+enum : size_t { SCRIPT_KEY_PROGRAM = SCRIPT_DIGEST_BYTES + 2 };
 void script_key_program(uint8_t program[static SCRIPT_KEY_PROGRAM],
                         const uint8_t key[static SCRIPT_KEY_BYTES]);
 
