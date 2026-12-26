@@ -3,9 +3,9 @@
 // file LICENSE or https://opensource.org/license/mit.
 
 // A second opinion from OpenSSL. Random inputs go to the code here and to
-// OpenSSL's ML-KEM-1024, SLH-DSA-SHAKE-256s, ChaCha20-Poly1305 and KMAC256,
-// and what the two return has to be the same bytes. Each also has to judge
-// what the other made, and what was damaged, as the other does.
+// OpenSSL's ML-KEM-1024, ChaCha20-Poly1305 and KMAC256, and what the two
+// return has to be the same bytes. Each also has to judge what the other
+// made, and what was damaged, as the other does.
 //
 // OpenSSL has no transport like the one here. One is put together from its
 // primitives, as transport.h and transport.c describe the protocol, and it
@@ -15,14 +15,12 @@
 // the standards, for inputs that were chosen. These inputs nobody chose:
 // they are a stream of SHAKE256 from a seed, so a run can be had again.
 //
-// Usage: differ [SEED [ML-KEM-CASES [SLH-DSA-CASES [SYMMETRIC-CASES
-//               [TRANSPORT-CASES]]]]]
+// Usage: differ [SEED [ML-KEM-CASES [SYMMETRIC-CASES [TRANSPORT-CASES]]]]
 
 #include "base/bytes.h"
 #include "crypto/chachapoly.h"
 #include "crypto/keccak.h"
 #include "crypto/mlkem.h"
-#include "crypto/slhdsa.h"
 #include "net/transport.h"
 
 #include <assert.h>
@@ -36,7 +34,6 @@
 #include <string.h>
 
 static const char MLKEM[] = "ML-KEM-1024";
-static const char SLHDSA[] = "SLH-DSA-SHAKE-256s";
 static const char CHACHAPOLY[] = "ChaCha20-Poly1305";
 static const char KMAC[] = "KMAC256";
 static const char TRANSPORT[] = "the transport";
@@ -279,199 +276,6 @@ static void differ_mlkem(unsigned long cases)
         EVP_PKEY_free(public_key);
         EVP_PKEY_free(private_key);
     }
-}
-
-// The context of a signature is at most 255 bytes, which OpenSSL takes as
-// a parameter.
-static OSSL_PARAM slhdsa_context(uint8_t copy[static SLHDSA_CONTEXT_MAX], const uint8_t *ctx,
-                                 size_t ctx_len)
-{
-    memcpy(copy, ctx, ctx_len);
-    return OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING, copy, ctx_len);
-}
-
-static void openssl_sign(uint8_t sig[static SLHDSA_SIGNATURE_BYTES], EVP_SIGNATURE *algorithm,
-                         EVP_PKEY *key, const uint8_t *msg, size_t msg_len, const uint8_t *ctx,
-                         size_t ctx_len, const uint8_t *addrnd)
-{
-    EVP_PKEY_CTX *context = EVP_PKEY_CTX_new_from_pkey(nullptr, key, nullptr);
-    uint8_t ctx_copy[SLHDSA_CONTEXT_MAX];
-    uint8_t addrnd_copy[SLHDSA_ADDRND_BYTES];
-    int deterministic = 1;
-    size_t sig_len = SLHDSA_SIGNATURE_BYTES;
-    OSSL_PARAM parameters[3];
-
-    parameters[0] = slhdsa_context(ctx_copy, ctx, ctx_len);
-    if (addrnd != nullptr) {
-        memcpy(addrnd_copy, addrnd, sizeof addrnd_copy);
-        parameters[1] = OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_TEST_ENTROPY,
-                                                          addrnd_copy, sizeof addrnd_copy);
-    } else {
-        parameters[1] =
-            OSSL_PARAM_construct_int(OSSL_SIGNATURE_PARAM_DETERMINISTIC, &deterministic);
-    }
-    parameters[2] = OSSL_PARAM_construct_end();
-    must(context != nullptr && EVP_PKEY_sign_message_init(context, algorithm, parameters) == 1 &&
-             EVP_PKEY_sign(context, sig, &sig_len, msg, msg_len) == 1 &&
-             sig_len == SLHDSA_SIGNATURE_BYTES,
-         "a signature");
-    EVP_PKEY_CTX_free(context);
-}
-
-static bool openssl_verify(EVP_SIGNATURE *algorithm, EVP_PKEY *key, const uint8_t *msg,
-                           size_t msg_len, const uint8_t *ctx, size_t ctx_len, const uint8_t *sig,
-                           size_t sig_len)
-{
-    EVP_PKEY_CTX *context = EVP_PKEY_CTX_new_from_pkey(nullptr, key, nullptr);
-    uint8_t ctx_copy[SLHDSA_CONTEXT_MAX];
-    OSSL_PARAM parameters[2];
-
-    parameters[0] = slhdsa_context(ctx_copy, ctx, ctx_len);
-    parameters[1] = OSSL_PARAM_construct_end();
-    must(context != nullptr && EVP_PKEY_verify_message_init(context, algorithm, parameters) == 1,
-         "the start of a verification");
-    const bool valid = EVP_PKEY_verify(context, sig, sig_len, msg, msg_len) == 1;
-
-    ERR_clear_error();
-    EVP_PKEY_CTX_free(context);
-    return valid;
-}
-
-enum : size_t {
-    SLHDSA_MESSAGE_MAX = 70000,
-    // How many signatures with one bit changed a case verifies.
-    SLHDSA_DAMAGED = 40,
-};
-
-// The message, the signature of each side, and what both sides are asked
-// to verify.
-struct slhdsa_case {
-    EVP_SIGNATURE *algorithm;
-    unsigned long number;
-    uint8_t pk[SLHDSA_PUBLIC_KEY_BYTES];
-    EVP_PKEY *public_key;
-    uint8_t message[SLHDSA_MESSAGE_MAX];
-    size_t message_len;
-    uint8_t context[SLHDSA_CONTEXT_MAX];
-    size_t context_len;
-    // One byte more than a signature, for the signature that is too long.
-    uint8_t signature[SLHDSA_SIGNATURE_BYTES + 1];
-    uint8_t their_signature[SLHDSA_SIGNATURE_BYTES];
-};
-
-// Whether both sides judge a signature as `valid` says.
-static void slhdsa_judged(const struct slhdsa_case *c, const uint8_t *signature,
-                          size_t signature_len, size_t message_len, size_t context_len,
-                          bool valid, const char *what)
-{
-    const bool ours = slhdsa_verify(c->pk, c->message, message_len, c->context, context_len,
-                                    signature, signature_len);
-    const bool theirs = openssl_verify(c->algorithm, c->public_key, c->message, message_len,
-                                       c->context, context_len, signature, signature_len);
-
-    expect(ours == valid && theirs == valid, SLHDSA, c->number, what);
-}
-
-static void differ_slhdsa(unsigned long cases)
-{
-    static struct slhdsa_case c;
-
-    c.algorithm = EVP_SIGNATURE_fetch(nullptr, SLHDSA, nullptr);
-    must(c.algorithm != nullptr, "the choice of the signature");
-    for (c.number = 0; c.number < cases; c.number++) {
-        uint8_t seed[SLHDSA_SEED_BYTES], addrnd[SLHDSA_ADDRND_BYTES];
-        uint8_t sk[SLHDSA_SECRET_KEY_BYTES];
-        uint8_t their_pk[SLHDSA_PUBLIC_KEY_BYTES], their_sk[SLHDSA_SECRET_KEY_BYTES];
-        // Messages are often short, sometimes longer than a block of the
-        // hash, now and then long. Contexts have every length, the
-        // shortest and the longest more often.
-        const size_t message_kind = random_below(10);
-        const size_t context_kind = random_below(4);
-        const bool hedged = random_below(2) == 1;
-
-        c.message_len = random_below(message_kind < 5 ? 140 : 1200);
-        if (message_kind == 9) {
-            c.message_len = random_below(SLHDSA_MESSAGE_MAX);
-        }
-        c.context_len = random_below(SLHDSA_CONTEXT_MAX + 1);
-        if (context_kind < 2) {
-            c.context_len = context_kind == 0 ? 0 : SLHDSA_CONTEXT_MAX;
-        }
-        random_bytes(seed, sizeof seed);
-        random_bytes(addrnd, sizeof addrnd);
-        random_bytes(c.message, c.message_len);
-        random_bytes(c.context, sizeof c.context);
-
-        slhdsa_keygen(c.pk, sk, seed);
-        EVP_PKEY *pair = openssl_generate(SLHDSA, OSSL_PKEY_PARAM_SLH_DSA_SEED, seed, sizeof seed);
-        openssl_export(their_pk, sizeof their_pk, pair, OSSL_PKEY_PARAM_PUB_KEY);
-        openssl_export(their_sk, sizeof their_sk, pair, OSSL_PKEY_PARAM_PRIV_KEY);
-        expect(memcmp(c.pk, their_pk, sizeof their_pk) == 0 &&
-                   memcmp(sk, their_sk, sizeof sk) == 0,
-               SLHDSA, c.number, "the keys differ");
-        EVP_PKEY_free(pair);
-
-        EVP_PKEY *private_key =
-            openssl_import(SLHDSA, OSSL_PKEY_PARAM_PRIV_KEY, EVP_PKEY_KEYPAIR, sk, sizeof sk);
-        c.public_key = openssl_import(SLHDSA, OSSL_PKEY_PARAM_PUB_KEY, EVP_PKEY_PUBLIC_KEY, c.pk,
-                                      sizeof c.pk);
-        must(private_key != nullptr && c.public_key != nullptr, "the import of a key");
-
-        slhdsa_sign(c.signature, sk, c.message, c.message_len, c.context, c.context_len,
-                    hedged ? addrnd : nullptr);
-        openssl_sign(c.their_signature, c.algorithm, private_key, c.message, c.message_len,
-                     c.context, c.context_len, hedged ? addrnd : nullptr);
-        expect(memcmp(c.signature, c.their_signature, SLHDSA_SIGNATURE_BYTES) == 0, SLHDSA,
-               c.number, "the signatures differ");
-        slhdsa_judged(&c, c.their_signature, SLHDSA_SIGNATURE_BYTES, c.message_len, c.context_len,
-                      true, "a signature is not accepted");
-
-        // What no longer fits: a bit of the signature changed, a signature
-        // that is a byte short or a byte long or empty, a bit of the message
-        // changed, a context that is a byte short, and another key.
-        for (size_t d = 0; d < SLHDSA_DAMAGED; d++) {
-            const size_t at = random_below(SLHDSA_SIGNATURE_BYTES);
-            const uint8_t bit = random_bit();
-
-            c.signature[at] ^= bit;
-            slhdsa_judged(&c, c.signature, SLHDSA_SIGNATURE_BYTES, c.message_len, c.context_len,
-                          false, "a damaged signature is accepted");
-            c.signature[at] ^= bit;
-        }
-        c.signature[SLHDSA_SIGNATURE_BYTES] = 0;
-        slhdsa_judged(&c, c.signature, SLHDSA_SIGNATURE_BYTES - 1, c.message_len, c.context_len,
-                      false, "a short signature is accepted");
-        slhdsa_judged(&c, c.signature, SLHDSA_SIGNATURE_BYTES + 1, c.message_len, c.context_len,
-                      false, "a long signature is accepted");
-        slhdsa_judged(&c, c.signature, 0, c.message_len, c.context_len, false,
-                      "an empty signature is accepted");
-        if (c.message_len != 0) {
-            const size_t at = random_below(c.message_len);
-            const uint8_t bit = random_bit();
-
-            c.message[at] ^= bit;
-            slhdsa_judged(&c, c.signature, SLHDSA_SIGNATURE_BYTES, c.message_len, c.context_len,
-                          false, "a changed message is accepted");
-            c.message[at] ^= bit;
-            slhdsa_judged(&c, c.signature, SLHDSA_SIGNATURE_BYTES, c.message_len - 1,
-                          c.context_len, false, "a shorter message is accepted");
-        }
-        if (c.context_len != 0) {
-            slhdsa_judged(&c, c.signature, SLHDSA_SIGNATURE_BYTES, c.message_len,
-                          c.context_len - 1, false, "a shorter context is accepted");
-        }
-        EVP_PKEY_free(c.public_key);
-        c.pk[random_below(sizeof c.pk)] ^= random_bit();
-        c.public_key = openssl_import(SLHDSA, OSSL_PKEY_PARAM_PUB_KEY, EVP_PKEY_PUBLIC_KEY, c.pk,
-                                      sizeof c.pk);
-        must(c.public_key != nullptr, "the import of a key");
-        slhdsa_judged(&c, c.signature, SLHDSA_SIGNATURE_BYTES, c.message_len, c.context_len,
-                      false, "another key accepts the signature");
-
-        EVP_PKEY_free(c.public_key);
-        EVP_PKEY_free(private_key);
-    }
-    EVP_SIGNATURE_free(c.algorithm);
 }
 
 // ChaCha20 of OpenSSL: its initialization vector is the number of the
@@ -904,20 +708,18 @@ int main(int argc, char **argv)
 {
     const char *seed = argc > 1 ? argv[1] : "differ";
     const unsigned long mlkem_cases = argc > 2 ? strtoul(argv[2], nullptr, 10) : 2000;
-    const unsigned long slhdsa_cases = argc > 3 ? strtoul(argv[3], nullptr, 10) : 4;
-    const unsigned long symmetric_cases = argc > 4 ? strtoul(argv[4], nullptr, 10) : 4000;
-    const unsigned long transport_cases = argc > 5 ? strtoul(argv[5], nullptr, 10) : 400;
+    const unsigned long symmetric_cases = argc > 3 ? strtoul(argv[3], nullptr, 10) : 4000;
+    const unsigned long transport_cases = argc > 4 ? strtoul(argv[4], nullptr, 10) : 400;
 
     shake256_init(&stream);
     keccak_absorb(&stream, (const uint8_t *)seed, strlen(seed));
     differ_mlkem(mlkem_cases);
-    differ_slhdsa(slhdsa_cases);
     differ_chachapoly(symmetric_cases);
     differ_kmac(symmetric_cases);
     differ_transport(transport_cases);
-    printf("%lu cases of ML-KEM, %lu of SLH-DSA, %lu each of ChaCha20-Poly1305 and KMAC256 and "
-           "%lu of the transport\nagainst %s: %lu failed\n",
-           mlkem_cases, slhdsa_cases, symmetric_cases, transport_cases,
-           OpenSSL_version(OPENSSL_VERSION), failed_cases);
+    printf("%lu cases of ML-KEM, %lu each of ChaCha20-Poly1305 and KMAC256 and %lu of the "
+           "transport\nagainst %s: %lu failed\n",
+           mlkem_cases, symmetric_cases, transport_cases, OpenSSL_version(OPENSSL_VERSION),
+           failed_cases);
     return failed_cases == 0 ? 0 : 1;
 }

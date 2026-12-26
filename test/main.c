@@ -31,8 +31,6 @@ static const struct suite suites[] = {
     {"nvfp4", test_nvfp4},
     {"nvfp4_parts", test_nvfp4_parts},
     {"script", test_script},
-    {"slhdsa", test_slhdsa},
-    {"slhdsa_parts", test_slhdsa_parts},
     {"sqisign", test_sqisign},
     {"transaction", test_transaction},
     {"transport", test_transport},

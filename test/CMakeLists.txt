@@ -30,8 +30,6 @@ set(test_sources
   nvfp4/parts.c
   nvfp4/tests.c
   script/tests.c
-  slhdsa/parts.c
-  slhdsa/tests.c
   sqisign/tests.c
   transaction/tests.c
   transport/parts.c
@@ -122,7 +120,6 @@ add_executable(bench_flowcoin
   model/bench.c
   nvfp4/bench.c
   script/bench.c
-  slhdsa/bench.c
   sqisign/bench.c
   transaction/bench.c
   transport/bench.c

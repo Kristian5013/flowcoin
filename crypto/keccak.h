@@ -10,11 +10,11 @@
 
 // Keccak as standardized in FIPS 202: the Keccak-f[1600] permutation, the
 // sponge built on it, and the four functions FlowCoin uses. SHAKE256 is
-// the hash of the chain and of SLH-DSA; SHAKE128, SHA3-256 and SHA3-512
-// are here because ML-KEM prescribes them. With them are two functions of
-// SP 800-185 that are built on SHAKE256: cSHAKE256, which computes the
-// digests of the ledger, each kind under a name of its own, and KMAC256,
-// the keyed function that the keys of a connection are derived with.
+// the hash of the chain; SHAKE128, SHA3-256 and SHA3-512 are here because
+// ML-KEM prescribes them. With them are two functions of SP 800-185 that
+// are built on SHAKE256: cSHAKE256, which computes the digests of the
+// ledger, each kind under a name of its own, and KMAC256, the keyed
+// function that the keys of a connection are derived with.
 //
 // Every function runs the fastest code the processor features in use allow
 // (see cpu.h) and returns the same bytes whichever code that is.

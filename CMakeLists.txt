@@ -76,7 +76,6 @@ set(core_sources
   crypto/chachapoly.c
   crypto/keccak.c
   crypto/mlkem.c
-  crypto/slhdsa.c
   engine/card.c
   engine/card_code.c
   engine/float32.c

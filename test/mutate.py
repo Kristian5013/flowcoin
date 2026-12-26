@@ -21,7 +21,7 @@ processors that Intel SDE emulates.
 Usage: mutate.py MODULE [--sde SDE64] [--work DIRECTORY] [--jobs N]
                  [--list] [--all] [PART...]
 
-  MODULE  keccak, cpu, card, slhdsa, mlkem, chachapoly, transport, float32,
+  MODULE  keccak, cpu, card, mlkem, chachapoly, transport, float32,
           float32/card, model, model/card, nvfp4, nvfp4/card, script,
           transaction, work or block
   --sde   the sde64 program of Intel SDE; without it the stages on emulated

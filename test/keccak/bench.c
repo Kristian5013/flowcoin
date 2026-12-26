@@ -7,8 +7,7 @@
 
 enum {
     LONG_LEN = 1 << 20,
-    // The input of an SLH-DSA-SHAKE-256s hash of one value: a public seed,
-    // an address and the value, 32 bytes each.
+    // A short input of 96 bytes, which is three values of 32.
     SHORT_LEN = 96,
     DIGEST_LEN = 32,
     // Enough short inputs to fill the widest code eight times over.

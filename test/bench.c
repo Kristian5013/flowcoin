@@ -88,7 +88,6 @@ int main(int argc, char **argv)
         {"model", bench_model},
         {"nvfp4", bench_nvfp4},
         {"script", bench_script},
-        {"slhdsa", bench_slhdsa},
         {"sqisign", bench_sqisign},
         {"transaction", bench_transaction},
         {"transport", bench_transport},
