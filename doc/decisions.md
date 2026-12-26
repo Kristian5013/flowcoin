@@ -42,9 +42,10 @@ bytes and a signature 1 280.
   was written here and took a core 29.8 ms, and 78 million cycles in
   the code of its authors: a block of four thousand transfers held one
   core for two minutes, and a year of full blocks eight cores for eleven
-  days. FN-DSA-1024 takes 3 073 bytes with its key, and its authors
-  verify 13 650 signatures a second on a core of 2.3 GHz, 73
-  microseconds each: about what a signature on an elliptic curve takes.
+  days. FN-DSA-1024 takes 3 073 bytes with its key, and its
+  verification, written here as well, takes a core 7.7 microseconds, and
+  17 without AVX2: less than a fifth of what OpenSSL takes on the same
+  core for a signature of Ed25519, which is on an elliptic curve.
 - Its security rests on a problem of lattices: to find a short vector in
   a lattice of the kind that NTRU introduced in 1996. A public key is
   such a lattice, the secret key a short basis of it, and a signature a
@@ -63,6 +64,12 @@ bytes and a signature 1 280.
   that NIST chose and the one with known answers, with signatures of
   the fixed length. The ledger names the kind of a key, so keys of the
   standard can come beside these.
+- A key and a signature are written in one way. A signature has 1 280
+  bytes, and those behind its last coefficient are zero. A coefficient
+  of it is at most 2 047 in size: the code of Falcon's authors refuses a
+  larger one, and their specification states no bound. A coefficient of
+  a key is below q. Two nodes that read these bytes differently would
+  not agree on a block.
 - Every coin rests on this one assumption. SLH-DSA, whose security rests
   on its hash function alone, was weighed as a second kind of key that
   an owner could choose, and was left out: one signature, and simpler
@@ -81,8 +88,9 @@ bytes and a signature 1 280.
 - Only a wallet signs, and signing is the intricate part: it draws from
   a Gaussian distribution, which the specification computes in floating
   point. What a node computes to verify is whole numbers modulo 12 289
-  and one hash. The code is written in this repository from the
-  specification, verification, key generation and signing alike.
+  and one hash. Verification is written in this repository from the
+  specification, with its transform once in portable C and once for
+  AVX2.
 - The ledger does not rest on a signature being the only one of its
   message. The identifier of a transaction leaves the signatures out,
   so no identifier changes if a signature is replaced by another that
@@ -212,9 +220,9 @@ independently of each other.
   So it ends, and what it costs is known from its length: it has no
   loop, it may compute one digest for every 64 bytes of itself and of
   what it is given, and its two stacks hold 64 items of 128 bytes. A
-  block of programs then costs a node no more than a block of
-  signatures: the costliest byte of a program takes one core 7.6 ns, and
-  a byte of a signature more than that.
+  block of programs then costs a node little: the costliest byte of a
+  program takes one core 7.6 ns, an eighth of a second for a block of
+  nothing else, and the signatures of a block of transfers take 38 ms.
 - The language has one way to write a thing. An item is put into a
   program in the fewest bytes that put it there; false is the string of
   no bytes, true the byte 1, a number its bytes without one to spare,
@@ -255,11 +263,10 @@ before it by ten minutes on average. A transfer from one key takes 3.4
 kilobytes, nine tenths of them its key and its signature, so 4 950 of
 them fill a block, and a year of full blocks is 880 gigabytes: twenty
 hours on a line of 100 megabits a second. A node that has checked the
-signatures may drop them and keeps a tenth. By the numbers of the
-authors of Falcon the signatures of a full block take one core a third
-of a second. The limit follows the number of transfers: 128 megabytes
-held as many while a signature was the 29 792 bytes of SLH-DSA, and
-4 MiB while it was the 406 of SQIsign.
+signatures may drop them and keeps a tenth. The signatures of a full
+block take one core 38 milliseconds. The limit follows the number of
+transfers: 128 megabytes held as many while a signature was the 29 792
+bytes of SLH-DSA, and 4 MiB while it was the 406 of SQIsign.
 
 A block does not commit to the outputs that are unspent. A node comes to
 them by applying the blocks from the first one on, as in Bitcoin. A root
