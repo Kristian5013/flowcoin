@@ -17,6 +17,8 @@ void test_chachapoly_parts(void);
 void test_cpu(void);
 void test_float32(void);
 void test_float32_parts(void);
+void test_fndsa(void);
+void test_fndsa_parts(void);
 void test_keccak(void);
 void test_mlkem(void);
 void test_mlkem_parts(void);

@@ -22,6 +22,8 @@ set(test_sources
   cpu/tests.c
   float32/parts.c
   float32/tests.c
+  fndsa/parts.c
+  fndsa/tests.c
   keccak/tests.c
   mlkem/parts.c
   mlkem/tests.c
@@ -98,6 +100,7 @@ add_executable(bench_flowcoin
   block/bench.c
   chachapoly/bench.c
   float32/bench.c
+  fndsa/bench.c
   keccak/bench.c
   mlkem/bench.c
   model/bench.c
