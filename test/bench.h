@@ -19,7 +19,6 @@ void bench(const char *name, void (*run)(void), size_t items, size_t bytes);
 void bench_block(void);
 void bench_chachapoly(void);
 void bench_float32(void);
-void bench_fndsa(void);
 void bench_keccak(void);
 void bench_mlkem(void);
 void bench_model(void);

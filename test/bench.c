@@ -84,7 +84,6 @@ int main(int argc, char **argv)
         {"keccak", bench_keccak},
         {"chachapoly", bench_chachapoly},
         {"float32", bench_float32},
-        {"fndsa", bench_fndsa},
         {"mlkem", bench_mlkem},
         {"model", bench_model},
         {"nvfp4", bench_nvfp4},

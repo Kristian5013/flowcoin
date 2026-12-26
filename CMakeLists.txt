@@ -74,7 +74,6 @@ set(core_sources
   chain/transaction.c
   chain/work.c
   crypto/chachapoly.c
-  crypto/fndsa.c
   crypto/keccak.c
   crypto/mlkem.c
   crypto/slhdsa.c
