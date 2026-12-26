@@ -47,16 +47,20 @@ static const struct suite suites[] = {
 };
 
 // The suites run once per level: with the portable code alone, then with
-// each set of processor features that has code of its own.
+// each set of processor features that has code of its own. A level is run
+// where the processor has its features, and with them it is given what the
+// processor has of `beside`: the features that came to processors after
+// those of the level and that no level is named for.
 struct level {
     const char *name;
     unsigned features;
+    unsigned beside;
 };
 
 static const struct level levels[] = {
-    {"portable", 0},
-    {"avx2", CPU_AVX2},
-    {"avx512", CPU_AVX2 | CPU_AVX512},
+    {"portable", 0, 0},
+    {"avx2", CPU_AVX2, CPU_ADX},
+    {"avx512", CPU_AVX2 | CPU_AVX512, CPU_ADX},
 };
 
 #if defined(__SANITIZE_ADDRESS__)
@@ -124,7 +128,7 @@ int main(int argc, char **argv)
             const unsigned long failures = check_failures;
             const unsigned long checks = check_count;
 
-            cpu_limit(levels[l].features);
+            cpu_limit(levels[l].features | levels[l].beside);
             suites[s].run();
             suites_run++;
             printf("%s %s [%s] %lu checks\n", check_failures == failures ? "ok  " : "FAIL",

@@ -105,13 +105,16 @@ int main(int argc, char **argv)
         {"model", bench_model_card},
         {"nvfp4", bench_nvfp4_card},
     };
+    // As in the tests: a level is run where the processor has its
+    // features, and with what it has of `beside`.
     static const struct {
         const char *name;
         unsigned features;
+        unsigned beside;
     } levels[] = {
-        {"portable", 0},
-        {"avx2", CPU_AVX2},
-        {"avx512", CPU_AVX2 | CPU_AVX512},
+        {"portable", 0, 0},
+        {"avx2", CPU_AVX2, CPU_ADX},
+        {"avx512", CPU_AVX2 | CPU_AVX512, CPU_ADX},
     };
     const char *filter = argc > 1 ? argv[1] : "";
     const char *const kinds = getenv("FLOWCOIN_CARD_KINDS");
@@ -124,7 +127,7 @@ int main(int argc, char **argv)
         if ((levels[l].features & supported) != levels[l].features) {
             continue;
         }
-        cpu_limit(levels[l].features);
+        cpu_limit(levels[l].features | levels[l].beside);
         printf("%s\n", levels[l].name);
         for (size_t b = 0; b < sizeof benchmarks / sizeof benchmarks[0]; b++) {
             if (strstr(benchmarks[b].name, filter) != nullptr) {

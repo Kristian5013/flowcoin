@@ -332,7 +332,7 @@ void test_cpu(void)
     // holds no feature this code does not know.
     cpu_limit(~0u);
     const unsigned supported = cpu_features();
-    CHECK((supported & ~(unsigned)(CPU_AVX2 | CPU_AVX512)) == 0);
+    CHECK((supported & ~(unsigned)(CPU_AVX2 | CPU_AVX512 | CPU_ADX)) == 0);
     CHECK((in_use & ~supported) == 0);
 
 #if defined(__x86_64__) && !defined(CPU_GENERIC)
@@ -342,8 +342,10 @@ void test_cpu(void)
                       __builtin_cpu_supports("bmi2");
     const bool avx512 = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512vl") &&
                         __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512dq");
+    const bool adx = __builtin_cpu_supports("adx") && __builtin_cpu_supports("bmi2");
     CHECK(((supported & CPU_AVX2) != 0) == avx2);
     CHECK(((supported & CPU_AVX512) != 0) == (avx2 && avx512));
+    CHECK(((supported & CPU_ADX) != 0) == adx);
 #else
     // Another architecture or a generic build: there is only portable code.
     CHECK(supported == 0);

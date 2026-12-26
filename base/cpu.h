@@ -23,6 +23,9 @@ enum cpu_feature : unsigned {
     // x86-64: AVX-512 F, VL, BW and DQ, on a processor that has all of
     // CPU_AVX2 as well.
     CPU_AVX512 = 1u << 1,
+    // x86-64: ADX together with BMI2, whose instructions multiply and add
+    // numbers of many limbs along two carries at a time.
+    CPU_ADX = 1u << 2,
 };
 
 // Returns the features in use: those that the processor and the operating
@@ -30,8 +33,8 @@ enum cpu_feature : unsigned {
 unsigned cpu_features(void);
 
 // Restricts the features in use to those given, as far as they are
-// supported; zero selects the portable code everywhere. Safe to call at
-// any time: every path computes the same results.
+// supported; zero selects the portable code wherever a feature decides.
+// Safe to call at any time: every path computes the same results.
 void cpu_limit(unsigned features);
 
 // How many bytes of the stack cpu_wipe() clears, and how many

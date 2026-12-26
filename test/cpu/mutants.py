@@ -50,6 +50,14 @@ add("cpu detect: AVX2 reported as AVX-512",
 add("cpu detect: AVX-512 not found", C.drop("features |= CPU_AVX512;"))
 add("cpu detect: AVX-512 without AVX2", C.sub("features |= CPU_AVX512;", "features = CPU_AVX512;"))
 add("cpu detect: AVX2 everywhere", C.sub(AVX2, "if (true) {"))
+ADX = 'if (__builtin_cpu_supports("adx") && __builtin_cpu_supports("bmi2")) {'
+add("cpu detect: ADX not found", C.drop("features |= CPU_ADX;"))
+add("cpu detect: ADX reported as AVX2", C.sub("features |= CPU_ADX;", "features |= CPU_AVX2;"))
+add("cpu detect: ADX everywhere", C.sub(ADX, "if (true) {"))
+add("cpu detect: ADX without BMI2",
+    C.sub(ADX, 'if (__builtin_cpu_supports("adx")) {'),
+    equivalent="no processor has ADX and not BMI2, which is two years the older: none of the "
+               "stages has one")
 add("cpu detect: AVX-512 wherever AVX2 is", C.sub(AVX512, "if (true) {"))
 
 # The two wipes, which are one piece of assembly: each instruction taken

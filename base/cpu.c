@@ -29,6 +29,9 @@ static unsigned cpu_detect(void)
             features |= CPU_AVX512;
         }
     }
+    if (__builtin_cpu_supports("adx") && __builtin_cpu_supports("bmi2")) {
+        features |= CPU_ADX;
+    }
 #endif
     return features;
 }
