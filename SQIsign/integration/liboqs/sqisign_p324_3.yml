@@ -1,0 +1,88 @@
+name: SQIsign-p324-3
+type: signature
+claimed-nist-level: 1
+length-public-key: 83
+length-secret-key: 270
+length-signature: 200
+nistkat-sha256: 594fa002bbf5cf84a56fee8bb5c71053bc8d29332a047718bda1417be00e429b
+principal-submitters:
+  - Marius A. Aardal
+  - Gora Adj
+  - Diego F. Aranha
+  - Andrea Basso
+  - Giacomo Borin
+  - Isaac Andrés Canales Martínez
+  - Jorge Chávez-Saab
+  - Maria Corte-Real Santos
+  - Pierrick Dartois
+  - Luca De Feo
+  - Max Duparc
+  - Thomas Espitau
+  - Jonathan Komada Eriksen
+  - Tako Boris Fouotsa
+  - Décio Luiz Gazzoni Filho
+  - Basil Hess
+  - Riccardo Invernizzi
+  - David Kohel
+  - Antonin Leroux
+  - Patrick Longa
+  - Luciano Maino
+  - Michael Meyer
+  - Marzio Mula
+  - Kohei Nakagawa
+  - Hiroshi Onuki
+  - Lorenz Panny
+  - Sikhar Patranabis
+  - Christophe Petit
+  - Giacomo Pope
+  - Krijn Reijnders
+  - Damien Robert
+  - Francisco Rodríguez-Henríquez
+  - Sina Schaeffler
+  - Frederik Vercauteren
+  - Alexandre Wallet
+  - Benjamin Wesolowski
+  - Wessel van Woerden
+implementations:
+  - name: ref
+    version: round3
+    folder_name: .
+    compile_opts: '-DSQISIGN_BUILD_TYPE_REF=ON -DSQISIGN_VARIANT=p324_3 -DSQISIGN_GF_IMPL_REF=ON -DENABLE_SIGN=ON -DSQISIGN_NAMESPACE_GENERIC_AS_VARIANT=1'
+    signature_keypair: sqisign_p324_3_ref_crypto_sign_keypair
+    signature_signature: sqisign_p324_3_ref_oqs_sign_signature
+    signature_verify: sqisign_p324_3_ref_oqs_verify
+    sources: ./src/gf/ref/p324_3/fp_p324_3.c ./src/gf/ref/p324_3/fp_p324_3_32.inc ./src/gf/ref/p324_3/fp_p324_3_64.inc
+    common_dep: sqisign_common sqisign_common_ref sqisign_common_p324_3
+  - name: broadwell
+    version: round3
+    folder_name: .
+    compile_opts: '-DSQISIGN_BUILD_TYPE_BROADWELL=ON -DSQISIGN_VARIANT=p324_3 -DSQISIGN_GF_IMPL_SAT64 -DENABLE_SIGN=ON -DSQISIGN_NAMESPACE_GENERIC_AS_VARIANT=1 -DRADIX_64'
+    signature_keypair: sqisign_p324_3_broadwell_crypto_sign_keypair
+    signature_signature: sqisign_p324_3_broadwell_oqs_sign_signature
+    signature_verify: sqisign_p324_3_broadwell_oqs_verify
+    supported_platforms:
+      - architecture: x86_64
+        operating_systems:
+          - Linux
+          - Darwin
+        required_flags:
+          - avx2
+          - bmi2
+          - adx
+    sources: ./src/gf/broadwell/p324_3/fp_asm.S
+    common_dep: sqisign_common sqisign_common_sat64 sqisign_common_p324_3 sqisign_common_sat64_p324_3
+  - name: arm64
+    version: round3
+    folder_name: .
+    compile_opts: '-DSQISIGN_BUILD_TYPE_ARM64=ON -DSQISIGN_VARIANT=p324_3 -DSQISIGN_GF_IMPL_SAT64 -DSQISIGN_FP2_FUSED_ASM -DENABLE_SIGN=ON -DSQISIGN_NAMESPACE_GENERIC_AS_VARIANT=1 -DRADIX_64'
+    signature_keypair: sqisign_p324_3_arm64_crypto_sign_keypair
+    signature_signature: sqisign_p324_3_arm64_oqs_sign_signature
+    signature_verify: sqisign_p324_3_arm64_oqs_verify
+    supported_platforms:
+      - architecture: arm_8
+        operating_systems:
+          - Linux
+          - Darwin
+        required_flags: [] # Scalar AArch64; no optional ISA extensions.
+    sources: ./src/gf/arm64/p324_3/fp_asm.S
+    common_dep: sqisign_common sqisign_common_sat64 sqisign_common_p324_3 sqisign_common_sat64_p324_3
