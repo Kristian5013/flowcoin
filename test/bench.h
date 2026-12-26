@@ -25,10 +25,6 @@ void bench_model(void);
 void bench_nvfp4(void);
 void bench_script(void);
 void bench_slhdsa(void);
-void bench_sqisign(void);
-void bench_sqisign_curve(void);
-void bench_sqisign_field(void);
-void bench_sqisign_theta(void);
 void bench_transaction(void);
 void bench_transport(void);
 
