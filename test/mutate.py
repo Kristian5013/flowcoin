@@ -23,8 +23,7 @@ Usage: mutate.py MODULE [--sde SDE64] [--work DIRECTORY] [--jobs N]
 
   MODULE  keccak, cpu, card, slhdsa, mlkem, chachapoly, transport, float32,
           float32/card, model, model/card, nvfp4, nvfp4/card, script,
-          transaction, work, block, sqisign_field, sqisign_curve,
-          sqisign_theta or sqisign
+          transaction, work or block
   --sde   the sde64 program of Intel SDE; without it the stages on emulated
           processors are left out, and the mutants that only they catch pass
   --work  where the mutants are built (default: build/mutants/MODULE)
@@ -54,7 +53,7 @@ TEST = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TEST)
 
 # What the code and its tests lie in, with the directories in each.
-TOPS = ["base", "chain", "crypto", "engine", "net", "sqisign", "test"]
+TOPS = ["base", "chain", "crypto", "engine", "net", "test"]
 
 # The builds of the presets (CMakePresets.json), without their warnings: a
 # mutant is not asked to be clean. The last is no preset: a build that is
@@ -589,7 +588,6 @@ def main():
     # The translation units of the test program, and for each file of the
     # tree the units that it is part of.
     units = cmake_list("CMakeLists.txt", "core_sources") + \
-        cmake_list("CMakeLists.txt", "sqisign_sources") + \
         ["test/" + name for name in cmake_list("test/CMakeLists.txt", "test_sources")] + \
         ["test/no_dump.c"]
     users = {}

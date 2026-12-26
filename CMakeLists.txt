@@ -95,18 +95,6 @@ set(core_sources
   net/transport.c
 )
 
-# SQIsign is a library of its own beside the core, with a directory for
-# each of its parts.
-set(sqisign_sources
-  sqisign/sqisign.c
-  sqisign/curve/curve.c
-  sqisign/field/fp.c
-  sqisign/field/fp2.c
-  sqisign/field/fp_x86_64.c
-  sqisign/theta/theta.c
-  sqisign/verify/verify.c
-)
-
 # A file is included by its path from this directory, wherever the file
 # that includes it lies. The paths are followed through -iquote, which
 # serves #include "..." only, so a header here never stands in for a system
@@ -119,13 +107,6 @@ add_library(flowcoin_core STATIC ${core_sources})
 target_compile_options(flowcoin_core PUBLIC ${core_headers})
 target_link_libraries(flowcoin_core PUBLIC ${CMAKE_DL_LIBS})
 
-# SQIsign stands on the core, whose Keccak it hashes with, and whatever
-# links the core gets SQIsign with it.
-add_library(sqisign STATIC ${sqisign_sources})
-target_compile_options(sqisign PUBLIC ${core_headers})
-target_link_libraries(sqisign PUBLIC flowcoin_core)
-target_link_libraries(flowcoin_core PUBLIC sqisign)
-
 # The core again, as a single translation unit. It may later be released in
 # that form, as SQLite is, which needs every name at file scope to be unique
 # across the core; building it this way keeps that true.
@@ -137,7 +118,7 @@ file(CONFIGURE OUTPUT core_onefile.c CONTENT "${onefile}" @ONLY)
 
 add_library(flowcoin_core_onefile STATIC ${CMAKE_CURRENT_BINARY_DIR}/core_onefile.c)
 target_compile_options(flowcoin_core_onefile PUBLIC ${core_headers})
-target_link_libraries(flowcoin_core_onefile PUBLIC sqisign ${CMAKE_DL_LIBS})
+target_link_libraries(flowcoin_core_onefile PUBLIC ${CMAKE_DL_LIBS})
 
 enable_testing()
 

@@ -32,13 +32,6 @@ set(test_sources
   script/tests.c
   slhdsa/parts.c
   slhdsa/tests.c
-  sqisign/parts.c
-  sqisign/tests.c
-  sqisign_curve/tests.c
-  sqisign_field/parts.c
-  sqisign_field/tests.c
-  sqisign_theta/parts.c
-  sqisign_theta/tests.c
   transaction/tests.c
   transport/parts.c
   transport/tests.c
@@ -74,25 +67,12 @@ include(CheckIncludeFile)
 find_program(VALGRIND valgrind)
 check_include_file(valgrind/memcheck.h HAVE_VALGRIND_MEMCHECK)
 if(VALGRIND AND HAVE_VALGRIND_MEMCHECK AND NOT CMAKE_C_FLAGS MATCHES "-fsanitize")
-  foreach(module chachapoly mlkem sqisign_curve sqisign_field transport)
+  foreach(module chachapoly mlkem transport)
     add_executable(${module}_secrets ${module}/secrets.c)
     target_link_libraries(${module}_secrets PRIVATE flowcoin_core)
     add_test(NAME ${module}_secrets
       COMMAND ${VALGRIND} --quiet --error-exitcode=1 $<TARGET_FILE:${module}_secrets>)
   endforeach()
-  # The same for the product that SQIsign has for the processors of x86-64
-  # with BMI2 and ADX, where this is one. Valgrind runs their instructions
-  # and reports no ADX, so the question is asked here, of the processor
-  # itself, and the program asks nothing.
-  include(CheckCSourceRuns)
-  check_c_source_runs("int main(void) { return !(__builtin_cpu_supports(\"adx\") &&
-    __builtin_cpu_supports(\"bmi2\")); }" HAVE_BMI2_AND_ADX)
-  if(HAVE_BMI2_AND_ADX AND NOT FLOWCOIN_GENERIC)
-    add_executable(sqisign_field_x86_64_secrets sqisign_field/secrets_x86_64.c)
-    target_link_libraries(sqisign_field_x86_64_secrets PRIVATE flowcoin_core)
-    add_test(NAME sqisign_field_x86_64_secrets
-      COMMAND ${VALGRIND} --quiet --error-exitcode=1 $<TARGET_FILE:sqisign_field_x86_64_secrets>)
-  endif()
 endif()
 
 # A second opinion on random inputs, where OpenSSL is installed with both
@@ -124,10 +104,6 @@ add_executable(bench_flowcoin
   nvfp4/bench.c
   script/bench.c
   slhdsa/bench.c
-  sqisign/bench.c
-  sqisign_curve/bench.c
-  sqisign_field/bench.c
-  sqisign_theta/bench.c
   transaction/bench.c
   transport/bench.c
 )
