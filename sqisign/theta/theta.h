@@ -2,10 +2,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit.
 
-#ifndef SQISIGN_THETA_H
-#define SQISIGN_THETA_H
+#ifndef SQISIGN_THETA_THETA_H
+#define SQISIGN_THETA_THETA_H
 
-#include "sqisign/curve.h"
+#include "sqisign/curve/curve.h"
 
 #include <stddef.h>
 

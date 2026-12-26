@@ -18,7 +18,7 @@
 // the field: what is computed with them does not ask whether they lie on
 // the curve.
 
-#include "sqisign/curve.h"
+#include "sqisign/curve/curve.h"
 
 #include <stdio.h>
 #include <string.h>

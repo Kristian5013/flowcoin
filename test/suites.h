@@ -31,6 +31,7 @@ void test_sqisign(void);
 void test_sqisign_parts(void);
 void test_sqisign_curve(void);
 void test_sqisign_field(void);
+void test_sqisign_field_parts(void);
 void test_sqisign_theta(void);
 void test_sqisign_theta_parts(void);
 void test_transaction(void);

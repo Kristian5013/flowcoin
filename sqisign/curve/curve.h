@@ -2,10 +2,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit.
 
-#ifndef SQISIGN_CURVE_H
-#define SQISIGN_CURVE_H
+#ifndef SQISIGN_CURVE_CURVE_H
+#define SQISIGN_CURVE_CURVE_H
 
-#include "sqisign/field.h"
+#include "sqisign/field/fp2.h"
 
 #include <stddef.h>
 #include <stdint.h>

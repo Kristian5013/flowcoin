@@ -5,8 +5,6 @@
 #ifndef SQISIGN_SQISIGN_H
 #define SQISIGN_SQISIGN_H
 
-#include "sqisign/theta.h"
-
 #include <stddef.h>
 #include <stdint.h>
 
@@ -24,18 +22,24 @@
 //
 // Verification works with what a signature and a key hold, which is
 // public, and takes steps by it.
+//
+// This header is all that the rest of FlowCoin sees of the library. The
+// library is a directory for each of its parts: `field`, the numbers
+// modulo the prime and the field of its square; `curve`, the elliptic
+// curves, their points and the isogenies between them; `theta`, the
+// isogenies of dimension two; and `verify`, the verification.
 
 enum : size_t {
     SQISIGN_PUBLIC_BYTES = 169,
     SQISIGN_SIGNATURE_BYTES = 406,
+    SQISIGN_WORK_BYTES = 45416,
 };
 
 // The memory that a verification works in, which is more than a function
-// here keeps on its stack. What it holds between two calls means nothing.
+// here keeps on its stack. What it holds between two calls means nothing,
+// and nothing but the library reads it.
 struct sqisign_work {
-    struct theta_work chain;
-    struct curve_basis basis;
-    struct curve_point kernel[4];
+    alignas(8) unsigned char bytes[SQISIGN_WORK_BYTES];
 };
 
 // Whether a signature is one of a message under a public key (algorithm

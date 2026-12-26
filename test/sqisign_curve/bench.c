@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit.
 
-#include "sqisign/curve.h"
+#include "sqisign/curve/curve.h"
 #include "test/bench.h"
 
 #include <stdlib.h>

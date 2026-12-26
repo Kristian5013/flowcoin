@@ -93,12 +93,12 @@ EQUIVALENT = [
      "carries the point of the kernel as well, which is dropped"),
 ]
 
-mutate.mechanical("sqisign/curve.c", STAGES, SUITES, NAMES, EQUIVALENT)
+mutate.mechanical("sqisign/curve/curve.c", STAGES, SUITES, NAMES, EQUIVALENT)
 
 # The numbers of the interface.
-HEADER = mutate.Region("sqisign/curve.h")
+HEADER = mutate.Region("sqisign/curve/curve.h")
 for name, value in (("CURVE_TORSION", "664"), ("CURVE_SCALAR_LIMBS", "7")):
     for other in (int(value) + 1, int(value) - 1):
-        mutate.add("curve.h: %s = %d" % (name, other), "sqisign/curve.h",
+        mutate.add("curve.h: %s = %d" % (name, other), "sqisign/curve/curve.h",
                    HEADER.sub("%s = %s," % (name, value), "%s = %d," % (name, other)), STAGES,
                    SUITES)

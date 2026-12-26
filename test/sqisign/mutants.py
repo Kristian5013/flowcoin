@@ -2,8 +2,8 @@
 # Distributed under the MIT software license, see the accompanying
 # file LICENSE or https://opensource.org/license/mit.
 
-"""The mutants of SQIsign's verification for mutate.py: sqisign.c, changed
-mechanically, and the numbers in sqisign.h."""
+"""The mutants of SQIsign's verification for mutate.py: verify.c and
+sqisign.c, changed mechanically, and the numbers in sqisign.h."""
 
 import mutate
 
@@ -12,13 +12,13 @@ SUITES = "sqisign"
 
 # One name put for another of its kind.
 NAMES = {
-    "SQISIGN_CHALLENGE": ["SQISIGN_RESPONSE"],
-    "SQISIGN_RESPONSE": ["SQISIGN_CHALLENGE"],
-    "SQISIGN_CHALLENGE_BYTES": ["SQISIGN_NUMBER_BYTES"],
-    "SQISIGN_NUMBER_BYTES": ["SQISIGN_CHALLENGE_BYTES"],
-    "SQISIGN_AT_MATRIX": ["SQISIGN_AT_CHALLENGE"],
-    "SQISIGN_AT_CHALLENGE": ["SQISIGN_AT_MATRIX", "SQISIGN_AT_HINTS"],
-    "SQISIGN_AT_HINTS": ["SQISIGN_AT_CHALLENGE"],
+    "VERIFY_CHALLENGE": ["VERIFY_RESPONSE"],
+    "VERIFY_RESPONSE": ["VERIFY_CHALLENGE"],
+    "VERIFY_CHALLENGE_BYTES": ["VERIFY_NUMBER_BYTES"],
+    "VERIFY_NUMBER_BYTES": ["VERIFY_CHALLENGE_BYTES"],
+    "VERIFY_AT_MATRIX": ["VERIFY_AT_CHALLENGE"],
+    "VERIFY_AT_CHALLENGE": ["VERIFY_AT_MATRIX", "VERIFY_AT_HINTS"],
+    "VERIFY_AT_HINTS": ["VERIFY_AT_CHALLENGE"],
     "SQISIGN_PUBLIC_BYTES": ["FP2_BYTES"],
     "FP2_BYTES": ["SQISIGN_PUBLIC_BYTES"],
     "of_key": ["auxiliary", "challenged"],
@@ -49,16 +49,18 @@ EQUIVALENT = [
     ("for (size_t i = 0; i < TOP / 64; i++) {", "64 -> 63", SAME),
     ("below |= numbers[k][TOP / 64] & ((UINT64_C(1) << TOP % 64) - 1);", "64 -> 65 #1", SAME),
     ("below |= numbers[k][TOP / 64] & ((UINT64_C(1) << TOP % 64) - 1);", "64 -> 63 #1", SAME),
-    ("if (!curve_ladder(&point, challenge, SQISIGN_CHALLENGE, &work->basis, &of_key) ||",
-     "SQISIGN_CHALLENGE -> SQISIGN_RESPONSE",
+    ("if (!curve_ladder(&point, challenge, VERIFY_CHALLENGE, &work->basis, &of_key) ||",
+     "VERIFY_CHALLENGE -> VERIFY_RESPONSE",
      "turns of the ladder for bits above the challenge, which are zero"),
 ]
 
-mutate.mechanical("sqisign/sqisign.c", STAGES, SUITES, NAMES, EQUIVALENT)
+mutate.mechanical("sqisign/verify/verify.c", STAGES, SUITES, NAMES, EQUIVALENT)
+mutate.mechanical("sqisign/sqisign.c", STAGES, SUITES, NAMES, [])
 
 # The numbers of the interface.
 HEADER = mutate.Region("sqisign/sqisign.h")
-for name, value in (("SQISIGN_PUBLIC_BYTES", "169"), ("SQISIGN_SIGNATURE_BYTES", "406")):
+for name, value in (("SQISIGN_PUBLIC_BYTES", "169"), ("SQISIGN_SIGNATURE_BYTES", "406"),
+                    ("SQISIGN_WORK_BYTES", "45416")):
     for other in (int(value) + 1, int(value) - 1):
         mutate.add("sqisign.h: %s = %d" % (name, other), "sqisign/sqisign.h",
                    HEADER.sub("%s = %s," % (name, value), "%s = %d," % (name, other)), STAGES,

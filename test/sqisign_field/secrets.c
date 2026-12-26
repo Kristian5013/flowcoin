@@ -16,7 +16,7 @@
 // number of the field is asked of what comes from outside, and is
 // public.
 
-#include "sqisign/field.h"
+#include "sqisign/field/fp2.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -28,7 +28,7 @@ enum : size_t {
     LEFT = 9 * FP_BYTES + 18 * FP2_BYTES + 9,
 };
 
-// Runs every function of field.h on three elements and writes what they
+// Runs every function of fp.h and fp2.h on three elements and writes what they
 // gave. With `marked` the elements and the conditions are secret.
 static void run(uint8_t left[static LEFT], bool marked)
 {

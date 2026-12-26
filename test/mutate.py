@@ -589,6 +589,7 @@ def main():
     # The translation units of the test program, and for each file of the
     # tree the units that it is part of.
     units = cmake_list("CMakeLists.txt", "core_sources") + \
+        cmake_list("CMakeLists.txt", "sqisign_sources") + \
         ["test/" + name for name in cmake_list("test/CMakeLists.txt", "test_sources")] + \
         ["test/no_dump.c"]
     users = {}

@@ -130,12 +130,12 @@ EQUIVALENT = [
      "carries the points of the step's kernel as well, which are dropped"),
 ]
 
-mutate.mechanical("sqisign/theta.c", STAGES, SUITES, NAMES, EQUIVALENT)
+mutate.mechanical("sqisign/theta/theta.c", STAGES, SUITES, NAMES, EQUIVALENT)
 
 # The numbers of the interface.
-HEADER = mutate.Region("sqisign/theta.h")
+HEADER = mutate.Region("sqisign/theta/theta.h")
 for name, value in (("THETA_LENGTH", "400"), ("THETA_LADDERS", "6"), ("THETA_KEPT", "10")):
     for other in (int(value) + 1, int(value) - 1):
-        mutate.add("theta.h: %s = %d" % (name, other), "sqisign/theta.h",
+        mutate.add("theta.h: %s = %d" % (name, other), "sqisign/theta/theta.h",
                    HEADER.sub("%s = %s," % (name, value), "%s = %d," % (name, other)), STAGES,
                    SUITES)

@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit.
 
-#include "sqisign/field.h"
+#include "sqisign/field/fp2.h"
 
 #include "base/bytes.h"
 #include "crypto/keccak.h"
@@ -238,7 +238,7 @@ static void test_fp_numbers(void)
         CHECK(all_bytes(expected + 8, FP_BYTES - 8, 0) && unwritten(expected + FP_BYTES, GUARD));
         CHECK(fp_is_zero(&a) == (small[v] == 0));
     }
-    // The numbers of field.h, written here once more.
+    // The numbers of fp.h and fp2.h, written here once more.
     CHECK(FP_LIMBS == 11 && FP_BYTES == 84 && FP2_BYTES == 168);
     CHECK(sizeof(struct fp) == 88 && sizeof(struct fp2) == 176);
 }

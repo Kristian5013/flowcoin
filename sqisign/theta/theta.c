@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit.
 
-#include "sqisign/theta.h"
+#include "sqisign/theta/theta.h"
 
 #include <assert.h>
 

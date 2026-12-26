@@ -13,7 +13,7 @@
 // tests call.
 #define theta_chain theta_parts_chain
 
-#include "sqisign/theta.c"
+#include "sqisign/theta/theta.c"
 
 #include "test/check.h"
 #include "test/sqisign_theta/vectors.h"

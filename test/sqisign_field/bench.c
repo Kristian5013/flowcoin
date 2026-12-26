@@ -2,14 +2,15 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/license/mit.
 
-#include "sqisign/field.h"
+#include "sqisign/field/fp2.h"
 #include "test/bench.h"
 
 #include <stdlib.h>
 
-// What everything of SQIsign is counted in: a product and a square
-// modulo p and in F_p^2, and the power that an inverse, a root and the
-// question whether a number is a square each take once.
+// What everything of SQIsign is counted in: a sum, a difference, a product
+// and a square modulo p, a product and a square in F_p^2, and the power
+// that an inverse, a root and the question whether a number is a square
+// each take once.
 
 enum { MANY = 1024 };
 
@@ -39,6 +40,13 @@ static void add(void)
     }
 }
 
+static void sub(void)
+{
+    for (size_t i = 0; i < MANY; i++) {
+        fp_sub(&a, &a, &b);
+    }
+}
+
 static void power(void)
 {
     fp_power(&a, &a);
@@ -63,6 +71,19 @@ static void inv2(void)
     fp2_inv(&a2, &a2);
 }
 
+#if defined(CPU_X86_64)
+
+// The product for the processors that have BMI2 and ADX, by its name: what
+// the call through fp_mul() costs beside it shows in the line above.
+static void mul_x86_64(void)
+{
+    for (size_t i = 0; i < MANY; i++) {
+        fp_mul_x86_64(&a, &a, &b);
+    }
+}
+
+#endif
+
 static void sqrt2(void)
 {
     fp2_sqr(&a2, &a2);
@@ -84,6 +105,7 @@ void bench_sqisign_field(void)
     }
     fp2_sqr(&b2, &a2);
     bench("fp_add", add, MANY, 0);
+    bench("fp_sub", sub, MANY, 0);
     bench("fp_mul", mul, MANY, 0);
     bench("fp_sqr", sqr, MANY, 0);
     bench("fp_power", power, 1, 0);
@@ -91,4 +113,9 @@ void bench_sqisign_field(void)
     bench("fp2_sqr", sqr2, MANY, 0);
     bench("fp2_inv", inv2, 1, 0);
     bench("fp2_sqrt, of a square", sqrt2, 1, 0);
+#if defined(CPU_X86_64)
+    if (cpu_features() & CPU_ADX) {
+        bench("fp_mul_x86_64", mul_x86_64, MANY, 0);
+    }
+#endif
 }

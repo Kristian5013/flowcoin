@@ -34,6 +34,7 @@ static const struct suite suites[] = {
     {"slhdsa", test_slhdsa},
     {"slhdsa_parts", test_slhdsa_parts},
     {"sqisign_field", test_sqisign_field},
+    {"sqisign_field_parts", test_sqisign_field_parts},
     {"sqisign_curve", test_sqisign_curve},
     {"sqisign_theta", test_sqisign_theta},
     {"sqisign_theta_parts", test_sqisign_theta_parts},
