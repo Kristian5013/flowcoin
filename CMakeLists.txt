@@ -291,13 +291,38 @@ set_target_properties(sqisign_known PROPERTIES LINKER_LANGUAGE C)
 # asked to, and which is told to leave the names as it writes them.
 set(sqisign_interface ENABLE_SIGN DISABLE_NAMESPACING)
 
+# The unspent outputs of the ledger are kept by LMDB, the database of
+# Howard Chu and Symas that OpenLDAP is built on. The directory LMDB holds
+# it as its authors published it: github.com/LMDB/lmdb at the tag
+# LMDB_0.9.36, commit 028f61b6832032174f893484719ed4848d8d60db of 6 August
+# 2026, with no file changed, and the code here calls it by its own
+# header, LMDB/libraries/liblmdb/lmdb.h. It is two files of C, compiled as
+# its Makefile compiles them, with its assertions, and joined into one
+# object.
+add_library(lmdb_objects OBJECT
+  LMDB/libraries/liblmdb/mdb.c
+  LMDB/libraries/liblmdb/midl.c
+)
+set_target_properties(lmdb_objects PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
+target_compile_options(lmdb_objects PRIVATE -w -O2 -pthread)
+set(lmdb_library ${CMAKE_CURRENT_BINARY_DIR}/lmdb.o)
+add_custom_command(
+  OUTPUT ${lmdb_library}
+  COMMAND ${CMAKE_LINKER} -r -o ${lmdb_library} $<TARGET_OBJECTS:lmdb_objects>
+  DEPENDS $<TARGET_OBJECTS:lmdb_objects>
+  COMMAND_EXPAND_LISTS
+  VERBATIM
+)
+set_source_files_properties(${lmdb_library} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+
 # What opens a library while the program runs is a library itself on some
-# systems.
-add_library(flowcoin_core STATIC ${core_sources} ${sqisign_library})
+# systems, and LMDB runs on the threads of the system.
+find_package(Threads REQUIRED)
+add_library(flowcoin_core STATIC ${core_sources} ${sqisign_library} ${lmdb_library})
 target_compile_options(flowcoin_core PUBLIC ${core_headers})
 target_compile_definitions(flowcoin_core PUBLIC ${sqisign_interface})
 target_include_directories(flowcoin_core SYSTEM PUBLIC SQIsign/include)
-target_link_libraries(flowcoin_core PUBLIC ${CMAKE_DL_LIBS})
+target_link_libraries(flowcoin_core PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)
 
 # The core again, as a single translation unit. It may later be released in
 # that form, as SQLite is, which needs every name at file scope to be unique
@@ -309,11 +334,11 @@ endforeach()
 file(CONFIGURE OUTPUT core_onefile.c CONTENT "${onefile}" @ONLY)
 
 add_library(flowcoin_core_onefile STATIC
-  ${CMAKE_CURRENT_BINARY_DIR}/core_onefile.c ${sqisign_library})
+  ${CMAKE_CURRENT_BINARY_DIR}/core_onefile.c ${sqisign_library} ${lmdb_library})
 target_compile_options(flowcoin_core_onefile PUBLIC ${core_headers})
 target_compile_definitions(flowcoin_core_onefile PUBLIC ${sqisign_interface})
 target_include_directories(flowcoin_core_onefile SYSTEM PUBLIC SQIsign/include)
-target_link_libraries(flowcoin_core_onefile PUBLIC ${CMAKE_DL_LIBS})
+target_link_libraries(flowcoin_core_onefile PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)
 
 enable_testing()
 
