@@ -32,6 +32,7 @@ set(test_sources
   script/tests.c
   slhdsa/parts.c
   slhdsa/tests.c
+  sqisign/tests.c
   transaction/tests.c
   transport/parts.c
   transport/tests.c
@@ -52,6 +53,24 @@ add_test(NAME flowcoin COMMAND test_flowcoin)
 add_executable(test_flowcoin_onefile ${test_sources})
 target_link_libraries(test_flowcoin_onefile PRIVATE flowcoin_core_onefile Threads::Threads m)
 add_test(NAME flowcoin_onefile COMMAND test_flowcoin_onefile)
+
+# The known answers of the library of SQIsign, by its own program, which
+# looks for them two directories above the one that it runs in. Where the
+# library is built with assembly, the program runs on a processor that has
+# BMI2 and ADX, and this is asked of the processor that configures the
+# build. With the sanitizers one answer is made again and not a hundred.
+include(CheckCSourceRuns)
+check_c_source_runs("int main(void) { return !(__builtin_cpu_supports(\"adx\") &&
+  __builtin_cpu_supports(\"bmi2\")); }" HAVE_BMI2_AND_ADX)
+if(sqisign_build STREQUAL "ref" OR HAVE_BMI2_AND_ADX)
+  if(CMAKE_C_FLAGS MATCHES "-fsanitize")
+    set(sqisign_known_records 0)
+  else()
+    set(sqisign_known_records "")
+  endif()
+  add_test(NAME sqisign_known COMMAND sqisign_known ${sqisign_known_records}
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/SQIsign/src/nistapi)
+endif()
 
 # The suites that work with graphics cards once more, with every card taken
 # for one that runs programs in SPIR-V, and what computes such programs on
@@ -104,6 +123,7 @@ add_executable(bench_flowcoin
   nvfp4/bench.c
   script/bench.c
   slhdsa/bench.c
+  sqisign/bench.c
   transaction/bench.c
   transport/bench.c
 )

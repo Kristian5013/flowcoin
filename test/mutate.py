@@ -53,7 +53,7 @@ TEST = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TEST)
 
 # What the code and its tests lie in, with the directories in each.
-TOPS = ["base", "chain", "crypto", "engine", "net", "test"]
+TOPS = ["base", "chain", "crypto", "engine", "net", "test", "SQIsign/include"]
 
 # The builds of the presets (CMakePresets.json), without their warnings: a
 # mutant is not asked to be clean. The last is no preset: a build that is
@@ -66,6 +66,13 @@ FLAGS = {
     "generic": ["-O2", "-DCPU_GENERIC"],
     "less": ["-O1"],
 }
+
+# The library of SQIsign is not built here: the test program is linked with
+# the object that the build of a preset has made of it (CMakeLists.txt),
+# and the units are told what that build tells them of its header.
+PRESETS = {"release": "release", "sanitizers": "sanitizers", "generic": "generic",
+           "less": "release"}
+SQISIGN = ["-DENABLE_SIGN", "-DDISABLE_NAMESPACING"]
 
 # A stage is a build and the processor it runs on: this one, or one that the
 # emulator is asked for by its option.
@@ -482,8 +489,11 @@ ENGLISH = dict(os.environ, LC_ALL="C")
 
 
 def compile_unit(directory, kind, unit):
-    command = ["gcc", "-std=c23", "-w", "-iquote", "."] + FLAGS[kind] + \
-        ["-c", unit, "-o", object_name(kind, unit)]
+    # The header of the library includes another of its directory by a
+    # name alone, which is looked for where the tree was copied to: the
+    # directory of a mutant holds only what the units include by path.
+    command = ["gcc", "-std=c23", "-w", "-iquote", ".", "-isystem", base("SQIsign", "include")] + \
+        SQISIGN + FLAGS[kind] + ["-c", unit, "-o", object_name(kind, unit)]
     result = subprocess.run(command, cwd=directory, capture_output=True, text=True, env=ENGLISH)
     if result.returncode == 0:
         return None
@@ -492,7 +502,11 @@ def compile_unit(directory, kind, unit):
 
 
 def link(directory, kind, objects):
-    command = ["gcc"] + FLAGS[kind] + objects + ["-pthread", "-ldl", "-lm", "-o", "test_" + kind]
+    library = os.path.join(REPO, "build", PRESETS[kind], "sqisign.o")
+    if not os.path.exists(library):
+        return "the preset %s is not built: there is no %s" % (PRESETS[kind], library)
+    command = ["gcc"] + FLAGS[kind] + objects + [library, "-pthread", "-ldl", "-lm", "-o",
+                                                "test_" + kind]
     result = subprocess.run(command, cwd=directory, capture_output=True, text=True, env=ENGLISH)
     return None if result.returncode == 0 else "does not link: " + result.stderr.strip()[:160]
 

@@ -4,7 +4,7 @@ project(FlowCoin
   VERSION 0.1.0
   DESCRIPTION "Post-quantum cryptocurrency that pays for neural-network training"
   HOMEPAGE_URL "https://flowcoin.org"
-  LANGUAGES C
+  LANGUAGES C ASM
 )
 
 option(FLOWCOIN_WERROR "Treat compiler warnings as errors" OFF)
@@ -101,10 +101,203 @@ set(core_sources
 # header of the same name.
 set(core_headers "-iquote${PROJECT_SOURCE_DIR}")
 
+# SQIsign is not written here. The directory SQIsign holds the library of
+# its authors as they published it: github.com/SQISign/the-sqisign at
+# commit 4392da594bbd099b6ecd7b2fa8431c2ba498c4cc of 16 December 2026, with
+# no file changed, and the code here calls it by its own interface,
+# SQIsign/include/sig.h. Its own build files make three parameter sets,
+# their tests and the programs around them. From here only the set of
+# FlowCoin is built, NIST-V, which the library names p664_17: the files
+# that its build takes for that set, with the definitions and the options
+# that its build gives them.
+set(sqisign_common
+  SQIsign/src/common/generic/fips202.c
+  SQIsign/src/common/generic/mem.c
+  SQIsign/src/common/generic/prng.c
+  SQIsign/src/common/generic/tools.c
+)
+set(sqisign_parts
+  SQIsign/src/sqisign.c
+  SQIsign/src/ec/ref/lvlx/basis.c
+  SQIsign/src/ec/ref/lvlx/biextension.c
+  SQIsign/src/ec/ref/lvlx/ec.c
+  SQIsign/src/ec/ref/lvlx/isog.c
+  SQIsign/src/ec/ref/lvlx/normalize.c
+  SQIsign/src/hd/ref/lvlx/gluing.c
+  SQIsign/src/hd/ref/lvlx/hd.c
+  SQIsign/src/hd/ref/lvlx/splitting.c
+  SQIsign/src/hd/ref/lvlx/theta_isogenies.c
+  SQIsign/src/hd/ref/lvlx/theta_structure.c
+  SQIsign/src/id2iso/ref/lvlx/dim2id2iso.c
+  SQIsign/src/id2iso/ref/lvlx/id2iso.c
+  SQIsign/src/mp/ref/lvlx/modqx.c
+  SQIsign/src/mp/ref/lvlx/mp.c
+  SQIsign/src/precomp/ref/p664_17/e0_basis.c
+  SQIsign/src/precomp/ref/p664_17/ec_params.c
+  SQIsign/src/precomp/ref/p664_17/endomorphism_action.c
+  SQIsign/src/precomp/ref/p664_17/quaternion_data.c
+  SQIsign/src/precomp/ref/p664_17/torsion_constants.c
+  SQIsign/src/quaternion/ref/lvlx/algebra.c
+  SQIsign/src/quaternion/ref/lvlx/dim2.c
+  SQIsign/src/quaternion/ref/lvlx/dim4.c
+  SQIsign/src/quaternion/ref/lvlx/finit.c
+  SQIsign/src/quaternion/ref/lvlx/ideal.c
+  SQIsign/src/quaternion/ref/lvlx/integers.c
+  SQIsign/src/quaternion/ref/lvlx/lattice.c
+  SQIsign/src/quaternion/ref/lvlx/lll_applications.c
+  SQIsign/src/quaternion/ref/lvlx/printer.c
+  SQIsign/src/quaternion/ref/lvlx/protocol.c
+  SQIsign/src/quaternion/ref/lvlx/qlapoty.c
+  SQIsign/src/quaternion/ref/lvlx/stdorder.c
+  SQIsign/src/quaternion/ref/lvlx/lll/gaussian_xgcd.c
+  SQIsign/src/quaternion/ref/lvlx/lll/lehmer_xgcd.c
+  SQIsign/src/quaternion/ref/lvlx/lll/lll_dim4.c
+  SQIsign/src/quaternion/ref/lvlx/lll/lll_lg2.c
+  SQIsign/src/quaternion/ref/lvlx/test/random_input_generation.c
+  SQIsign/src/signature/ref/lvlx/encode_secret.c
+  SQIsign/src/signature/ref/lvlx/keygen.c
+  SQIsign/src/signature/ref/lvlx/sign.c
+  SQIsign/src/verification/ref/lvlx/common.c
+  SQIsign/src/verification/ref/lvlx/encode_public.c
+  SQIsign/src/verification/ref/lvlx/verify.c
+)
+set(sqisign_includes
+  SQIsign/include
+  SQIsign/src/common/generic
+  SQIsign/src/common/generic/include
+  SQIsign/src/ec/ref/include
+  SQIsign/src/hd/ref/include
+  SQIsign/src/id2iso/ref/include
+  SQIsign/src/mp/ref/include
+  SQIsign/src/precomp/ref/p664_17/include
+  SQIsign/src/quaternion/ref/include
+  SQIsign/src/quaternion/ref/lvlx/internal_quaternion_headers
+  SQIsign/src/signature/ref/include
+  SQIsign/src/verification/ref/include
+)
+
+# The library has the numbers that all of it computes with twice: in
+# portable C, which is its build named ref, and with their sum and their
+# product in the assembly of the processors of x86-64 that have BMI2 and
+# ADX, its build named broadwell, which verifies in three quarters of the
+# time. Which of the two it is, is settled when the library is built. A
+# build of FlowCoin for x86-64 takes the second: it runs on the processors
+# that have BMI2 and ADX, Intel's since 2014 and AMD's since 2017, and on
+# no other. A generic build and a build for another architecture take the
+# first.
+include(CheckCSourceCompiles)
+check_c_source_compiles("
+#if !defined(__x86_64__)
+#error
+#endif
+int main(void) { return 0; }" FLOWCOIN_X86_64)
+if(FLOWCOIN_X86_64 AND NOT FLOWCOIN_GENERIC)
+  set(sqisign_build broadwell)
+  set(sqisign_definitions SQISIGN_BUILD_TYPE_BROADWELL SQISIGN_GF_IMPL_SAT64)
+  list(APPEND sqisign_includes
+    SQIsign/src/gf/sat64/include
+    SQIsign/src/gf/sat64/p664_17/include
+  )
+  list(APPEND sqisign_parts
+    SQIsign/src/gf/broadwell/p664_17/fp_asm.S
+    SQIsign/src/gf/sat64/lvlx/fp2.c
+    SQIsign/src/gf/sat64/lvlx/fp_generic.c
+    SQIsign/src/gf/sat64/p664_17/fp.c
+  )
+else()
+  set(sqisign_build ref)
+  set(sqisign_definitions SQISIGN_BUILD_TYPE_REF SQISIGN_GF_IMPL_REF)
+  list(APPEND sqisign_includes SQIsign/src/gf/ref/include)
+  list(APPEND sqisign_parts
+    SQIsign/src/gf/ref/lvlx/fp.c
+    SQIsign/src/gf/ref/lvlx/fp2.c
+    SQIsign/src/gf/ref/p664_17/fp_p664_17.c
+  )
+endif()
+
+# Files of the library, compiled as its authors compile them for release:
+# C11 in the dialect of the compiler, optimized in every build of FlowCoin,
+# and without its assertions. Warnings are left to its authors. The library
+# looks for a type of 128 bits and for the order of the bytes when it is
+# configured.
+include(CheckTypeSize)
+check_type_size(__uint128_t FLOWCOIN_UINT128)
+function(sqisign_objects name)
+  add_library(${name} OBJECT ${ARGN})
+  set_target_properties(${name} PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
+  target_compile_options(${name} PRIVATE -w -O2 -funroll-loops -fno-strict-aliasing)
+  target_compile_definitions(${name} PRIVATE
+    ${sqisign_definitions} ENABLE_SIGN NDEBUG RADIX_64 SQISIGN_VARIANT=p664_17)
+  if(HAVE_FLOWCOIN_UINT128)
+    target_compile_definitions(${name} PRIVATE HAVE_UINT128)
+  endif()
+  if(CMAKE_C_BYTE_ORDER STREQUAL "BIG_ENDIAN")
+    target_compile_definitions(${name} PRIVATE TARGET_BIG_ENDIAN)
+  endif()
+  target_include_directories(${name} PRIVATE ${sqisign_includes})
+endfunction()
+sqisign_objects(sqisign_parts ${sqisign_parts})
+sqisign_objects(sqisign_system
+  ${sqisign_common} SQIsign/src/common/generic/randombytes_system.c)
+target_compile_definitions(sqisign_system PRIVATE RANDOMBYTES_SYSTEM)
+
+# The library is joined into one object, and of its names only the five
+# functions of sig.h stay visible to the rest of the program: it has a
+# Keccak of its own whose SHAKE256 and SHA-3 are named as those of this
+# code are. Its build puts the parameter set and the build before every
+# name. That is taken off the five again, so that they are called as the
+# header writes them.
+set(sqisign_library ${CMAKE_CURRENT_BINARY_DIR}/sqisign.o)
+set(sqisign_functions keypair sign sign_signature open verify)
+set(sqisign_renamed "")
+set(sqisign_kept "")
+foreach(function IN LISTS sqisign_functions)
+  list(APPEND sqisign_renamed --redefine-sym
+    sqisign_p664_17_${sqisign_build}_sqisign_${function}=sqisign_${function})
+  list(APPEND sqisign_kept -G sqisign_${function})
+endforeach()
+add_custom_command(
+  OUTPUT ${sqisign_library}
+  COMMAND ${CMAKE_LINKER} -r -o ${sqisign_library}
+    $<TARGET_OBJECTS:sqisign_parts> $<TARGET_OBJECTS:sqisign_system>
+  COMMAND ${CMAKE_OBJCOPY} ${sqisign_renamed} ${sqisign_library}
+  COMMAND ${CMAKE_OBJCOPY} ${sqisign_kept} ${sqisign_library}
+  DEPENDS $<TARGET_OBJECTS:sqisign_parts> $<TARGET_OBJECTS:sqisign_system>
+  COMMAND_EXPAND_LISTS
+  VERBATIM
+)
+set_source_files_properties(${sqisign_library} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+
+# The program of the library for its known answers: the keys and the
+# signatures that its authors submitted to NIST, which it makes again from
+# their seeds. For that the library is given its generator of random bytes
+# for tests in place of the one of the system, as its own build gives it.
+sqisign_objects(sqisign_known_objects
+  ${sqisign_common}
+  SQIsign/src/common/generic/randombytes_system.c
+  SQIsign/src/common/ref/aes_c.c
+  SQIsign/src/common/ref/randombytes_ctrdrbg.c
+  SQIsign/src/nistapi/p664_17/api.c
+  SQIsign/test/test_kat.c
+)
+target_compile_definitions(sqisign_known_objects PRIVATE RANDOMBYTES_C)
+target_include_directories(sqisign_known_objects PRIVATE
+  SQIsign/src/common/ref/include SQIsign/src/nistapi/p664_17)
+add_executable(sqisign_known
+  $<TARGET_OBJECTS:sqisign_parts> $<TARGET_OBJECTS:sqisign_known_objects>)
+set_target_properties(sqisign_known PROPERTIES LINKER_LANGUAGE C)
+
+# What a file of this code needs in order to call the library: the header
+# SQIsign/include/sig.h, which declares the functions that sign only when
+# asked to, and which is told to leave the names as it writes them.
+set(sqisign_interface ENABLE_SIGN DISABLE_NAMESPACING)
+
 # What opens a library while the program runs is a library itself on some
 # systems.
-add_library(flowcoin_core STATIC ${core_sources})
+add_library(flowcoin_core STATIC ${core_sources} ${sqisign_library})
 target_compile_options(flowcoin_core PUBLIC ${core_headers})
+target_compile_definitions(flowcoin_core PUBLIC ${sqisign_interface})
+target_include_directories(flowcoin_core SYSTEM PUBLIC SQIsign/include)
 target_link_libraries(flowcoin_core PUBLIC ${CMAKE_DL_LIBS})
 
 # The core again, as a single translation unit. It may later be released in
@@ -116,8 +309,11 @@ foreach(source IN LISTS core_sources)
 endforeach()
 file(CONFIGURE OUTPUT core_onefile.c CONTENT "${onefile}" @ONLY)
 
-add_library(flowcoin_core_onefile STATIC ${CMAKE_CURRENT_BINARY_DIR}/core_onefile.c)
+add_library(flowcoin_core_onefile STATIC
+  ${CMAKE_CURRENT_BINARY_DIR}/core_onefile.c ${sqisign_library})
 target_compile_options(flowcoin_core_onefile PUBLIC ${core_headers})
+target_compile_definitions(flowcoin_core_onefile PUBLIC ${sqisign_interface})
+target_include_directories(flowcoin_core_onefile SYSTEM PUBLIC SQIsign/include)
 target_link_libraries(flowcoin_core_onefile PUBLIC ${CMAKE_DL_LIBS})
 
 enable_testing()
