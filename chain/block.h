@@ -58,6 +58,9 @@ enum : uint64_t {
     // The new coins of the first blocks that have any, in the smallest
     // unit, of which a coin has 100 000 000: 50 coins.
     BLOCK_COINS = UINT64_C(5000000000),
+    // The new coins of all the blocks of a chain together:
+    // 20 999 949.9769 coins.
+    BLOCK_COINS_ALL = UINT64_C(2099994997690000),
 };
 
 enum : size_t {

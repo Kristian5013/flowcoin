@@ -68,10 +68,11 @@ for name, value in (("BLOCK_VERSION", "1"), ("BLOCK_HALVING", "210000"),
         mutate.add("block.h: %s = %d" % (name, other), "chain/block.h",
                    HEADER.sub("%s = %s," % (name, value), "%s = %d," % (name, other)), STAGES,
                    SUITES)
-for other in ("5000000001", "4999999999"):
-    mutate.add("block.h: BLOCK_COINS = %s" % other, "chain/block.h",
-               HEADER.sub("BLOCK_COINS = UINT64_C(5000000000),",
-                          "BLOCK_COINS = UINT64_C(%s)," % other), STAGES, SUITES)
+for name, value in (("BLOCK_COINS", 5000000000), ("BLOCK_COINS_ALL", 2099994997690000)):
+    for other in (value + 1, value - 1):
+        mutate.add("block.h: %s = %d" % (name, other), "chain/block.h",
+                   HEADER.sub("%s = UINT64_C(%d)," % (name, value),
+                              "%s = UINT64_C(%d)," % (name, other)), STAGES, SUITES)
 mutate.add("block.h: a tree of 31 places", "chain/block.h",
            HEADER.sub("uint8_t kept[32][BLOCK_ID_BYTES];", "uint8_t kept[31][BLOCK_ID_BYTES];"),
            STAGES, SUITES)

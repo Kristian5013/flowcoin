@@ -607,6 +607,7 @@ static void test_coins(void)
     CHECK(all - block_coins(1) == block_coins_all);
     CHECK(found - block_coins_found(1) == block_coins_all_found);
     CHECK(block_coins_all == UINT64_C(2099994997690000));
+    CHECK(BLOCK_COINS_ALL == block_coins_all);
     // The last block that has a coin, and the first that has none.
     CHECK(block_coins(6929999) == 1 && block_coins(6930000) == 0);
     for (uint32_t height = 13440000 - 2; height < 13440000 + 2; height++) {
