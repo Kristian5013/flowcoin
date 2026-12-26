@@ -188,9 +188,12 @@ struct transaction_witness transaction_witness(const uint8_t *at);
 const uint8_t *transaction_key(const struct transaction *transaction, uint32_t at);
 const uint8_t *transaction_signature(const struct transaction *transaction, uint32_t at);
 
-// The identifier of a transaction.
+// The identifier of a transaction, and how many bytes of the transaction
+// it covers: all of them up to the witnesses, which is what stays of a
+// transaction when its programs and signatures are dropped.
 void transaction_id(uint8_t id[static TRANSACTION_ID_BYTES],
                     const struct transaction *transaction);
+size_t transaction_identified_bytes(const struct transaction *transaction);
 
 // The digest of all the bytes of a transaction, the witnesses and the
 // signatures among them, which the identifier leaves out: what a block

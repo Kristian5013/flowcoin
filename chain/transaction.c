@@ -273,6 +273,11 @@ void transaction_id(uint8_t id[static TRANSACTION_ID_BYTES],
                        nullptr, 0, nullptr, 0);
 }
 
+size_t transaction_identified_bytes(const struct transaction *transaction)
+{
+    return (size_t)transaction_identified(transaction->inputs, transaction->outputs);
+}
+
 void transaction_whole(uint8_t digest[static TRANSACTION_DIGEST_BYTES],
                        const struct transaction *transaction)
 {

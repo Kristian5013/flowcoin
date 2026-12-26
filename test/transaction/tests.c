@@ -224,6 +224,8 @@ static void test_cases(void)
         CHECK(unwritten(id + TRANSACTION_ID_BYTES, GUARD));
         CHECK(unhex(expected, sizeof expected, vector->id) == sizeof expected);
         CHECK_BYTES(id, expected, sizeof expected);
+        // What the identifier covers is the bytes before the witnesses.
+        CHECK(transaction_identified_bytes(t) == m->body_len);
 
         // The digest of all its bytes, while those of its signatures are
         // what the case was made with.

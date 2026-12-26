@@ -150,7 +150,8 @@ static void test_headers(void)
     }
     // The numbers of block.h, written here once more.
     CHECK(BLOCK_VERSION == 1 && BLOCK_ID_BYTES == 64 && BLOCK_NONCE_BYTES == 16 &&
-          BLOCK_HEADER_BYTES == 228 && BLOCK_BYTES_MAX == 4194304);
+          BLOCK_HEADER_BYTES == 228 && BLOCK_BYTES_MAX == 4194304 &&
+          BLOCK_IDENTIFIED_MAX == 1048576);
     CHECK(BLOCK_HALVING == 210000 && BLOCK_COINS == UINT64_C(5000000000));
 }
 
@@ -775,6 +776,68 @@ static void test_stack(void)
     CHECK(check_stack(run_proved, m).len < MOST_STACK);
 }
 
+// The most bytes of a block that the identifiers of its transactions
+// cover, and a byte more. A block of two transactions: one that creates
+// coins with `outputs` outputs, and one of `inputs` inputs and no output,
+// whose witnesses are programs and items of no bytes. What their
+// identifiers cover is 32 bytes of numbers, 73 for an output and 72 for
+// an input.
+static bool identified_reads(uint32_t outputs, uint32_t inputs)
+{
+    const size_t created = TRANSACTION_HEAD_BYTES + outputs * TRANSACTION_OUTPUT_BYTES +
+                           TRANSACTION_WITNESSED_BYTES;
+    const size_t spent = TRANSACTION_HEAD_BYTES + inputs * TRANSACTION_INPUT_BYTES +
+                         TRANSACTION_WITNESSED_BYTES + inputs * TRANSACTION_WITNESS_BYTES;
+    const size_t len = FIRST_AT + created + spent;
+    struct check_piece piece = check_piece(len, false);
+    uint8_t *bytes = piece.at;
+    uint8_t *first = bytes + FIRST_AT;
+    uint8_t *second = first + created;
+    uint8_t ids[2 * DIGEST];
+    uint8_t wholes[2 * DIGEST];
+    uint8_t id[TRANSACTION_ID_BYTES] = {0};
+    uint8_t digest[TRANSACTION_DIGEST_BYTES];
+    struct transaction transaction;
+    struct block block;
+    bool reads;
+
+    memset(bytes, 0, len);
+    fill_pattern(digest, sizeof digest);
+    transaction_write_head(first, 9, 0, outputs, 0, 0);
+    for (uint32_t i = 0; i < outputs; i++) {
+        transaction_write_output(first, i, 1, digest);
+    }
+    transaction_write_head(second, 9, inputs, 0, inputs * (uint32_t)TRANSACTION_WITNESS_BYTES, 0);
+    for (uint32_t i = 0; i < inputs; i++) {
+        // Identifiers that go up with the number of the input.
+        store32_be(id, i);
+        transaction_write_input(second, i, id, 0, 0);
+    }
+    CHECK(transaction_read(&transaction, first, created));
+    CHECK(transaction_identified_bytes(&transaction) == 16 + 73 * (size_t)outputs);
+    transaction_id(ids, &transaction);
+    transaction_whole(wholes, &transaction);
+    CHECK(transaction_read(&transaction, second, spent));
+    CHECK(transaction_identified_bytes(&transaction) == 16 + 72 * (size_t)inputs);
+    transaction_id(ids + DIGEST, &transaction);
+    transaction_whole(wholes + DIGEST, &transaction);
+    most_head(bytes, ids, wholes, 2);
+    reads = reads_at(&block, bytes, len);
+    check_piece_free(&piece);
+    return reads;
+}
+
+static void test_identified(void)
+{
+    // 32 + 73 * 8 + 72 * 14555 is 2^20, and 32 + 73 * 9 + 72 * 14554 is
+    // one more. One output more than the first is 73 more.
+    CHECK(identified_reads(8, 14555));
+    CHECK(!identified_reads(9, 14554));
+    CHECK(!identified_reads(9, 14555));
+    CHECK(identified_reads(8, 14554));
+    CHECK(identified_reads(7, 14555));
+}
+
 void test_block(void)
 {
     test_headers();
@@ -788,4 +851,5 @@ void test_block(void)
     unmake();
     test_coins();
     test_most();
+    test_identified();
 }

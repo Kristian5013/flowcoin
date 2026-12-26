@@ -64,8 +64,12 @@ enum : size_t {
     BLOCK_ID_BYTES = 64,
     BLOCK_NONCE_BYTES = 16,
     BLOCK_HEADER_BYTES = 228,
-    // The most bytes of a block, with everything in it: 4 MiB.
+    // The most bytes of a block, with everything in it: 4 MiB. And the
+    // most of them that the identifiers of its transactions cover, the
+    // inputs and the outputs, which stay when the programs and the
+    // signatures of a block are dropped: 1 MiB.
     BLOCK_BYTES_MAX = 4194304,
+    BLOCK_IDENTIFIED_MAX = 1048576,
 };
 
 // A header that was read.
@@ -124,7 +128,8 @@ void block_tree_root(uint8_t root[static BLOCK_ID_BYTES], const struct block_tre
 // block_proved() holds for, one transaction at least, each of them a
 // transaction (transaction_read), the first one creating coins with the
 // height of the block and no other creating any or having a height above
-// it, no byte beside them, and the two roots those of the transactions.
+// it, no byte beside them, at most BLOCK_IDENTIFIED_MAX bytes that their
+// identifiers cover, and the two roots those of the transactions.
 [[nodiscard]] bool block_read(struct block *block, const uint8_t *bytes, size_t len);
 
 // The new coins of a block of a height, in the smallest unit: none in the

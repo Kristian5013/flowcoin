@@ -34,6 +34,7 @@ from work import vectors as work  # noqa: E402
 VERSION = 1
 HEADER_BYTES = 228
 BYTES_MAX = 4 * 1024 * 1024
+IDENTIFIED_MAX = 1024 * 1024
 HALVING = 210_000
 COINS = 5_000_000_000
 KEY_BYTES = transaction.KEY_BYTES
@@ -182,6 +183,7 @@ def read(block):
         return "count"
     at = HEADER_BYTES + 4
     ids, wholes = [], []
+    identified = 0
     for n in range(said):
         size = transaction_bytes(block[at:])
         if size is None:
@@ -195,6 +197,12 @@ def read(block):
             return "coins"
         if of_height > height or (n == 0 and of_height != height):
             return "height"
+        # What the identifier of a transaction covers: its numbers, its
+        # inputs and its outputs.
+        outputs = numbers(data, 12, 1)[0]
+        identified += 16 + 72 * inputs + 73 * outputs
+        if identified > IDENTIFIED_MAX:
+            return "identified"
         ids.append(digests(data)[0])
         wholes.append(digests(data)[1])
         at += size

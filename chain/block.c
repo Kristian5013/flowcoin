@@ -135,6 +135,7 @@ bool block_read(struct block *block, const uint8_t *bytes, size_t len)
     struct block_tree ids;
     struct block_tree wholes;
     uint8_t digest[BLOCK_ID_BYTES];
+    size_t identified = 0;
 
     if (count == 0) {
         return false;
@@ -154,6 +155,11 @@ bool block_read(struct block *block, const uint8_t *bytes, size_t len)
         // Another creates none, and is not of a block above this one.
         if (i == 0 ? !transaction_creates(&transaction) || transaction.height != header.height
                    : transaction_creates(&transaction) || transaction.height > header.height) {
+            return false;
+        }
+        // What stays of the block is what stays of its transactions.
+        identified += transaction_identified_bytes(&transaction);
+        if (identified > BLOCK_IDENTIFIED_MAX) {
             return false;
         }
         transaction_id(digest, &transaction);
