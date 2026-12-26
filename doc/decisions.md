@@ -61,8 +61,11 @@ signature 406.
   that an owner could choose, and was left out: one signature, and
   simpler rules.
 - Verifying is slow, and that is the price of the size. The code here
-  takes one core 29.8 ms for a signature, and the code of its authors
-  78 million cycles, which are 15 ms on the same core. FN-DSA-1024, the
+  takes one core 15.5 ms for a signature on a processor of x86-64 that
+  has instructions for numbers of many limbs, BMI2 and ADX, as Intel's
+  have had since 2014 and AMD's since 2017; 25.5 ms on one without
+  them, and 29.8 ms in portable C. The code of its authors takes 78
+  million cycles, which are 15 ms on the same core. FN-DSA-1024, the
   signature on lattices that NIST chose in 2022 for a standard, was
   written here as well: its verification takes 7.7 microseconds, and
   its key and signature 3 073 bytes, so that a transfer takes 3.4
@@ -253,8 +256,8 @@ before it by ten minutes on average. A transfer from one key takes about
 a kilobyte with its key and its signature, so about four thousand of
 them fill a block, and a year of full blocks is 220 gigabytes: a chain
 that a machine at home downloads and checks. As the code stands, the
-signatures of a full block take one core two minutes and twenty
-seconds, and eight cores eighteen seconds. While a signature was
+signatures of a full block take one core seventy-three seconds, and
+eight cores nine seconds. While a signature was
 29 792 bytes, a block held 128 megabytes for as many transfers, and
 4 MiB held 139 of them. With the 3 073 bytes of FN-DSA it held 16 MiB
 for a day.
@@ -644,8 +647,9 @@ up to 0.015.
   spell out: no hidden call, allocation or initialization. Consensus code
   and constant-time cryptography both have to be read that closely. What
   goes beyond the standard is confined to code that is compiled for one
-  architecture or one operating system: vector instructions and their
-  detection, which have a portable equivalent; the clearing of registers,
+  architecture or one operating system: vector instructions, the
+  instructions that multiply and add long numbers, and their detection,
+  which have a portable equivalent; the clearing of registers,
   which C has no words for; and the opening of a graphics driver's
   library, without which a machine has no cards.
 - The code lies in a directory for each part of the system: `base`,
@@ -662,13 +666,21 @@ up to 0.015.
 - A cryptographic primitive is one file that holds all of them: the
   portable code and the code for the vector instructions of a processor
   share one description of the algorithm and are read against each other.
-  SQIsign is too large for that. It has a directory of its own and is
-  built as libsecp256k1 is, the library of Bitcoin's curve: one header
-  says what it offers, and one translation unit includes a file for
-  each of its layers, from the arithmetic of its field up to the
-  signature, so that the arithmetic is compiled into the code that
-  calls it. The field is written more than once, for the processors
-  that have instructions of their own for numbers of this size.
+  SQIsign is too large for that. It is a library in a directory of its
+  own, with a directory for each of its parts: `field`, the numbers that
+  all of it computes with, `curve`, `theta` and `verify`. A part is a
+  header and its code, as everywhere here, and `sqisign/sqisign.h` is
+  what the rest includes. The sum, the difference and the product of
+  the field are written a second time, in the assembly language of
+  x86-64, and a verification takes half the time with them.
+- For a day that library was built as libsecp256k1 is, the library of
+  Bitcoin's curve: every layer in a header and one translation unit
+  that includes them all, so that the arithmetic is compiled into the
+  code that calls it. A verification took as long so as it does now:
+  its time is the products of the field, which are calls of the same
+  assembly either way. It was given up for the form of the rest of the
+  code, a header and its code for each part, which is read, compiled
+  and tested by itself.
 - A module of the engine keeps them apart, a file for each, in the
   directory of the back end that runs it: `cpu`, `cuda`, `vulkan`. They
   are written in languages of their own there, the instructions of a
