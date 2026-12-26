@@ -280,14 +280,22 @@ independently of each other.
 
 A block holds up to 4 MiB, signatures included, and follows the block
 before it by ten minutes on average. A transfer from one key takes 891
-bytes, of which its key and its signature are 575, so about 4 700 of
-them fill a block, and a year of full blocks is 220 gigabytes: a chain
-that a machine at home downloads and checks. As the code stands, the
-signatures of a full block take one core sixty-four seconds, and
-eight cores eight seconds. While a signature was
-29 792 bytes, a block held 128 megabytes for as many transfers, and
+bytes, of which its key and its signature are 575. While a signature
+was 29 792 bytes, a block held 128 megabytes for as many transfers, and
 4 MiB held 139 of them. With the 3 073 bytes of FN-DSA it held 16 MiB
 for a day.
+
+Of those 4 MiB at most 1 MiB is what stays for good: the bytes that the
+identifiers of the transactions cover, their inputs and outputs, which
+are 234 of the 891 bytes of a transfer. A program, a key and a signature
+are needed to check a block, and whoever has checked it may drop them.
+It is the measure of Bitcoin, whose blocks hold 1 MB without their
+witnesses. Without it a block could be 4 MiB of outputs alone, 57 000
+of them where a block of transfers makes nine thousand, and all of it
+kept by every node that keeps the chain. So about 4 480 transfers fill
+a block. A year of full blocks is 210 gigabytes to download and check,
+of which 55 stay, and the signatures of a full block take one core a
+minute, and eight cores eight seconds.
 
 A block does not commit to the outputs that are unspent. A node comes to
 them by applying the blocks from the first one on, as in Bitcoin. A root
@@ -295,6 +303,33 @@ of them in every header was weighed, with which a node starts from a
 recent block and a wallet is shown that an output is unspent. It was
 left out: it mends a chain that is too large to download, and a smaller
 signature takes that away at its cause.
+
+- A node keeps the unspent outputs in LMDB, a database that is not
+  written here, as the signature is not: the one of Howard Chu that
+  OpenLDAP and Monero have run on for years. A block is applied in one
+  transaction of the database, with what it spends kept beside it, so
+  that a node which loses its power has applied a block whole or not at
+  all, and a block that a longer chain replaces is taken back. A
+  storage of our own would have had to prove that itself. As the code
+  stands, with a million outputs in the database, a full block of
+  transfers is applied in 16 milliseconds and taken back in 8 where the
+  database lies in memory, and in 21 and 12 on a disk, the signatures
+  apart, which take a minute.
+- What this document says of the code elsewhere, LMDB does not promise.
+  It takes its memory from the system, maps the file of the database
+  into the memory of the process, and is built with its assertions. A
+  call that applies a block takes eleven kilobytes of stack with LMDB
+  under it, as measured, where the signatures are checked elsewhere.
+- A block is applied to the outputs that the blocks before it left. An
+  input names one of them, or one that an earlier transaction of the
+  same block made; it is spent once; it is as old as the input says,
+  and a hundred blocks old where a block created it, as in Bitcoin:
+  coins of a block that a longer chain replaces are gone, and what was
+  paid with them. Its program spends, and every signature holds. The
+  first transaction pays no more than the tenth of the new coins that
+  is for whoever found the block, and what the others leave over. The
+  nine tenths of the training are paid by what a block records of the
+  training, and by no block before those records are written.
 
 A block is a header of 228 bytes, the number of its transactions and the
 transactions. The header names the block before it, the height and the
@@ -681,11 +716,12 @@ up to 0.015.
 - The code lies in a directory for each part of the system: `base`,
   which every other part stands on, `crypto`, `net`, `chain`, which
   holds the rules of the ledger, and `engine`, which trains the model
-  and runs it. `SQIsign` is not of this code: it is the library of the
-  signature's authors. A file is
-  included by its path from the root, so where one part uses another,
-  the line says so. Tests, known answers and benchmarks are in `test/`,
-  with a directory for each module, and documents in `doc/`.
+  and runs it. `SQIsign` and `LMDB` are not of this code: they are the
+  library of the signature's authors and the database of the unspent
+  outputs, each as its authors published it. A file is included by its
+  path from the root, so where one part uses another, the line says so.
+  Tests, known answers and benchmarks are in `test/`, with a directory
+  for each module, and documents in `doc/`.
 - A module has a header with what it offers and portable code that
   defines every result. Its other implementations return the same bytes,
   and the fastest that the machine supports is chosen when the program
