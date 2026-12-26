@@ -150,7 +150,7 @@ static void test_headers(void)
     }
     // The numbers of block.h, written here once more.
     CHECK(BLOCK_VERSION == 1 && BLOCK_ID_BYTES == 64 && BLOCK_NONCE_BYTES == 16 &&
-          BLOCK_HEADER_BYTES == 228 && BLOCK_BYTES_MAX == 4194304);
+          BLOCK_HEADER_BYTES == 228 && BLOCK_BYTES_MAX == 16777216);
     CHECK(BLOCK_HALVING == 210000 && BLOCK_COINS == UINT64_C(5000000000));
 }
 
@@ -622,7 +622,7 @@ enum : size_t {
     // transactions of one input and no output, whose witness is a
     // program and items of 4096 bytes each, but for the last, whose
     // witness takes the bytes that are left.
-    MOST = 4194304,
+    MOST = 16777216,
     CREATED = TRANSACTION_HEAD_BYTES + TRANSACTION_OUTPUT_BYTES + TRANSACTION_WITNESSED_BYTES,
     SPENT = TRANSACTION_HEAD_BYTES + TRANSACTION_INPUT_BYTES + TRANSACTION_WITNESSED_BYTES +
             TRANSACTION_WITNESS_BYTES,
@@ -632,7 +632,7 @@ enum : size_t {
     MOST_COUNT = FILLERS + 2,
 };
 
-static_assert(CREATED == 97 && SPENT == 104 && FILLERS == 505 && LAST == 4391);
+static_assert(CREATED == 97 && SPENT == 104 && FILLERS == 2022 && LAST == 2271);
 
 // Writes transaction `n` of such a block, of height 9, with `witness`
 // bytes of a program and of items, and returns its length. The bytes of
