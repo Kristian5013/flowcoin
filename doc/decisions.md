@@ -254,7 +254,10 @@ independently of each other.
   program spends depends on the transaction alone and is found once.
 - Signatures are not items of a program. A transaction has them in a
   table, each with its public key and each over the whole transaction,
-  and a program asks whether a key is in the table. A signature is
+  and a program asks whether a key is in the table. It names the key by
+  a digest of it, 64 bytes: a key of SQIsign is 169 bytes, more than an
+  item of a program may be, and so the key stands once, in the table,
+  and not in the program as well. A signature is
   what a node checks longest: a key that spends a hundred outputs in one
   transaction signs once. A signature that no program asked for makes a
   transaction wrong, or anyone could add theirs to a transaction of
@@ -270,14 +273,14 @@ independently of each other.
   signature may drop it.
 - A transaction lists its inputs in the order of the outputs that they
   name. An output cannot be named twice in a transaction that is written
-  so, and no check has to find out. The keys of its signatures stand in
-  their order as well.
+  so, and no check has to find out. Its signatures stand in the order
+  of the digests of their keys.
 - Every number of a transaction has one size and one place, so a
   transaction is written in one way only.
 
 A block holds up to 4 MiB, signatures included, and follows the block
-before it by ten minutes on average. A transfer from one key takes about
-a kilobyte with its key and its signature, so about four thousand of
+before it by ten minutes on average. A transfer from one key takes 891
+bytes, of which its key and its signature are 575, so about 4 700 of
 them fill a block, and a year of full blocks is 220 gigabytes: a chain
 that a machine at home downloads and checks. As the code stands, the
 signatures of a full block take one core sixty-four seconds, and
