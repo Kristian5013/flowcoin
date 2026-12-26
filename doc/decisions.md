@@ -47,7 +47,7 @@ signature 406.
   and a signature proves that the signer knows its endomorphisms.
 - It is not a standard. NIST took it into the third round in May 2026,
   which lasts about two years, and its authors may still change it. It
-  is implemented here as version 3.0 states it, for the one prime
+  is taken here as version 3.0 states it, for the one prime
   p = 17 * 2^664 - 1, and the ledger names the kind of a key, so that
   keys of other parameters can come beside these.
 - The cost of the best known attack fell in 2026, from p^(1/2) to
@@ -60,12 +60,10 @@ signature 406.
   on its hash function alone, was weighed again as a second kind of key
   that an owner could choose, and was left out: one signature, and
   simpler rules.
-- Verifying is slow, and that is the price of the size. The code here
-  takes one core 15.5 ms for a signature on a processor of x86-64 that
-  has instructions for numbers of many limbs, BMI2 and ADX, as Intel's
-  have had since 2014 and AMD's since 2017; 25.5 ms on one without
-  them, and 29.8 ms in portable C. The code of its authors takes 78
-  million cycles, which are 15 ms on the same core. FN-DSA-1024, the
+- Verifying is slow, and that is the price of the size. The library of
+  its authors takes one core 13.5 ms for a signature with the numbers
+  of its field in assembly, and 18.5 ms in portable C; it signs in 100
+  ms and makes a key pair in 36. FN-DSA-1024, the
   signature on lattices that NIST chose in 2022 for a standard, was
   written here as well: its verification takes 7.7 microseconds, and
   its key and signature 3 073 bytes, so that a transfer takes 3.4
@@ -76,14 +74,40 @@ signature 406.
   better. ML-DSA-87, a standard of NIST as well, takes 7 219 bytes. So
   a key signs a transaction once, however many of its inputs ask for
   it.
-- The code is written in this repository from the specification,
-  verification and signing alike. The code of its authors was weighed
-  for the signing, which only a wallet does and which is the most
-  intricate procedure of any signature; it is read here, and its known
-  answers are the first test.
-- A key and a signature are read in one way. Bytes that stand for a
-  number of p or more are no number of the field here, in a key and in
-  a signature alike; the code of the authors does not refuse them.
+- The code is the library of its authors, github.com/SQISign/the-sqisign
+  as it stood on 16 December 2026, commit 4392da5. It lies in the
+  directory `SQIsign` as they published it, with no file changed, and
+  the code here calls it by its own interface: it makes the keys,
+  signs and verifies. No code of this repository stands between.
+- A verification was written here from the specification first, with
+  the sum and the product of its field in assembly, and was taken out
+  again. It took 15.5 ms where the library takes 13.5, what signs was
+  not written yet and is several times as much, and the library is the
+  code that the authors of the scheme keep. Before it went, it and both
+  builds of the library were given the same 332 592 cases, of 48 keys
+  with a message and a signature each, as they were signed and with a
+  bit or some bytes of them changed, and the three said the same of
+  every case. It is in the history of this repository.
+- The library has the numbers of its field in portable C and in the
+  assembly of the processors of x86-64 that have BMI2 and ADX, and
+  which of the two it is, is settled when it is built: it does not
+  choose when the program runs. FlowCoin for x86-64 is built with the
+  assembly and so runs on the processors that have both, Intel's since
+  2014 and AMD's since 2017, which is nearly every one in use. A choice
+  of our own in front of the library was written and left out with the
+  rest.
+- A key and a signature are read as the library reads them. It takes
+  bytes that stand for a number of p or more for the number zero and
+  goes on, so a key or a signature with zero for one of its numbers
+  can be written in more than one way. While the verification was
+  written here, such bytes were refused.
+- What this document says of the code elsewhere, the library does not
+  promise. It takes its randomness from the operating system and not
+  from an argument. Its authors write that key generation and signing
+  are not free of steps that depend on the secret key, in the
+  arithmetic of large integers. Signing takes 190 kilobytes of stack
+  and a verification 84. And its release build, which is the build
+  here, is without its assertions.
 - Anyone can change a signature of SQIsign into another that holds for
   the same message. The identifier of a transaction leaves the
   signatures out, so no identifier changes by it, and a block fixes the
@@ -256,8 +280,8 @@ before it by ten minutes on average. A transfer from one key takes about
 a kilobyte with its key and its signature, so about four thousand of
 them fill a block, and a year of full blocks is 220 gigabytes: a chain
 that a machine at home downloads and checks. As the code stands, the
-signatures of a full block take one core seventy-three seconds, and
-eight cores nine seconds. While a signature was
+signatures of a full block take one core sixty-four seconds, and
+eight cores eight seconds. While a signature was
 29 792 bytes, a block held 128 megabytes for as many transfers, and
 4 MiB held 139 of them. With the 3 073 bytes of FN-DSA it held 16 MiB
 for a day.
@@ -647,15 +671,15 @@ up to 0.015.
   spell out: no hidden call, allocation or initialization. Consensus code
   and constant-time cryptography both have to be read that closely. What
   goes beyond the standard is confined to code that is compiled for one
-  architecture or one operating system: vector instructions, the
-  instructions that multiply and add long numbers, and their detection,
-  which have a portable equivalent; the clearing of registers,
+  architecture or one operating system: vector instructions and their
+  detection, which have a portable equivalent; the clearing of registers,
   which C has no words for; and the opening of a graphics driver's
   library, without which a machine has no cards.
 - The code lies in a directory for each part of the system: `base`,
-  which every other part stands on, `crypto`, `sqisign`, which is the
-  signature of the ledger, `net`, `chain`, which holds the rules of the
-  ledger, and `engine`, which trains the model and runs it. A file is
+  which every other part stands on, `crypto`, `net`, `chain`, which
+  holds the rules of the ledger, and `engine`, which trains the model
+  and runs it. `SQIsign` is not of this code: it is the library of the
+  signature's authors. A file is
   included by its path from the root, so where one part uses another,
   the line says so. Tests, known answers and benchmarks are in `test/`,
   with a directory for each module, and documents in `doc/`.
@@ -666,21 +690,16 @@ up to 0.015.
 - A cryptographic primitive is one file that holds all of them: the
   portable code and the code for the vector instructions of a processor
   share one description of the algorithm and are read against each other.
-  SQIsign is too large for that. It is a library in a directory of its
-  own, with a directory for each of its parts: `field`, the numbers that
-  all of it computes with, `curve`, `theta` and `verify`. A part is a
-  header and its code, as everywhere here, and `sqisign/sqisign.h` is
-  what the rest includes. The sum, the difference and the product of
-  the field are written a second time, in the assembly language of
-  x86-64, and a verification takes half the time with them.
-- For a day that library was built as libsecp256k1 is, the library of
-  Bitcoin's curve: every layer in a header and one translation unit
-  that includes them all, so that the arithmetic is compiled into the
-  code that calls it. A verification took as long so as it does now:
-  its time is the products of the field, which are calls of the same
-  assembly either way. It was given up for the form of the rest of the
-  code, a header and its code for each part, which is read, compiled
-  and tested by itself.
+- The library of SQIsign is built by the build of this repository and
+  not by its own, which makes three parameter sets with their tests
+  and programs: from here the files are compiled that its build takes
+  for the one set of FlowCoin, with the definitions and the options
+  that its build gives them. It is then joined into one object in which
+  only the five functions of its header keep their names: it has a
+  Keccak of its own whose functions are named as those of this code
+  are. Its known answers, the keys and the signatures that its authors
+  submitted to NIST, are made again by its own program whenever the
+  tests run.
 - A module of the engine keeps them apart, a file for each, in the
   directory of the back end that runs it: `cpu`, `cuda`, `vulkan`. They
   are written in languages of their own there, the instructions of a
