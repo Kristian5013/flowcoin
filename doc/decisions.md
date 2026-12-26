@@ -20,81 +20,71 @@ and in time is known today; what a wrong estimate would cost is the ledger.
 
 Every primitive is a NIST standard, used as it is written, but two: the
 cipher of the connections between peers and the signature of
-transactions, each for the reason given there. NIST has chosen the
-signature and not yet published its standard: the section on signatures
-says which text is followed.
+transactions, each for the reason given there. The signature is no
+standard yet, and what breaking it costs is an estimate of its authors
+that is younger than the others: the section on signatures says what is
+known.
 
-## Signatures: FN-DSA-1024
+## Signatures: SQIsign
 
-Falcon with 1024 coefficients, the signature that NIST chose in 2022 and
-is writing into FIPS 206 under the name FN-DSA. A public key is 1 793
-bytes and a signature 1 280.
+SQIsign in the parameters that its specification calls NIST-V, as version
+3.0 of 1 September 2026 states them: the submission to the third round of
+NIST's call for additional signatures. A public key is 169 bytes and a
+signature 406.
 
-- Size and time decide together. A signature is most of a transaction,
-  and every node receives each one and checks it. With
-  SLH-DSA-SHAKE-256s, which was the signature at first, a signature is
-  29 792 bytes and a transfer 30 kilobytes: a block of four thousand
-  transfers took 128 megabytes, and a year of full blocks 6.7 terabytes.
-  No machine at home downloads that chain after a few years, and a chain
-  that such machines cannot check is checked by few. SQIsign in its
-  parameters NIST-V, which came next, takes 575 bytes with its key, the
-  least of any post-quantum signature that is known. Its verification
-  was written here and took a core 29.8 ms, and 78 million cycles in
-  the code of its authors: a block of four thousand transfers held one
-  core for two minutes, and a year of full blocks eight cores for eleven
-  days. FN-DSA-1024 takes 3 073 bytes with its key, and its
-  verification, written here as well, takes a core 7.7 microseconds, and
-  17 without AVX2: less than a fifth of what OpenSSL takes on the same
-  core for a signature of Ed25519, which is on an elliptic curve.
-- Its security rests on a problem of lattices: to find a short vector in
-  a lattice of the kind that NTRU introduced in 1996. A public key is
-  such a lattice, the secret key a short basis of it, and a signature a
-  short vector that leads from a point of the lattice to the hash of the
-  message, which only the short basis finds. Its authors count 2^248
-  steps of a quantum computer for the best known way to a key and 2^252
-  for a forged signature, where FlowCoin asks for 2^128. As for ML-KEM,
-  that is the cost of the best attack known, the reduction of a lattice
-  basis, and no proof.
-- It is not a standard yet. NIST chose Falcon in July 2022 and has not
-  published FIPS 206, not as a draft either, by December 2026. By what
-  NIST has announced, signing will be prescribed in fixed-point
-  arithmetic, and keys, signatures and the hashed message will be
-  encoded otherwise than in Falcon, at the same sizes. It is implemented
-  here as version 1.2 of Falcon's specification states it, the text
-  that NIST chose and the one with known answers, with signatures of
-  the fixed length. The ledger names the kind of a key, so keys of the
-  standard can come beside these.
-- A key and a signature are written in one way. A signature has 1 280
-  bytes, and those behind its last coefficient are zero. A coefficient
-  of it is at most 2 047 in size: the code of Falcon's authors refuses a
-  larger one, and their specification states no bound. A coefficient of
-  a key is below q. Two nodes that read these bytes differently would
-  not agree on a block.
+- The size decides. A signature is most of a transaction, and every node
+  receives each one. With SLH-DSA-SHAKE-256s, which was the signature
+  before, a signature is 29 792 bytes and a transfer 30 kilobytes: a
+  block of four thousand transfers took 128 megabytes, and a year of
+  full blocks 6.7 terabytes. No machine at home downloads that chain
+  after a few years, and a chain that such machines cannot check is
+  checked by few. With SQIsign a transfer takes about one kilobyte. No
+  post-quantum signature that is known has a smaller key and signature
+  together.
+- Its security rests on one problem of number theory: to find the
+  endomorphisms of a supersingular elliptic curve, which is as hard as
+  to find an isogeny between two such curves. A public key is a curve,
+  and a signature proves that the signer knows its endomorphisms.
+- It is not a standard. NIST took it into the third round in May 2026,
+  which lasts about two years, and its authors may still change it. It
+  is implemented here as version 3.0 states it, for the one prime
+  p = 17 * 2^664 - 1, and the ledger names the kind of a key, so that
+  keys of other parameters can come beside these.
+- The cost of the best known attack fell in 2026, from p^(1/2) to
+  p^(1/3) in time and in memory, and the primes of version 3.0 were
+  raised for it. Its authors write that the exact security of the
+  parameters is uncertain since then. Their estimate for these is 2^285
+  bit operations for an attacker with memory for 2^160 curves, and
+  2^148 queries for a quantum computer, where FlowCoin asks for 2^128.
 - Every coin rests on this one assumption. SLH-DSA, whose security rests
-  on its hash function alone, was weighed as a second kind of key that
-  an owner could choose, and was left out: one signature, and simpler
-  rules.
-- What else was weighed. ML-DSA-87 is a standard already (FIPS 204) and
-  takes 7 219 bytes with its key, more than twice as much. LMS (SP
-  800-208) rests on its hash function alone and takes 1 508 bytes, but
-  a key of it counts its signatures, and two signatures under one count
-  give the key away: a wallet that is restored from a copy makes them.
-  SNOVA, a candidate of NIST's additional round, takes 2 112 bytes; its
-  parameters changed twice in 2026. HAWK, another, was withdrawn in
-  July 2026 after an attack. And a signature on an elliptic curve, with
-  a post-quantum key named in every output for the day when the curve
-  falls: it takes 160 bytes, and until that day the first decision of
-  this document would not hold.
-- Only a wallet signs, and signing is the intricate part: it draws from
-  a Gaussian distribution, which the specification computes in floating
-  point. What a node computes to verify is whole numbers modulo 12 289
-  and one hash. Verification is written in this repository from the
-  specification, with its transform once in portable C and once for
-  AVX2.
-- The ledger does not rest on a signature being the only one of its
-  message. The identifier of a transaction leaves the signatures out,
-  so no identifier changes if a signature is replaced by another that
-  holds, and a block fixes the signatures that it holds.
+  on its hash function alone, was weighed again as a second kind of key
+  that an owner could choose, and was left out: one signature, and
+  simpler rules.
+- Verifying is slow, and that is the price of the size. The code here
+  takes one core 29.8 ms for a signature, and the code of its authors
+  78 million cycles, which are 15 ms on the same core. FN-DSA-1024, the
+  signature on lattices that NIST chose in 2022 for a standard, was
+  written here as well: its verification takes 7.7 microseconds, and
+  its key and signature 3 073 bytes, so that a transfer takes 3.4
+  kilobytes. For a day it was the signature of this ledger, and it was
+  given up for its size. What a signature takes in bytes, every node
+  receives and an archive keeps for good; what it takes in time is paid
+  once, on as many cores as a machine has, and falls as the code gets
+  better. ML-DSA-87, a standard of NIST as well, takes 7 219 bytes. So
+  a key signs a transaction once, however many of its inputs ask for
+  it.
+- The code is written in this repository from the specification,
+  verification and signing alike. The code of its authors was weighed
+  for the signing, which only a wallet does and which is the most
+  intricate procedure of any signature; it is read here, and its known
+  answers are the first test.
+- A key and a signature are read in one way. Bytes that stand for a
+  number of p or more are no number of the field here, in a key and in
+  a signature alike; the code of the authors does not refuse them.
+- Anyone can change a signature of SQIsign into another that holds for
+  the same message. The identifier of a transaction leaves the
+  signatures out, so no identifier changes by it, and a block fixes the
+  signatures that it holds.
 
 ## Key establishment: ML-KEM-1024
 
@@ -105,7 +95,7 @@ each.
 ## Hashing: SHAKE256
 
 FIPS 202. One function computes every hash of the protocol. It is the
-function that FN-DSA hashes with as well, and it gives output of any
+function that SQIsign hashes with as well, and it gives output of any
 length.
 
 A digest is 64 bytes wherever two inputs with the same digest would break
@@ -120,7 +110,7 @@ Every digest of the ledger is computed under a name. cSHAKE256
 bits after it, and each string makes a function of its own: the
 identifier of a transaction, the identifier of a block, the digest of a
 program, what a signature covers and what joins two digests of a tree are
-functions of their own, and none of them is the SHAKE256 that FN-DSA and
+functions of their own, and none of them is the SHAKE256 that SQIsign and
 ML-KEM compute inside. So a digest of one kind is never a digest of
 another kind for other bytes.
 
@@ -220,9 +210,9 @@ independently of each other.
   So it ends, and what it costs is known from its length: it has no
   loop, it may compute one digest for every 64 bytes of itself and of
   what it is given, and its two stacks hold 64 items of 128 bytes. A
-  block of programs then costs a node little: the costliest byte of a
-  program takes one core 7.6 ns, an eighth of a second for a block of
-  nothing else, and the signatures of a block of transfers take 38 ms.
+  block of programs then costs a node no more than a block of
+  signatures: the costliest byte of a program takes one core 7.6 ns, and
+  a byte of a signature more than that.
 - The language has one way to write a thing. An item is put into a
   program in the fewest bytes that put it there; false is the string of
   no bytes, true the byte 1, a number its bytes without one to spare,
@@ -258,15 +248,16 @@ independently of each other.
 - Every number of a transaction has one size and one place, so a
   transaction is written in one way only.
 
-A block holds up to 16 MiB, signatures included, and follows the block
-before it by ten minutes on average. A transfer from one key takes 3.4
-kilobytes, nine tenths of them its key and its signature, so 4 950 of
-them fill a block, and a year of full blocks is 880 gigabytes: twenty
-hours on a line of 100 megabits a second. A node that has checked the
-signatures may drop them and keeps a tenth. The signatures of a full
-block take one core 38 milliseconds. The limit follows the number of
-transfers: 128 megabytes held as many while a signature was the 29 792
-bytes of SLH-DSA, and 4 MiB while it was the 406 of SQIsign.
+A block holds up to 4 MiB, signatures included, and follows the block
+before it by ten minutes on average. A transfer from one key takes about
+a kilobyte with its key and its signature, so about four thousand of
+them fill a block, and a year of full blocks is 220 gigabytes: a chain
+that a machine at home downloads and checks. As the code stands, the
+signatures of a full block take one core two minutes and twenty
+seconds, and eight cores eighteen seconds. While a signature was
+29 792 bytes, a block held 128 megabytes for as many transfers, and
+4 MiB held 139 of them. With the 3 073 bytes of FN-DSA it held 16 MiB
+for a day.
 
 A block does not commit to the outputs that are unspent. A node comes to
 them by applying the blocks from the first one on, as in Bitcoin. A root
@@ -658,12 +649,12 @@ up to 0.015.
   which C has no words for; and the opening of a graphics driver's
   library, without which a machine has no cards.
 - The code lies in a directory for each part of the system: `base`,
-  which every other part stands on, `crypto`, `net`, `chain`, which
-  holds the rules of the ledger, and `engine`, which trains the model
-  and runs it. A file is included by its path from the root, so where
-  one part uses another, the line says so. Tests, known answers and
-  benchmarks are in `test/`, with a directory for each module, and
-  documents in `doc/`.
+  which every other part stands on, `crypto`, `sqisign`, which is the
+  signature of the ledger, `net`, `chain`, which holds the rules of the
+  ledger, and `engine`, which trains the model and runs it. A file is
+  included by its path from the root, so where one part uses another,
+  the line says so. Tests, known answers and benchmarks are in `test/`,
+  with a directory for each module, and documents in `doc/`.
 - A module has a header with what it offers and portable code that
   defines every result. Its other implementations return the same bytes,
   and the fastest that the machine supports is chosen when the program
@@ -671,6 +662,13 @@ up to 0.015.
 - A cryptographic primitive is one file that holds all of them: the
   portable code and the code for the vector instructions of a processor
   share one description of the algorithm and are read against each other.
+  SQIsign is too large for that. It has a directory of its own and is
+  built as libsecp256k1 is, the library of Bitcoin's curve: one header
+  says what it offers, and one translation unit includes a file for
+  each of its layers, from the arithmetic of its field up to the
+  signature, so that the arithmetic is compiled into the code that
+  calls it. The field is written more than once, for the processors
+  that have instructions of their own for numbers of this size.
 - A module of the engine keeps them apart, a file for each, in the
   directory of the back end that runs it: `cpu`, `cuda`, `vulkan`. They
   are written in languages of their own there, the instructions of a
