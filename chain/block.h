@@ -64,8 +64,8 @@ enum : size_t {
     BLOCK_ID_BYTES = 64,
     BLOCK_NONCE_BYTES = 16,
     BLOCK_HEADER_BYTES = 228,
-    // The most bytes of a block, with everything in it: 16 MiB.
-    BLOCK_BYTES_MAX = 16777216,
+    // The most bytes of a block, with everything in it: 4 MiB.
+    BLOCK_BYTES_MAX = 4194304,
 };
 
 // A header that was read.

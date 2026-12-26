@@ -62,7 +62,7 @@ mutate.mechanical("chain/block.c", STAGES, SUITES, NAMES, EQUIVALENT)
 HEADER = mutate.Region("chain/block.h")
 for name, value in (("BLOCK_VERSION", "1"), ("BLOCK_HALVING", "210000"),
                     ("BLOCK_ID_BYTES", "64"), ("BLOCK_NONCE_BYTES", "16"),
-                    ("BLOCK_HEADER_BYTES", "228"), ("BLOCK_BYTES_MAX", "16777216")):
+                    ("BLOCK_HEADER_BYTES", "228"), ("BLOCK_BYTES_MAX", "4194304")):
     for other in (int(value) + 1, int(value) - 1):
         mutate.add("block.h: %s = %d" % (name, other), "chain/block.h",
                    HEADER.sub("%s = %s," % (name, value), "%s = %d," % (name, other)), STAGES,
